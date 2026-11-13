@@ -111,3 +111,4 @@ scripts/smoke-typescript-endpoints.sh
 
 # Private Web Forms inspection and review artifacts
 local-inspection-private/
+.codex-attachments/
