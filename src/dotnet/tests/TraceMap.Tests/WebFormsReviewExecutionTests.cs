@@ -146,11 +146,32 @@ internal static class WebFormsReviewExecutionShared
                 (_, _, _, _) => throw new InvalidOperationException("must not source scan"),
                 WebFormsReviewAttachmentExecution.WriteAsync, runner, token);
         }
-        public async Task<string> PreflightAttachment()
+        public async Task<string> PreflightAttachment(int? manifestBytes = null)
         {
             var parent = Path.Combine(Root, "retained-parent");
             Assert.Equal(0, await TraceMapCommand.RunAsync(["scan", "--repo", Source, "--out", parent,
                 "--include", "Pages/**", "--exclude", "**/*.vbproj", "--retain-source-snapshot"], TextWriter.Null, TextWriter.Null));
+            if (manifestBytes is int size)
+            {
+                // Trailing JSON whitespace isolates the byte limit from scanner behavior.
+                var path = Path.Combine(parent, "scan-manifest.json");
+                var json = File.ReadAllText(path);
+                json += new string(' ', size - System.Text.Encoding.UTF8.GetByteCount(json));
+                File.WriteAllText(path, json);
+                using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+                { DataSource = Path.Combine(parent, "index.sqlite"), Pooling = false }.ToString());
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "update scan_manifest set manifest_json=$json";
+                command.Parameters.AddWithValue("$json", json);
+                command.ExecuteNonQuery();
+
+                var retentionPath = Path.Combine(parent, SourceSnapshotRetention.ManifestName);
+                var retained = JsonSerializer.Deserialize<SourceSnapshotRetentionManifest>(File.ReadAllText(retentionPath), JsonOptions)!
+                    with { ScanManifestSha256 = Hash(path) };
+                retained = retained with { BoundedInputSha256 = SourceSnapshotRetention.InputDigest(retained) };
+                File.WriteAllText(retentionPath, JsonSerializer.Serialize(retained, JsonOptions));
+            }
             Config = Config with { Operation = "attach", ParentScanRoot = parent };
             await Preflight();
             return parent;
@@ -1524,7 +1545,7 @@ public sealed class WebFormsReviewExecutionTestsReportsAndRecovery
     public async Task Native_attachment_reports_pin_parent_and_generated_view_without_source_scan()
     {
         using var fixture = new Fixture();
-        var parent = await fixture.PreflightAttachment();
+        var parent = await fixture.PreflightAttachment(manifestBytes: 16 * 1024 * 1024);
         var parentHash = Hash(Path.Combine(parent, "index.sqlite"));
         Assert.Equal(0, await fixture.ExecuteReports("run", WebFormsReviewReportExecution.WriteAsync));
         var checkpoint = fixture.LastCheckpoint();

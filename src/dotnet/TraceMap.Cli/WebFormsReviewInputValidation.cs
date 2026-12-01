@@ -223,7 +223,7 @@ internal static class WebFormsReviewInputValidation
         var index = Input("parent-index.sqlite");
         var manifestInput = Input("parent-scan-manifest.json");
         var factsInput = Input("parent-facts.ndjson");
-        var bytes = await WebFormsReviewPreflightCommand.ReadSmallAsync(manifestInput.Path, 4_194_304, token);
+        var bytes = await WebFormsReviewPreflightCommand.ReadSmallAsync(manifestInput.Path, ScanManifest.MaxReviewBytes, token);
         WebFormsReviewPreflightCommand.RejectDuplicateProperties(bytes);
         var manifest = JsonSerializer.Deserialize<ScanManifest>(bytes, JsonOptions) ?? throw Fail("PARENT_MANIFEST_INVALID");
         if (manifest.ScanId != preflight.ParentScanId || manifest.CommitSha != config.SourceCommitSha ||
@@ -261,12 +261,13 @@ internal static class WebFormsReviewInputValidation
             command.CommandText = """
                 select scan_id, repo, commit_sha, scanner_version, analysis_level, build_status, scanned_at, manifest_json
                 from scan_manifest
-                where length(cast(manifest_json as blob)) <= 4194304
+                where length(cast(manifest_json as blob)) <= $maxManifestBytes
                   and length(scan_id) <= 4096 and length(repo) <= 4096
                   and length(commit_sha) <= 64 and length(scanner_version) <= 4096
                   and length(analysis_level) <= 4096 and length(build_status) <= 4096
                   and length(scanned_at) <= 64
                 """;
+            command.Parameters.AddWithValue("$maxManifestBytes", ScanManifest.MaxReviewBytes);
             using var result = command.ExecuteReader();
             if (!result.Read() || result.GetString(0) != manifest.ScanId || result.GetString(1) != manifest.RepoName ||
                 result.GetString(2) != manifest.CommitSha || result.GetString(3) != manifest.ScannerVersion ||

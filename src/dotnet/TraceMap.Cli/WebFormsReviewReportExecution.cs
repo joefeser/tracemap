@@ -258,7 +258,7 @@ internal static class WebFormsReviewReportExecution
     private static string H(string? value) => WebUtility.HtmlEncode(value ?? "unavailable");
     private static async Task<ScanManifest> ManifestAsync(string path, CancellationToken token)
     {
-        var bytes = await WebFormsReviewPreflightCommand.ReadSmallAsync(Path.Combine(path, "scan-manifest.json"), 4_194_304, token);
+        var bytes = await WebFormsReviewPreflightCommand.ReadSmallAsync(Path.Combine(path, "scan-manifest.json"), ScanManifest.MaxReviewBytes, token);
         WebFormsReviewPreflightCommand.RejectDuplicateProperties(bytes);
         return JsonSerializer.Deserialize<ScanManifest>(bytes, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? throw Invalid("MANIFEST_INVALID");
     }

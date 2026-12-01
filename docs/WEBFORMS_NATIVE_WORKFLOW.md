@@ -324,6 +324,7 @@ sharing each query's budget across all roots, not total report work.
 | --- | ---: |
 | Non-publish configured input files | 128 |
 | Managed assembly bytes per file | 64 MiB |
+| Scan manifest bytes per file or SQLite copy (fixed) | 16 MiB |
 | Retained artifact bytes per file / total hash bytes | 16 GiB / 64 GiB |
 | Metadata / IL credits | 500,000 / 30,000,000 |
 | IL body inventory | 50,000 |
