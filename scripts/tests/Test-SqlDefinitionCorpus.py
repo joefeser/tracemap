@@ -70,7 +70,7 @@ def run(root, cli):
     cases = [
         ('dnn-template-slice', DNN_PIN, {'selected.sql': selected}, 'ddl-malformed-sql',
             {'source': 'dnn/' + DNN_SCHEMA, 'lineRanges': [[7127, 7138], [19151, 19158]], 'substitutions': []}),
-        ('dnn-full-install-over-limit', DNN_PIN, {'schema.sql': dnn}, 'input-size-limit', {'wholeFile': True}),
+        ('dnn-full-install-over-limit', DNN_PIN, {'schema.sql': dnn}, 'ddl-token-limit', {'wholeFile': True}),
         ('wwi-procedures', WWI_PIN, {
             name + '.sql': contents['wwi', WWI_BASE + 'Website/Stored Procedures/' + name + '.sql']
             for name in ('SearchForCustomers', 'SearchForSuppliers')}, 'partial', {'wholeFiles': True}),
