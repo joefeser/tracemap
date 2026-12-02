@@ -124,7 +124,7 @@ internal static class WebFormsReviewReportExecution
         {
             policy = Policy(plan, scanPath, reportPath), preflightInputSha256 = plan.BoundedInputSha256,
             indexSha256 = index.Sha256, packetSha256 = packetHash,
-            scanManifestsSha256 = CanonicalHash(manifests, budget.MaxProjectionInputBytes, cancellationToken),
+            scanManifestsSha256 = ManifestListHash(manifests, budget, cancellationToken),
             compiledHandoffSha256 = compiled.HandoffSha256, generatorSha256 = generator.Sha256,
             reportingGeneratorSha256 = grouped.GeneratorSha256
         }, budget.MaxProjectionInputBytes, cancellationToken);
@@ -262,6 +262,10 @@ internal static class WebFormsReviewReportExecution
         WebFormsReviewPreflightCommand.RejectDuplicateProperties(bytes);
         return JsonSerializer.Deserialize<ScanManifest>(bytes, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? throw Invalid("MANIFEST_INVALID");
     }
+    // The canonical array is embedded in the bounded handoff using the same JSON options.
+    internal static string ManifestListHash(IReadOnlyList<ScanManifest> manifests, WebFormsReviewReportBudgets budget, CancellationToken token)
+        => CanonicalHash(manifests, budget.MaxOutputBytes, token);
+
     internal static string CanonicalHash<T>(T value, long maximumBytes, CancellationToken token)
     {
         using var stream = new BoundedStream(null, new(maximumBytes, token));

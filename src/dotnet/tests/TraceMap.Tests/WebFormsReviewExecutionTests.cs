@@ -1550,7 +1550,8 @@ public sealed class WebFormsReviewExecutionTestsReportsAndRecovery
     public async Task Native_attachment_reports_pin_parent_and_generated_view_without_source_scan()
     {
         using var fixture = new Fixture();
-        var parent = await fixture.PreflightAttachment(manifestBytes: 16 * 1024 * 1024);
+        fixture.Config = fixture.Config with { Budgets = fixture.Config.Budgets with { Reports = new(MaxProjectionInputBytes: 1_048_576) } };
+        var parent = await fixture.PreflightAttachment(manifestBytes: ScanManifest.MaxReviewBytes);
         var parentHash = Hash(Path.Combine(parent, "index.sqlite"));
         Assert.Equal(0, await fixture.ExecuteReports("run", WebFormsReviewReportExecution.WriteAsync));
         var checkpoint = fixture.LastCheckpoint();
@@ -1571,7 +1572,7 @@ public sealed class WebFormsReviewExecutionTestsReportsAndRecovery
     public async Task Report_recovery_verifies_large_attachment_manifest_content()
     {
         using var fixture = new Fixture();
-        fixture.Config = fixture.Config with { Budgets = fixture.Config.Budgets with { Reports = new() { MaxEvidenceNodes = 2 } } };
+        fixture.Config = fixture.Config with { Budgets = fixture.Config.Budgets with { Reports = new(MaxProjectionInputBytes: 1_048_576) { MaxEvidenceNodes = 2 } } };
         await fixture.PreflightAttachment(manifestBytes: ScanManifest.MaxReviewBytes);
         Assert.Equal(1, await fixture.ExecuteReports("run", WebFormsReviewReportExecution.WriteAsync));
         Assert.Contains("WEBFORMS_EVIDENCE_NODE_LIMIT", fixture.LastCheckpoint().Gaps);
