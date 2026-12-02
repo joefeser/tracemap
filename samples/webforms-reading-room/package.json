@@ -1,0 +1,8 @@
+{
+  "name": "reading-room-fixture",
+  "private": true,
+  "dependencies": {
+    "jquery": "3.7.1",
+    "jquery-ui-dist": "1.13.3"
+  }
+}
