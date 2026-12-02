@@ -9,14 +9,22 @@ public static partial class LegacyWebFormsExtractor
     private sealed class InlineScriptLimit : Exception { }
 
     private sealed record SortableRequest(ClientEventContext Trigger, Dictionary<string, string> CallbackOperations,
-        string ParsedScript, int OptionsStart, int OptionsEnd);
+        string[] CallbackKinds, string ParsedScript, int OptionsStart, int OptionsEnd);
 
     // Index by the AJAX call's exact offset. Lexical proximity alone cannot link a widget to a request.
     private static Dictionary<int, SortableRequest> SortableRequests(string script, int offset, SourceText source,
         ScanManifest manifest, WebFormsPage page, CodeFact pageFact, List<CodeFact> facts)
     {
         var result = new Dictionary<int, SortableRequest>();
-        if (script.Length > 262_144 || !script.Contains("sortable", StringComparison.Ordinal)) return result;
+        if (!script.Contains("sortable", StringComparison.Ordinal)) return result;
+        Dictionary<int, SortableRequest> Incomplete(string reason)
+        {
+            facts.Add(CreateGap(manifest, page.FilePath, LineAt(source, offset), "IncompleteWebFormsSortableAnalysis",
+                "Inspect the inline script for sortable request attribution.", [pageFact.FactId],
+                new Dictionary<string, string> { ["reason"] = reason }));
+            return result;
+        }
+        if (script.Length > 262_144) return Incomplete("character-limit");
         var parsedScript = script;
         var holes = new HashSet<int>();
         Script root;
@@ -38,11 +46,11 @@ public static partial class LegacyWebFormsExtractor
                 {
                     var start = error.Error.Index;
                     if (start < 0 || holes.Count >= 16 || !parsedScript.AsSpan(start).StartsWith("<%=", StringComparison.Ordinal))
-                        return result;
+                        return Incomplete("unsupported-syntax");
                     var end = parsedScript.IndexOf("%>", start + 3, StringComparison.Ordinal);
-                    if (end < 0) return result;
+                    if (end < 0) return Incomplete("unsupported-syntax");
                     var expression = parsedScript.AsSpan(start + 3, end - start - 3);
-                    if (expression.Trim().IsEmpty || expression.Contains("<%", StringComparison.Ordinal)) return result;
+                    if (expression.Trim().IsEmpty || expression.Contains("<%", StringComparison.Ordinal)) return Incomplete("unsupported-syntax");
                     var chars = parsedScript.ToCharArray();
                     for (var i = start + 1; i < end + 2; i++)
                         if (chars[i] is not ('\r' or '\n' or '\u2028' or '\u2029')) chars[i] = ' ';
@@ -52,56 +60,70 @@ public static partial class LegacyWebFormsExtractor
                 }
             }
         }
-        catch (InlineScriptLimit) { return result; }
+        catch (InlineScriptLimit) { return Incomplete("token-limit"); }
+        catch (InsufficientExecutionStackException) { return Incomplete("parser-depth-limit"); }
 
         var unverified = new HashSet<int>(holes);
-        var pending = new Stack<Node>();
-        pending.Push(root);
-        var blocks = new List<BlockStatement>();
-        var unsafeAliases = new HashSet<string>(StringComparer.Ordinal);
-        var declarations = new HashSet<string>(StringComparer.Ordinal);
-        while (pending.TryPop(out var node))
+        var pending = new Stack<(Node Node, Node Scope)>();
+        pending.Push((root, root));
+        var blocks = new List<(BlockStatement Block, Node Scope)>();
+        var aliasUses = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        while (pending.TryPop(out var frame))
         {
+            var (node, scope) = frame;
+            if (node is IFunction) scope = node;
             // Only a complete initializer or call argument can stand for an opaque server value.
             if (node is VariableDeclarator { Id: Identifier, Init: NumericLiteral init }) unverified.Remove(init.Start);
             if (node is CallExpression call)
                 foreach (var argument in call.Arguments)
                     if (argument is NumericLiteral literal) unverified.Remove(literal.Start);
-            if (node is BlockStatement block) blocks.Add(block);
+            if (node is BlockStatement block) blocks.Add((block, scope));
             foreach (var child in node.ChildNodes)
             {
-                pending.Push(child);
+                pending.Push((child, scope));
                 if (child is not Identifier id) continue;
                 if (node is MemberExpression member && member.Object == id) continue;
-                if (node is VariableDeclarator declaration && declaration.Id == id && declarations.Add(id.Name)) continue;
-                unsafeAliases.Add(id.Name);
+                if (node is MemberExpression { Computed: false } access && access.Property == id) continue;
+                if (node is Property { Computed: false, Shorthand: false } prop && prop.Key == id) continue;
+                if (!aliasUses.TryGetValue(id.Name, out var positions)) aliasUses[id.Name] = positions = [];
+                positions.Add(id.Start);
             }
         }
 
-        if (unverified.Count != 0) return result;
-        InspectStatements(root.Body);
-        foreach (var block in blocks) InspectStatements(block.Body);
+        if (unverified.Count != 0) return Incomplete("unsupported-server-value-position");
+        foreach (var positions in aliasUses.Values) positions.Sort();
+        InspectStatements(root.Body, root);
+        foreach (var (block, scope) in blocks) InspectStatements(block.Body, scope);
         return result;
 
-        void InspectStatements(in NodeList<Statement> statements)
+        // Within the owning function, the declaration must be the only use other
+        // than a member receiver. Include nested closures that could write to it.
+        bool OnlyDeclaration(Identifier id, Node scope)
+        {
+            var positions = aliasUses[id.Name];
+            var i = positions.BinarySearch(id.Start);
+            return (i == 0 || positions[i - 1] < scope.Start)
+                && (i + 1 == positions.Count || positions[i + 1] >= scope.End);
+        }
+
+        void InspectStatements(in NodeList<Statement> statements, Node scope)
         {
             var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var statement in statements)
             {
                 if (statement is VariableDeclaration variables)
                     foreach (var variable in variables.Declarations)
-                        if (variable.Id is Identifier id && !unsafeAliases.Contains(id.Name) && LiteralSelector(variable.Init) is { } selector)
+                        if (variable.Id is Identifier id && OnlyDeclaration(id, scope) && LiteralSelector(variable.Init) is { } selector)
                             aliases[id.Name] = selector;
 
                 if (statement is not ExpressionStatement { Expression: CallExpression { Optional: false } widget }
                     || widget.Callee is not MemberExpression { Computed: false, Optional: false, Property: Identifier { Name: "sortable" } } method
                     || widget.Arguments.Count != 1 || widget.Arguments[0] is not ObjectExpression options
-                    || PlainProperties(options)?.GetValueOrDefault("update") is not FunctionExpression { Generator: false } update)
+                    || CallbackBody(PlainProperties(options)?.GetValueOrDefault("update")) is not { } update)
                     continue;
                 var receiver = LiteralSelector(method.Object) ?? (method.Object is Identifier alias ? aliases.GetValueOrDefault(alias.Name) : null);
                 if (receiver is null) continue;
-                var requests = update.Body.Body.OfType<ExpressionStatement>().Select(s => s.Expression)
-                    .OfType<CallExpression>().Where(call => !call.Optional && call.Callee is MemberExpression
+                var requests = DirectCalls(update).Where(call => !call.Optional && call.Callee is MemberExpression
                     { Computed: false, Optional: false, Object: Identifier { Name: "$" }, Property: Identifier { Name: "ajax" } }
                     && call.Arguments.Count == 1 && call.Arguments[0] is ObjectExpression).ToArray();
                 if (requests.Length == 0) continue;
@@ -124,30 +146,46 @@ public static partial class LegacyWebFormsExtractor
                     "Literal jQuery-compatible sortable syntax with a direct AJAX statement in the update callback; runtime plugin identity, selected DOM nodes and execution remain unknown.",
                     [pageFact.FactId], properties, LineAt(source, offset + widget.End - 1));
                 facts.Add(binding);
-                var context = new ClientEventContext(identity, binding.FactId, info, eventName, offset + update.Body.Start, offset + update.Body.End - 1);
+                var context = new ClientEventContext(identity, binding.FactId, info, eventName, offset + update.Start, offset + update.End - 1);
                 foreach (var request in requests)
                 {
                     var optionsNode = (ObjectExpression)request.Arguments[0];
-                    result.Add(offset + request.Start, new(context, DirectCallbackOperations(optionsNode),
+                    var callbacks = PlainProperties(optionsNode);
+                    var kinds = callbacks?.Where(p => (p.Key is "success" or "error" or "fail" or "complete") && CallbackBody(p.Value) is not null)
+                        .Select(p => p.Key).Order(StringComparer.Ordinal).ToArray() ?? [];
+                    result.Add(offset + request.Start, new(context, DirectCallbackOperations(callbacks), kinds,
                         parsedScript, optionsNode.Start, optionsNode.End));
                 }
             }
         }
     }
 
+    private static Node? CallbackBody(Node? callback) => callback switch
+    {
+        FunctionExpression { Generator: false } function => function.Body,
+        ArrowFunctionExpression arrow => arrow.Body,
+        _ => null
+    };
+
+    private static IEnumerable<CallExpression> DirectCalls(Node body) => body switch
+    {
+        BlockStatement block => block.Body.OfType<ExpressionStatement>().Select(s => s.Expression).OfType<CallExpression>(),
+        CallExpression call => [call],
+        _ => []
+    };
+
     // A direct setter call inside a named callback is candidate evidence for an operation,
     // even when the selector resolves to no node. Never retain arguments or response data.
-    private static Dictionary<string, string> DirectCallbackOperations(ObjectExpression request)
+    private static Dictionary<string, string> DirectCallbackOperations(Dictionary<string, Node>? properties)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        var properties = PlainProperties(request);
         foreach (var kind in new[] { "success", "error", "complete" })
         {
-            if (properties?.GetValueOrDefault(kind) is not FunctionExpression callback) continue;
+            if (CallbackBody(properties?.GetValueOrDefault(kind)) is not { } body) continue;
             var operations = new SortedSet<string>(StringComparer.Ordinal);
-            foreach (var statement in callback.Body.Body)
+            foreach (var call in DirectCalls(body))
             {
-                if (statement is not ExpressionStatement { Expression: CallExpression { Optional: false } call }
+                if (call.Optional
                     || call.Callee is not MemberExpression { Computed: false, Optional: false, Property: Identifier method } member
                     || LiteralSelector(member.Object) is null) continue;
                 if ((method.Name is "show" or "hide" && call.Arguments.Count == 0)

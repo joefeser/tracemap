@@ -1797,7 +1797,7 @@ public sealed class LegacyWebFormsExtractorTests
         Assert.All(events.Concat(mutations).Append(constraint), fact =>
         {
             Assert.Equal(EvidenceTiers.Tier3SyntaxOrTextual, fact.EvidenceTier);
-            Assert.Equal("legacy-webforms/0.38.8", fact.Evidence.ExtractorVersion);
+            Assert.Equal("legacy-webforms/0.38.9", fact.Evidence.ExtractorVersion);
             Assert.DoesNotContain("Saving", JsonSerializer.Serialize(fact), StringComparison.Ordinal);
         });
     }
@@ -1890,7 +1890,7 @@ public sealed class LegacyWebFormsExtractorTests
         {
             Assert.Equal(RuleIds.LegacyWebFormsInlineClientHttpRequest, request.RuleId);
             Assert.Equal(EvidenceTiers.Tier3SyntaxOrTextual, request.EvidenceTier);
-            Assert.Equal("legacy-webforms/0.38.8", request.Evidence.ExtractorVersion);
+            Assert.Equal("legacy-webforms/0.38.9", request.Evidence.ExtractorVersion);
         });
         var handler = Assert.Single(result.Facts, fact =>
             fact.FactType == FactTypes.WebFormsHandlerResolved
@@ -1941,7 +1941,10 @@ public sealed class LegacyWebFormsExtractorTests
         File.WriteAllText(Path.Combine(repo, "Order.aspx"), """
             <script>
             $("#button").click(function () { $.ajax({url:"click.ashx"}); });
+            function unrelated(rows) { rows = 1; }
+            function install(){
             var rows = $("#shelves");
+            inspect({rows: model.rows});
             rows.sortable({
               stop: function () { $.ajax({url:"stop.ashx"}); },
               update: function () {
@@ -1949,6 +1952,7 @@ public sealed class LegacyWebFormsExtractorTests
                 $.ajax({type:"POST", url:"order.ashx", complete:function(){ announce(); }});
               }
             });
+            }
             $("#enabled").change(function () { $.ajax({url:"change.ashx"}); });
             var unstable = $("#old");
             unstable = other;
@@ -2000,6 +2004,7 @@ public sealed class LegacyWebFormsExtractorTests
         var bindings = facts.Where(f => f.Properties.GetValueOrDefault("behaviorKind") == "widget-event-binding");
         if (!admitted)
         {
+            Assert.Contains(facts, f => f.Properties.GetValueOrDefault("gapKind") == "IncompleteWebFormsSortableAnalysis");
             Assert.Empty(bindings);
             Assert.False(request.Properties.ContainsKey("clientEventName"));
             return;
@@ -2014,6 +2019,30 @@ public sealed class LegacyWebFormsExtractorTests
         Assert.Equal(request.Evidence.StartLine, request.Evidence.EndLine);
     }
 
+    [Theory]
+    [InlineData("length")]
+    [InlineData("tokens")]
+    [InlineData("depth")]
+    public void Sortable_parser_limits_report_a_gap_and_keep_the_request(string limit)
+    {
+        using var temp = new TempDirectory();
+        var repo = Path.Combine(temp.Path, "repo");
+        Directory.CreateDirectory(repo);
+        var prefix = limit switch
+        {
+            "length" => new string(' ', 262_145),
+            "tokens" => string.Concat(Enumerable.Repeat("0;", 32_001)),
+            _ => new string('(', 24_000) + "0" + new string(')', 24_000) + ";"
+        };
+        File.WriteAllText(Path.Combine(repo, "Board.aspx"), "<script>" + prefix +
+            """$("#rows").sortable({update:() => $.ajax({url:"save.ashx"})});</script>""");
+        var facts = ScanEngine.Scan(new ScanOptions(repo, Path.Combine(temp.Path, "out"))).Facts;
+        var gap = Assert.Single(facts, f => f.Properties.GetValueOrDefault("gapKind") == "IncompleteWebFormsSortableAnalysis");
+        Assert.Equal(RuleIds.LegacyWebFormsInlineClientBehavior, gap.RuleId);
+        var request = Assert.Single(facts, f => f.FactType == FactTypes.WebFormsClientHttpRequestCandidate);
+        Assert.False(request.Properties.ContainsKey("clientEventName"));
+    }
+
     [Fact]
     public void Sortable_callback_effects_are_outcome_specific_and_exclude_getters_helpers_and_nested_functions()
     {
@@ -2021,10 +2050,10 @@ public sealed class LegacyWebFormsExtractorTests
         var repo = Path.Combine(temp.Path, "repo");
         Directory.CreateDirectory(repo);
         File.WriteAllText(Path.Combine(repo, "Board.aspx"), """
-            <script>
-            $("#board tbody").sortable({update:function(){
+            <script type="application/ecmascript">
+            $("#board tbody").sortable({update:() => {
               $.ajax({url:"preview.ashx",
-                success:function(){ $("#panel").text("private-result"); $("#modal").show(); },
+                success:() => { $("#panel").text("private-result"); $("#modal").show(); },
                 error:function(){ $("#panel").hide(); retry(function(){ $("#modal").show(); }); },
                 complete:function(){ $("#panel").text(); notify(); }});
             }});
@@ -2033,6 +2062,7 @@ public sealed class LegacyWebFormsExtractorTests
         var request = Assert.Single(ScanEngine.Scan(new ScanOptions(repo, Path.Combine(temp.Path, "out"))).Facts,
             f => f.FactType == FactTypes.WebFormsClientHttpRequestCandidate);
         Assert.Equal("sortable:update", request.Properties["clientEventName"]);
+        Assert.Equal("complete,error,success", request.Properties["callbackKinds"]);
         Assert.Equal("show,text", request.Properties["successUiOperations"]);
         Assert.Equal("hide", request.Properties["errorUiOperations"]);
         Assert.False(request.Properties.ContainsKey("completeUiOperations"));

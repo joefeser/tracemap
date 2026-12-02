@@ -2151,7 +2151,7 @@ public static partial class LegacyWebFormsExtractor
             }
 
             var scriptType = attributes.GetValueOrDefault("type")?.Trim().ToLowerInvariant();
-            var widgetRequests = scriptType is null or "" or "text/javascript" or "application/javascript"
+            var widgetRequests = scriptType is null or "" or "text/javascript" or "application/javascript" or "application/ecmascript" or "text/ecmascript"
                 && !string.Equals(attributes.GetValueOrDefault("runat"), "server", StringComparison.OrdinalIgnoreCase)
                 ? SortableRequests(body.Value, body.Index, source, manifest, page, pageFact, facts)
                 : [];
@@ -2308,7 +2308,7 @@ public static partial class LegacyWebFormsExtractor
                 .Where(item => absoluteStart > item.OpenBrace && closeBrace <= item.CloseBrace)
                 .OrderBy(item => item.CloseBrace - item.OpenBrace)
                 .FirstOrDefault();
-            var callbacks = JavascriptCallbackPropertyRegex().Matches(requestText)
+            var callbacks = widgetRequest?.CallbackKinds ?? JavascriptCallbackPropertyRegex().Matches(requestText)
                 .Select(match => match.Groups["kind"].Value.ToLowerInvariant())
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(value => value, StringComparer.Ordinal)
@@ -3893,6 +3893,7 @@ public static partial class LegacyWebFormsExtractor
     {
         return gapKind switch
         {
+            "IncompleteWebFormsSortableAnalysis" => RuleIds.LegacyWebFormsInlineClientBehavior,
             "MalformedWebFormsDirective" or "UnreadableWebFormsMarkup" or "UnresolvedWebFormsPageType"
                 or "MissingWebFormsCodeBehind" or "UnsupportedWebFormsTitle" => RuleIds.LegacyWebFormsInventory,
             "UnsupportedWebFormsMasterPageReference" or "MissingWebFormsMasterPage" or "UnsupportedWebFormsMasterPageTarget"
