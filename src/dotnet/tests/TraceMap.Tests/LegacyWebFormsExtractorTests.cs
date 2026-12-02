@@ -2043,6 +2043,27 @@ public sealed class LegacyWebFormsExtractorTests
         Assert.False(request.Properties.ContainsKey("clientEventName"));
     }
 
+    [Theory]
+    [InlineData("...defaults")]
+    [InlineData("url:'preview.ashx'")]
+    [InlineData("[key]:value")]
+    public void Sortable_nonplain_options_preserve_textual_callback_evidence(string extraOption)
+    {
+        using var temp = new TempDirectory();
+        var repo = Path.Combine(temp.Path, "repo");
+        Directory.CreateDirectory(repo);
+        File.WriteAllText(Path.Combine(repo, "Board.aspx"), $$$$"""
+            <script>
+            $("#board").sortable({update:() => $.ajax({{{{{extraOption}}}}, url:'preview.ashx', success:function(){ $("#board").hide(); }})});
+            </script>
+            """);
+        var request = Assert.Single(ScanEngine.Scan(new ScanOptions(repo, Path.Combine(temp.Path, "out"))).Facts,
+            f => f.FactType == FactTypes.WebFormsClientHttpRequestCandidate);
+        Assert.Equal("sortable:update", request.Properties["clientEventName"]);
+        Assert.Equal("success", request.Properties["callbackKinds"]);
+        Assert.False(request.Properties.ContainsKey("successUiOperations"));
+    }
+
     [Fact]
     public void Sortable_callback_effects_are_outcome_specific_and_exclude_getters_helpers_and_nested_functions()
     {

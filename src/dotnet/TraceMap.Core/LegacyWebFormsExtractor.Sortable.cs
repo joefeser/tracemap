@@ -9,7 +9,7 @@ public static partial class LegacyWebFormsExtractor
     private sealed class InlineScriptLimit : Exception { }
 
     private sealed record SortableRequest(ClientEventContext Trigger, Dictionary<string, string> CallbackOperations,
-        string[] CallbackKinds, string ParsedScript, int OptionsStart, int OptionsEnd);
+        string[]? CallbackKinds, string ParsedScript, int OptionsStart, int OptionsEnd);
 
     // Index by the AJAX call's exact offset. Lexical proximity alone cannot link a widget to a request.
     private static Dictionary<int, SortableRequest> SortableRequests(string script, int offset, SourceText source,
@@ -152,7 +152,7 @@ public static partial class LegacyWebFormsExtractor
                     var optionsNode = (ObjectExpression)request.Arguments[0];
                     var callbacks = PlainProperties(optionsNode);
                     var kinds = callbacks?.Where(p => (p.Key is "success" or "error" or "fail" or "complete") && CallbackBody(p.Value) is not null)
-                        .Select(p => p.Key).Order(StringComparer.Ordinal).ToArray() ?? [];
+                        .Select(p => p.Key).Order(StringComparer.Ordinal).ToArray();
                     result.Add(offset + request.Start, new(context, DirectCallbackOperations(callbacks), kinds,
                         parsedScript, optionsNode.Start, optionsNode.End));
                 }
