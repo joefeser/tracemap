@@ -166,7 +166,7 @@ public sealed class CompiledAttachmentCombineTests
     public async Task Reusing_an_index_locator_as_a_manifest_cannot_bypass_the_smaller_role_budget()
     {
         using var fixture = await Fixture.CreateAsync();
-        using (var stream = new FileStream(fixture.ParentIndex, FileMode.Append)) stream.SetLength(4_194_305);
+        using (var stream = new FileStream(fixture.ParentIndex, FileMode.Append)) stream.SetLength(ScanManifest.MaxReviewBytes + 1L);
         var contract = fixture.Options.CompiledAttachments[0] with { ParentManifestPath = fixture.ParentIndex };
         var options = fixture.Options with { CompiledAttachments = [contract] };
         var failure = await Assert.ThrowsAsync<InvalidDataException>(() => CombinedIndexBuilder.CombineAsync(options));

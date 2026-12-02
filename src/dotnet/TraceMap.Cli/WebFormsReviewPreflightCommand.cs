@@ -341,7 +341,7 @@ public static partial class WebFormsReviewPreflightCommand
         if (config.ParentScanRoot is not null)
         {
             foreach (var name in new[] { "scan-manifest.json", "facts.ndjson", "index.sqlite", "report.md", "logs/analyzer.log" })
-                await Add("parent-" + name, Child(config.ParentScanRoot, name), name == "scan-manifest.json" ? 4_194_304 : config.Budgets.MaxRetainedArtifactBytes);
+                await Add("parent-" + name, Child(config.ParentScanRoot, name), name == "scan-manifest.json" ? ScanManifest.MaxReviewBytes : config.Budgets.MaxRetainedArtifactBytes);
             var snapshotManifest = Child(config.ParentScanRoot, SourceSnapshotRetention.ManifestName);
             var snapshotRoster = Child(config.ParentScanRoot, SourceSnapshotRetention.RosterName);
             if (Path.Exists(snapshotManifest) != Path.Exists(snapshotRoster)
@@ -352,7 +352,7 @@ public static partial class WebFormsReviewPreflightCommand
                 await Add("parent-" + SourceSnapshotRetention.ManifestName, snapshotManifest, 1_048_576);
                 await Add("parent-" + SourceSnapshotRetention.RosterName, snapshotRoster, config.Budgets.MaxRetainedArtifactBytes);
             }
-            var bytes = await ReadSmallAsync(Child(config.ParentScanRoot, "scan-manifest.json"), 4_194_304, cancellationToken);
+            var bytes = await ReadSmallAsync(Child(config.ParentScanRoot, "scan-manifest.json"), ScanManifest.MaxReviewBytes, cancellationToken);
             if (Digest(bytes) != inputs.Single(input => input.Role == "parent-scan-manifest.json").Sha256) throw Fail("INPUT_CHANGED");
             using var parent = JsonDocument.Parse(bytes);
             RejectDuplicateProperties(bytes);

@@ -407,7 +407,7 @@ public static partial class WebFormsReviewExecutionCommand
 
     private static async Task<ScanManifest> ReadScanManifestAsync(string root, CancellationToken token)
     {
-        var bytes = await WebFormsReviewPreflightCommand.ReadSmallAsync(Path.Combine(root, "scan-manifest.json"), 4_194_304, token);
+        var bytes = await WebFormsReviewPreflightCommand.ReadSmallAsync(Path.Combine(root, "scan-manifest.json"), ScanManifest.MaxReviewBytes, token);
         WebFormsReviewPreflightCommand.RejectDuplicateProperties(bytes);
         return JsonSerializer.Deserialize<ScanManifest>(bytes, JsonOptions) ?? throw Fail("SCAN_MANIFEST_INVALID");
     }

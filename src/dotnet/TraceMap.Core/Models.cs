@@ -31,6 +31,9 @@ public sealed record ScanManifest(
     IlRewritePdbProvenance? IlRewritePdbProvenance = null,
     WebFormsPublishProvenance? WebFormsPublishProvenance = null) : IJsonOnDeserialized
 {
+    // Bound each serialized scan manifest consumed by review and attachment validation.
+    public const int MaxReviewBytes = 16 * 1024 * 1024;
+
     // Additive context for a compiled-only derived scan. Ordinary scans keep
     // their existing serialized shape, and parent source facts are not copied.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
