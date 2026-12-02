@@ -19,10 +19,12 @@ function pageLoad() {
 }
 
 function wireShelfSorting() {
+    var shelfLimit = <%= 2 + 1 %>;
+    var visibleCount = Math.min(shelfLimit, <%= 1 + 1 %>);
     var list = $("#shelf-list");
     var toggle = $("#enable-sort");
     list.sortable({
-        disabled: !toggle.prop("checked"),
+        disabled: visibleCount < 2 || !toggle.prop("checked"),
         update: function () {
             var order = list.children("[data-shelf]").map(function () {
                 return this.getAttribute("data-shelf");

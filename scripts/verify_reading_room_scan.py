@@ -27,7 +27,8 @@ def verify(scan):
                    and set(f["properties"]["callbackKinds"].split(",")) == {"success", "error"}}
     bindings = rows("WebFormsClientEventBindingCandidate", "legacy.webforms.inline-client-behavior.v1", "Shelves.aspx")
     sortable_ids = {f["factId"] for f in bindings if f["properties"].get("clientEventName") == "sortable:update"
-                    and f["properties"].get("selectorTarget") == "shelf-list"}
+                    and f["properties"].get("selectorTarget") == "shelf-list"
+                    and f["properties"].get("serverExpressionValues") == "unknown"}
     if not any(f["factId"] in request_ids and f["properties"].get("clientEventName") == "sortable:update"
                and sortable_ids.intersection(f["properties"]["supportingFactIds"].split(",")) for f in requests):
         raise ValueError("Missing sortable update registration linked to the inline POST")

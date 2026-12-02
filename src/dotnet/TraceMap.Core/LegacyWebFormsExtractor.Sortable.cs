@@ -8,7 +8,8 @@ public static partial class LegacyWebFormsExtractor
 {
     private sealed class InlineScriptLimit : Exception { }
 
-    private sealed record SortableRequest(ClientEventContext Trigger, Dictionary<string, string> CallbackOperations);
+    private sealed record SortableRequest(ClientEventContext Trigger, Dictionary<string, string> CallbackOperations,
+        string ParsedScript, int OptionsStart, int OptionsEnd);
 
     // Index by the AJAX call's exact offset. Lexical proximity alone cannot link a widget to a request.
     private static Dictionary<int, SortableRequest> SortableRequests(string script, int offset, SourceText source,
@@ -16,17 +17,44 @@ public static partial class LegacyWebFormsExtractor
     {
         var result = new Dictionary<int, SortableRequest>();
         if (script.Length > 262_144 || !script.Contains("sortable", StringComparison.Ordinal)) return result;
+        var parsedScript = script;
+        var holes = new HashSet<int>();
         Script root;
         try
         {
             var tokens = 0;
-            root = new Parser(new ParserOptions { OnToken = (in Token _) =>
+            var parser = new Parser(new ParserOptions { OnToken = (in Token _) =>
             {
                 if (++tokens > 64_000) throw new InlineScriptLimit();
-            } }).ParseScript(script);
+            } });
+            while (true)
+            {
+                try
+                {
+                    root = parser.ParseScript(parsedScript);
+                    break;
+                }
+                catch (ParseErrorException error)
+                {
+                    var start = error.Error.Index;
+                    if (start < 0 || holes.Count >= 16 || !parsedScript.AsSpan(start).StartsWith("<%=", StringComparison.Ordinal))
+                        return result;
+                    var end = parsedScript.IndexOf("%>", start + 3, StringComparison.Ordinal);
+                    if (end < 0) return result;
+                    var expression = parsedScript.AsSpan(start + 3, end - start - 3);
+                    if (expression.Trim().IsEmpty || expression.Contains("<%", StringComparison.Ordinal)) return result;
+                    var chars = parsedScript.ToCharArray();
+                    for (var i = start + 1; i < end + 2; i++)
+                        if (chars[i] is not ('\r' or '\n' or '\u2028' or '\u2029')) chars[i] = ' ';
+                    chars[start] = '0';
+                    holes.Add(start);
+                    parsedScript = new string(chars);
+                }
+            }
         }
-        catch (Exception ex) when (ex is ParseErrorException or InlineScriptLimit) { return result; }
+        catch (InlineScriptLimit) { return result; }
 
+        var unverified = new HashSet<int>(holes);
         var pending = new Stack<Node>();
         pending.Push(root);
         var blocks = new List<BlockStatement>();
@@ -34,6 +62,11 @@ public static partial class LegacyWebFormsExtractor
         var declarations = new HashSet<string>(StringComparer.Ordinal);
         while (pending.TryPop(out var node))
         {
+            // Only a complete initializer or call argument can stand for an opaque server value.
+            if (node is VariableDeclarator { Id: Identifier, Init: NumericLiteral init }) unverified.Remove(init.Start);
+            if (node is CallExpression call)
+                foreach (var argument in call.Arguments)
+                    if (argument is NumericLiteral literal) unverified.Remove(literal.Start);
             if (node is BlockStatement block) blocks.Add(block);
             foreach (var child in node.ChildNodes)
             {
@@ -45,6 +78,7 @@ public static partial class LegacyWebFormsExtractor
             }
         }
 
+        if (unverified.Count != 0) return result;
         InspectStatements(root.Body);
         foreach (var block in blocks) InspectStatements(block.Body);
         return result;
@@ -82,6 +116,7 @@ public static partial class LegacyWebFormsExtractor
                     ["selectorTarget"] = info.Target ?? "unavailable", ["targetResolution"] = info.Resolution,
                     ["surfaceIdentity"] = SurfaceIdentity(page.FilePath)
                 };
+                if (holes.Count > 0) properties["serverExpressionValues"] = "unknown";
                 var binding = CreateStaticCompositionFact(manifest, FactTypes.WebFormsClientEventBindingCandidate,
                     RuleIds.LegacyWebFormsInlineClientBehavior, EvidenceTiers.Tier3SyntaxOrTextual, page.FilePath,
                     LineAt(source, offset + widget.Start), FactFactory.Hash(script[widget.Start..widget.End], 32),
@@ -92,8 +127,9 @@ public static partial class LegacyWebFormsExtractor
                 var context = new ClientEventContext(identity, binding.FactId, info, eventName, offset + update.Body.Start, offset + update.Body.End - 1);
                 foreach (var request in requests)
                 {
-                    var callbackOperations = DirectCallbackOperations((ObjectExpression)request.Arguments[0]);
-                    result.Add(offset + request.Start, new(context, callbackOperations));
+                    var optionsNode = (ObjectExpression)request.Arguments[0];
+                    result.Add(offset + request.Start, new(context, DirectCallbackOperations(optionsNode),
+                        parsedScript, optionsNode.Start, optionsNode.End));
                 }
             }
         }
