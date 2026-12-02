@@ -153,10 +153,15 @@ internal static class WebFormsReviewExecutionShared
                 "--include", "Pages/**", "--exclude", "**/*.vbproj", "--retain-source-snapshot"], TextWriter.Null, TextWriter.Null));
             if (manifestBytes is int size)
             {
-                // Trailing JSON whitespace isolates the byte limit from scanner behavior.
                 var path = Path.Combine(parent, "scan-manifest.json");
-                var json = File.ReadAllText(path);
-                json += new string(' ', size - System.Text.Encoding.UTF8.GetByteCount(json));
+                var manifest = JsonSerializer.Deserialize<ScanManifest>(File.ReadAllText(path), JsonOptions)!
+                    with { TargetFrameworks = Enumerable.Repeat("", 64).ToArray() };
+                var baseBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, JsonOptions).Length;
+                // Keep each modeled JSON string within the evidence index token budget.
+                var contentBytes = size - baseBytes;
+                var frameworks = Enumerable.Range(0, 64).Select(i =>
+                    new string('a', contentBytes / 64 + (i < contentBytes % 64 ? 1 : 0))).ToArray();
+                var json = JsonSerializer.Serialize(manifest with { TargetFrameworks = frameworks }, JsonOptions);
                 File.WriteAllText(path, json);
                 using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
                 { DataSource = Path.Combine(parent, "index.sqlite"), Pooling = false }.ToString());
@@ -1562,6 +1567,21 @@ public sealed class WebFormsReviewExecutionTestsReportsAndRecovery
         Assert.Equal(0, await fixture.ExecuteReports("resume", (_, _, _, _) => throw new InvalidOperationException("must not rerender")));
         Assert.Equal(checkpoint.Sequence, fixture.LastCheckpoint().Sequence);
     }
+    [Fact]
+    public async Task Report_recovery_verifies_large_attachment_manifest_content()
+    {
+        using var fixture = new Fixture();
+        fixture.Config = fixture.Config with { Budgets = fixture.Config.Budgets with { Reports = new() { MaxEvidenceNodes = 2 } } };
+        await fixture.PreflightAttachment(manifestBytes: ScanManifest.MaxReviewBytes);
+        Assert.Equal(1, await fixture.ExecuteReports("run", WebFormsReviewReportExecution.WriteAsync));
+        Assert.Contains("WEBFORMS_EVIDENCE_NODE_LIMIT", fixture.LastCheckpoint().Gaps);
+
+        using var error = new StringWriter();
+        var exit = await TraceMapCommand.RunAsync(["webforms-review", "recover-reports", "--run", fixture.Run,
+            "--out", Path.Combine(fixture.Root, "recovered")], TextWriter.Null, error);
+        Assert.True(exit == 0, error.ToString());
+    }
+
     [Fact]
     public async Task Report_policy_tampering_is_rejected_even_with_a_recomputed_payload_hash()
     {

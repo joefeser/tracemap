@@ -76,8 +76,8 @@ public static partial class WebFormsReviewExecutionCommand
             var manifests = new List<TraceMap.Core.ScanManifest>();
             if (plan.Configuration.Operation == "attach") manifests.Add(await ReadScanManifestAsync(plan.Configuration.ParentScanRoot!, token));
             manifests.Add(await ReadScanManifestAsync(OwnedPath(root, scan.Attempt + "/scan"), token));
-            var manifestsHash = WebFormsReviewReportExecution.CanonicalHash(manifests, 8_388_608, token);
-            if (manifestsHash != WebFormsReviewReportExecution.CanonicalHash(app.ScanManifests, 8_388_608, token)) throw Fail("RECOVERY_MANIFEST_CONTEXT_INVALID");
+            var manifestsHash = WebFormsReviewReportExecution.CanonicalHash(manifests, budgets.MaxProjectionInputBytes, token);
+            if (manifestsHash != WebFormsReviewReportExecution.CanonicalHash(app.ScanManifests, budgets.MaxProjectionInputBytes, token)) throw Fail("RECOVERY_MANIFEST_CONTEXT_INVALID");
             var inputHash = WebFormsReviewReportExecution.CanonicalHash(new
             {
                 policy = WebFormsReviewReportExecution.Policy(plan, OwnedPath(root, scan.Attempt + "/scan"), report),

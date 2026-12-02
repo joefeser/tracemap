@@ -124,7 +124,7 @@ internal static class WebFormsReviewReportExecution
         {
             policy = Policy(plan, scanPath, reportPath), preflightInputSha256 = plan.BoundedInputSha256,
             indexSha256 = index.Sha256, packetSha256 = packetHash,
-            scanManifestsSha256 = CanonicalHash(manifests, 8_388_608, cancellationToken),
+            scanManifestsSha256 = CanonicalHash(manifests, budget.MaxProjectionInputBytes, cancellationToken),
             compiledHandoffSha256 = compiled.HandoffSha256, generatorSha256 = generator.Sha256,
             reportingGeneratorSha256 = grouped.GeneratorSha256
         }, budget.MaxProjectionInputBytes, cancellationToken);
