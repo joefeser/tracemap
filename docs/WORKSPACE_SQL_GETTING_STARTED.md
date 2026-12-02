@@ -36,6 +36,8 @@ complexity limits. A file admits 100,000 tokens, with at most 128 open parenthes
 such as `dbo.ReadItems` are required. Over-limit or unsupported top-level scripts
 are refused; the collector does not silently truncate or execute them.
 
+For a verification refusal, follow the [agent guide to SQL schema limits](SQL_SCHEMA_LIMITS_FOR_AGENTS.md).
+
 Create a local manifest, for example `configuration/sql-definitions.local.json`:
 
 ```json

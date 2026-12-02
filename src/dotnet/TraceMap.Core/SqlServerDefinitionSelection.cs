@@ -88,7 +88,7 @@ public static partial class SqlServerDefinitionSelection
             Require(SqlServerSchemaEvidence.Hash(originalBytes) == file.Sha256, "original-digest-mismatch");
             var lines = original!.Split('\n');
             Require(lines.Length <= 200_000, "original-line-limit");
-            BoundCommentNesting(original, token);
+            SqlServerDdlEvidence.BoundCommentNesting(original, token, selection: true);
             // Only lex the larger original, never parse/execute its omitted installation statements.
             var parser = new TSql160Parser(initialQuotedIdentifiers: true);
             var lexText = original.StartsWith('\uFEFF') ? original[1..] : original;
@@ -97,7 +97,7 @@ public static partial class SqlServerDefinitionSelection
                 using var reader = new StringReader(lexText);
                 var stream = parser.GetTokenStream(reader, out var lexErrors);
                 return (stream, lexErrors);
-            });
+            }, token);
             Require(errors.Count == 0 && tokens.Count <= 1_000_000, "original-lexical-limit-or-error");
             var boundaries = tokens.Where(item => item.TokenType == TSqlTokenType.Go
                 && item.Line <= lines.Length && GoLine().IsMatch(lines[item.Line - 1])).Select(item => item.Line).ToHashSet();
@@ -203,46 +203,4 @@ public static partial class SqlServerDefinitionSelection
     }
     private static int EndLine(TSqlParserToken token) => token.Line + token.Text.Count(character => character == '\n');
     private static int Count(string text, string value) => (text.Length - text.Replace(value, "", StringComparison.Ordinal).Length) / value.Length;
-
-    private enum LexicalState { Normal, SingleQuote, DoubleQuote, Bracket, LineComment, BlockComment }
-
-    // ScriptDom's lexer recursively handles nested comments. Bound depth before entering
-    // it on larger originals; this guard does not replace its tokenization or SQL parser.
-    internal static void BoundCommentNesting(string text, CancellationToken token, bool requireCrLf = true)
-    {
-        var state = LexicalState.Normal;
-        var depth = 0;
-        for (var i = 0; i < text.Length; i++)
-        {
-            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
-            var c = text[i]; var next = i + 1 < text.Length ? text[i + 1] : '\0';
-            Require(!requireCrLf || c != '\r' || next == '\n', "original-line-ending-unsupported");
-            switch (state)
-            {
-                case LexicalState.Normal:
-                    if (c == '\'') state = LexicalState.SingleQuote;
-                    else if (c == '"') state = LexicalState.DoubleQuote;
-                    else if (c == '[') state = LexicalState.Bracket;
-                    else if (c == '-' && next == '-') { state = LexicalState.LineComment; i++; }
-                    else if (c == '/' && next == '*') { state = LexicalState.BlockComment; depth = 1; i++; }
-                    break;
-                case LexicalState.SingleQuote:
-                    if (c == '\'') { if (next == '\'') i++; else state = LexicalState.Normal; }
-                    break;
-                case LexicalState.DoubleQuote:
-                    if (c == '"') { if (next == '"') i++; else state = LexicalState.Normal; }
-                    break;
-                case LexicalState.Bracket:
-                    if (c == ']') { if (next == ']') i++; else state = LexicalState.Normal; }
-                    break;
-                case LexicalState.LineComment:
-                    if (c is '\r' or '\n') state = LexicalState.Normal;
-                    break;
-                case LexicalState.BlockComment:
-                    if (c == '/' && next == '*') { Require(++depth <= 128, "original-comment-depth-limit"); i++; }
-                    else if (c == '*' && next == '/') { if (--depth == 0) state = LexicalState.Normal; i++; }
-                    break;
-            }
-        }
-    }
 }

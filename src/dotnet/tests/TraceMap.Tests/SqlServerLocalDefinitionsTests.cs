@@ -205,6 +205,35 @@ public sealed class SqlServerLocalDefinitionsTests
     }
 
     [Fact]
+    public void Whole_schema_reports_its_own_comment_depth_refusal()
+    {
+        var sql = string.Concat(Enumerable.Repeat("/*", 129)) + string.Concat(Enumerable.Repeat("*/", 129)) + Table;
+        Assert.Equal("ddl-comment-depth-limit", Assert.Throws<ArgumentException>(() => Produce(sql)).Message);
+    }
+
+    [Fact]
+    public async Task Cancellation_releases_caller_while_synchronous_parser_work_finishes()
+    {
+        using var cts = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var caller = Task.Run(() => SqlServerDdlEvidence.OnParserStack(() =>
+        {
+            entered.SetResult();
+            release.Task.GetAwaiter().GetResult();
+            return 1;
+        }, cts.Token));
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await cts.CancelAsync();
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => caller.WaitAsync(TimeSpan.FromSeconds(15)));
+            Assert.Equal(cts.Token, error.CancellationToken);
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    [Fact]
     public async Task Cli_refuses_source_links_and_output_aliases_into_input()
     {
         if (OperatingSystem.IsWindows()) return; // Symlink privileges are not assumed on Windows.

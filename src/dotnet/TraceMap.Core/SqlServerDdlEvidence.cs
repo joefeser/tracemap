@@ -172,6 +172,53 @@ public static class SqlServerDdlEvidence
         return export;
     }
 
+    private enum LexicalState { Normal, SingleQuote, DoubleQuote, Bracket, LineComment, BlockComment }
+
+    // ScriptDom's lexer recursively handles nested comments. Bound depth before entering
+    // it on larger originals; this guard does not replace its tokenization or SQL parser.
+    internal static void BoundCommentNesting(string text, CancellationToken token, bool selection)
+    {
+        var state = LexicalState.Normal;
+        var depth = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+            var c = text[i]; var next = i + 1 < text.Length ? text[i + 1] : '\0';
+            if (selection && c == '\r' && next != '\n') throw new ArgumentException("sql-selection-original-line-ending-unsupported");
+            switch (state)
+            {
+                case LexicalState.Normal:
+                    if (c == '\'') state = LexicalState.SingleQuote;
+                    else if (c == '"') state = LexicalState.DoubleQuote;
+                    else if (c == '[') state = LexicalState.Bracket;
+                    else if (c == '-' && next == '-') { state = LexicalState.LineComment; i++; }
+                    else if (c == '/' && next == '*') { state = LexicalState.BlockComment; depth = 1; i++; }
+                    break;
+                case LexicalState.SingleQuote:
+                    if (c == '\'') { if (next == '\'') i++; else state = LexicalState.Normal; }
+                    break;
+                case LexicalState.DoubleQuote:
+                    if (c == '"') { if (next == '"') i++; else state = LexicalState.Normal; }
+                    break;
+                case LexicalState.Bracket:
+                    if (c == ']') { if (next == ']') i++; else state = LexicalState.Normal; }
+                    break;
+                case LexicalState.LineComment:
+                    if (c is '\r' or '\n') state = LexicalState.Normal;
+                    break;
+                case LexicalState.BlockComment:
+                    if (c == '/' && next == '*')
+                    {
+                        if (++depth > 128)
+                            throw new ArgumentException(selection ? "sql-selection-original-comment-depth-limit" : "ddl-comment-depth-limit");
+                        i++;
+                    }
+                    else if (c == '*' && next == '/') { if (--depth == 0) state = LexicalState.Normal; i++; }
+                    break;
+            }
+        }
+    }
+
     // Parsing/limits are shared; caller admission contracts remain separate.
     internal static TSqlScript ParseBoundedSql(string text, bool wholeSchema = false, CancellationToken cancellationToken = default)
     {
@@ -185,13 +232,13 @@ public static class SqlServerDdlEvidence
         // SSMS-saved scripts). ScriptDom treats U+FEFF as a syntax error, so lex without that
         // one leading mark; it precedes line 1, so recorded line spans are unchanged.
         var lexText = text.StartsWith('\uFEFF') ? text[1..] : text;
-        if (wholeSchema) SqlServerDefinitionSelection.BoundCommentNesting(lexText, cancellationToken, requireCrLf: false);
+        if (wholeSchema) BoundCommentNesting(lexText, cancellationToken, selection: false);
         var (tokens, tokenErrors) = OnParserStack(() =>
         {
             using var tokenReader = new StringReader(lexText);
             var stream = parser.GetTokenStream(tokenReader, out var lexErrors);
             return (stream, lexErrors);
-        });
+        }, cancellationToken);
         Require(tokenErrors.Count == 0, "malformed-sql");
         Require(tokens.Count <= MaxTokens, "token-limit");
         if (wholeSchema)
@@ -240,10 +287,11 @@ public static class SqlServerDdlEvidence
         return OnParserStack(() =>
         {
             var script = parser.Parse(tokens, out var errors) as TSqlScript;
+            cancellationToken.ThrowIfCancellationRequested();
             Require(errors.Count == 0 && script is not null, "malformed-sql");
             if (wholeSchema) script!.Accept(new ControlDepthGuard());
             return script!;
-        });
+        }, cancellationToken);
     }
 
     // IF and WHILE can govern one unbracketed statement. Use parsed children
@@ -273,20 +321,37 @@ public static class SqlServerDdlEvidence
     /// Measured worst uncapped cost is about 200 bytes of stack per token; MaxTokens therefore
     /// needs about 20 MiB, and this fixed size leaves a margin of more than 3x.
     /// </summary>
-    internal static T OnParserStack<T>(Func<T> work)
+    internal static T OnParserStack<T>(Func<T> work, CancellationToken cancellationToken = default)
     {
-        T result = default!;
-        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
-        var thread = new Thread(() =>
+        // ScriptDom exposes synchronous operations. A canceled caller can leave
+        // before the worker returns, so retain the worker slot until it exits.
+        ParserSlots.Wait(cancellationToken);
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = cancellationToken.Register(() => completion.TrySetCanceled(cancellationToken));
+        try
         {
-            try { result = work(); }
-            catch (Exception ex) { failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex); }
-        }, ParserStackBytes) { IsBackground = true, Name = "tracemap-tsql-parser" };
-        thread.Start();
-        thread.Join();
-        failure?.Throw();
-        return result;
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    completion.TrySetResult(work());
+                }
+                catch (Exception ex) { completion.TrySetException(ex); }
+                finally { ParserSlots.Release(); }
+            }, ParserStackBytes) { IsBackground = true, Name = "tracemap-tsql-parser" };
+            thread.Start();
+        }
+        catch
+        {
+            ParserSlots.Release();
+            throw;
+        }
+        return completion.Task.GetAwaiter().GetResult();
     }
+
+    // Four dedicated parser stacks reserve up to 256 MiB per process.
+    private static readonly SemaphoreSlim ParserSlots = new(4, 4);
 
     private static int Integer(Literal literal)
     {
