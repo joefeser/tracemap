@@ -67,7 +67,8 @@ internal static class SqlServerLocalDefinitionsCommand
         {
             var input = SqlServerLocalDefinitions.ReadInput(json);
             files = input.Files;
-            var sources = SqlServerDdlCommand.ReadSourceFiles(sourceRoot, files);
+            var sources = SqlServerDdlCommand.ReadSourceFiles(sourceRoot, files,
+                SqlServerLocalDefinitions.MaxFileBytes, SqlServerDdlEvidence.MaxTotalBytes);
             export = SqlServerLocalDefinitions.Produce(json, sources, token);
         }
         return new(manifestPath, sourceRoot, SqlServerSchemaEvidence.Hash(Encoding.UTF8.GetBytes(json)), export, files);

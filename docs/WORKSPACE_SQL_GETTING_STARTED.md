@@ -30,9 +30,9 @@ Keep their configuration and explicit receipt preparation. SQL is independently
 admitted; no source method is automatically matched to a stored procedure name.
 
 Use a schema-only, bounded **definition set**, not a database backup or a dump
-containing rows. The initial limits are 32 `.sql` files, 256 KiB per file, 1 MiB
-total, 512 objects and 4,096 references. Each file also has lexical token and
-complexity limits. UTF-8 input, exact hashes and explicit two-part object names
+containing rows. The whole-schema limits are 32 `.sql` files, 1 MiB per file and in total, 512 objects and 4,096 references. Each file also has lexical token and
+complexity limits. A file admits 100,000 tokens, with at most 128 open parentheses,
+128 levels of parsed control nesting and 1,024 control openers per batch. UTF-8 input, exact hashes and explicit two-part object names
 such as `dbo.ReadItems` are required. Over-limit or unsupported top-level scripts
 are refused; the collector does not silently truncate or execute them.
 

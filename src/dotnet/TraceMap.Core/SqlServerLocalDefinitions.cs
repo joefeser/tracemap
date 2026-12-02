@@ -27,7 +27,8 @@ public static class SqlServerLocalDefinitions
     public const string ExportVersion = "sqlserver-local-definitions/1";
     public const string RuleId = "database.sqlserver.local-definitions.v1";
     public const string DependencyRule = "database.sqlserver.local-definition-reference.v1";
-    public const string ExtractorVersion = "sqlserver-local-definitions/1";
+    public const string ExtractorVersion = "sqlserver-local-definitions/2";
+    public const int MaxFileBytes = SqlServerDdlEvidence.MaxTotalBytes;
     public const int MaxObjects = 512;
     public const int MaxDependencies = 4096;
 
@@ -53,6 +54,10 @@ public static class SqlServerLocalDefinitions
     }
 
     public static SqlLocalExport Produce(string inputJson, IReadOnlyDictionary<string, string> sources, CancellationToken token = default)
+        => Produce(inputJson, sources, token, wholeSchema: true);
+
+    internal static SqlLocalExport Produce(string inputJson, IReadOnlyDictionary<string, string> sources,
+        CancellationToken token, bool wholeSchema)
     {
         var input = ReadInput(inputJson);
         Require(sources.Count == input.Files.Count && sources.Keys.Order(StringComparer.Ordinal).SequenceEqual(
@@ -68,10 +73,10 @@ public static class SqlServerLocalDefinitions
             Require(sources.TryGetValue(file.Path, out var text) && text is not null, "source-missing");
             var bytes = new UTF8Encoding(false, true).GetBytes(text!);
             total += bytes.Length;
-            Require(bytes.Length <= SqlServerDdlEvidence.MaxFileBytes && total <= SqlServerDdlEvidence.MaxTotalBytes, "input-size-limit");
+            Require(bytes.Length <= (wholeSchema ? MaxFileBytes : SqlServerDdlEvidence.MaxFileBytes) && total <= SqlServerDdlEvidence.MaxTotalBytes, "input-size-limit");
             Require(SqlServerSchemaEvidence.Hash(bytes) == file.Sha256, "source-digest-mismatch");
             // Shared bounded lexer/parser only; no publicSynthetic manifest is manufactured.
-            var script = SqlServerDdlEvidence.ParseBoundedSql(text!);
+            var script = SqlServerDdlEvidence.ParseBoundedSql(text!, wholeSchema, token);
             foreach (var statement in script.Batches.SelectMany(batch => batch.Statements))
             {
                 token.ThrowIfCancellationRequested();

@@ -173,9 +173,9 @@ public static class SqlServerDdlEvidence
     }
 
     // Parsing/limits are shared; caller admission contracts remain separate.
-    internal static TSqlScript ParseBoundedSql(string text)
+    internal static TSqlScript ParseBoundedSql(string text, bool wholeSchema = false, CancellationToken cancellationToken = default)
     {
-        Require(new UTF8Encoding(false, true).GetByteCount(text) <= MaxFileBytes, "input-size-limit");
+        Require(new UTF8Encoding(false, true).GetByteCount(text) <= (wholeSchema ? SqlServerLocalDefinitions.MaxFileBytes : MaxFileBytes), "input-size-limit");
         // Refuse unresolved SQLCMD anywhere, including strings/comments; never substitute.
         Require(!text!.Contains("$(", StringComparison.Ordinal)
             && !text.Contains("!!", StringComparison.Ordinal) && !SqlCmdDirective.IsMatch(text)
@@ -185,6 +185,7 @@ public static class SqlServerDdlEvidence
         // SSMS-saved scripts). ScriptDom treats U+FEFF as a syntax error, so lex without that
         // one leading mark; it precedes line 1, so recorded line spans are unchanged.
         var lexText = text.StartsWith('\uFEFF') ? text[1..] : text;
+        if (wholeSchema) SqlServerDefinitionSelection.BoundCommentNesting(lexText, cancellationToken, requireCrLf: false);
         var (tokens, tokenErrors) = OnParserStack(() =>
         {
             using var tokenReader = new StringReader(lexText);
@@ -193,13 +194,40 @@ public static class SqlServerDdlEvidence
         });
         Require(tokenErrors.Count == 0, "malformed-sql");
         Require(tokens.Count <= MaxTokens, "token-limit");
-        var nestingBudget = 0;
-        foreach (var token in tokens)
+        if (wholeSchema)
         {
-            // Token kinds separate strings/comments from grammar. Conservatively bound
-            // total open constructs, including BEGIN TRANSACTION, rather than infer flow.
-            if (token.Text is "(" || token.TokenType.ToString() is "Begin" or "Case" or "If" or "While") nestingBudget++;
-            Require(nestingBudget <= 128, "syntax-complexity-limit");
+            var parentheses = 0;
+            var controls = 0;
+            foreach (var token in tokens)
+            {
+                // Bound recursive grammar work before ScriptDom parses it. Sibling
+                // expressions release their parentheses; independent batches start fresh.
+                switch (token.TokenType)
+                {
+                    case TSqlTokenType.LeftParenthesis:
+                        Require(++parentheses <= 128, "syntax-complexity-limit");
+                        break;
+                    case TSqlTokenType.RightParenthesis:
+                        Require(--parentheses >= 0, "malformed-sql");
+                        break;
+                    case TSqlTokenType.Begin or TSqlTokenType.Case or TSqlTokenType.If or TSqlTokenType.While:
+                        Require(++controls <= 1024, "syntax-complexity-limit");
+                        break;
+                    case TSqlTokenType.Go:
+                        Require(parentheses == 0, "malformed-sql");
+                        controls = 0;
+                        break;
+                }
+            }
+        }
+        else
+        {
+            var nestingBudget = 0;
+            foreach (var token in tokens)
+            {
+                if (token.Text is "(" || token.TokenType is TSqlTokenType.Begin or TSqlTokenType.Case or TSqlTokenType.If or TSqlTokenType.While)
+                    Require(++nestingBudget <= 128, "syntax-complexity-limit");
+            }
         }
         // Repetition of GO would imply execution ordering/repetition; reject it.
         for (var i = 0; i < tokens.Count; i++)
@@ -209,10 +237,32 @@ public static class SqlServerDdlEvidence
                 while (next < tokens.Count && tokens[next].TokenType == TSqlTokenType.WhiteSpace) next++;
                 Require(next == tokens.Count || tokens[next].TokenType != TSqlTokenType.Integer, "batch-repeat-unsupported");
             }
-        var (fragment, errors) = OnParserStack(() => (parser.Parse(tokens, out var parseErrors), parseErrors));
-        var script = fragment as TSqlScript;
-        Require(errors.Count == 0 && script is not null, "malformed-sql");
-        return script!;
+        return OnParserStack(() =>
+        {
+            var script = parser.Parse(tokens, out var errors) as TSqlScript;
+            Require(errors.Count == 0 && script is not null, "malformed-sql");
+            if (wholeSchema) script!.Accept(new ControlDepthGuard());
+            return script!;
+        });
+    }
+
+    // IF and WHILE can govern one unbracketed statement. Use parsed children
+    // for their nesting so a sequence of independent IFs costs one level.
+    private sealed class ControlDepthGuard : TSqlFragmentVisitor
+    {
+        private int depth;
+        private void VisitControl(TSqlFragment node)
+        {
+            Require(++depth <= 128, "syntax-complexity-limit");
+            node.AcceptChildren(this);
+            depth--;
+        }
+        public override void ExplicitVisit(IfStatement node) => VisitControl(node);
+        public override void ExplicitVisit(WhileStatement node) => VisitControl(node);
+        public override void ExplicitVisit(BeginEndBlockStatement node) => VisitControl(node);
+        public override void ExplicitVisit(TryCatchStatement node) => VisitControl(node);
+        public override void ExplicitVisit(SearchedCaseExpression node) => VisitControl(node);
+        public override void ExplicitVisit(SimpleCaseExpression node) => VisitControl(node);
     }
 
     /// <summary>

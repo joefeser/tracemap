@@ -138,7 +138,7 @@ public static partial class SqlServerDefinitionSelection
             selected.Select(pair => new SqlServerDdlFile(pair.Key, projections[pair.Key].ProjectedSha256)).ToArray(),
             new(SqlServerSchemaEvidence.GeneratorSha256, SqlServerSchemaEvidence.Digest(input)));
         // Existing selected parser bounds still apply after expansion (256 KiB/file, 1 MiB total).
-        var basic = SqlServerLocalDefinitions.Produce(SqlServerSchemaEvidence.Json(normalized), selected, token);
+        var basic = SqlServerLocalDefinitions.Produce(SqlServerSchemaEvidence.Json(normalized), selected, token, wholeSchema: false);
         Require(basic.Objects.Count == input.Selections.Count, "one-definition-per-selection-required");
         foreach (var projection in projections.Values)
         {
@@ -208,7 +208,7 @@ public static partial class SqlServerDefinitionSelection
 
     // ScriptDom's lexer recursively handles nested comments. Bound depth before entering
     // it on larger originals; this guard does not replace its tokenization or SQL parser.
-    private static void BoundCommentNesting(string text, CancellationToken token)
+    internal static void BoundCommentNesting(string text, CancellationToken token, bool requireCrLf = true)
     {
         var state = LexicalState.Normal;
         var depth = 0;
@@ -216,7 +216,7 @@ public static partial class SqlServerDefinitionSelection
         {
             if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
             var c = text[i]; var next = i + 1 < text.Length ? text[i + 1] : '\0';
-            Require(c != '\r' || next == '\n', "original-line-ending-unsupported");
+            Require(!requireCrLf || c != '\r' || next == '\n', "original-line-ending-unsupported");
             switch (state)
             {
                 case LexicalState.Normal:

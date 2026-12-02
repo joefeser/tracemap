@@ -117,7 +117,7 @@ public sealed class SqlServerLocalDefinitionsTests
                 SqlServerSchemaEvidence.Hash(Encoding.UTF8.GetBytes(pair.Value)))).ToArray()));
         Assert.ThrowsAny<ArgumentException>(() => SqlServerDdlEvidence.Produce(publicInput, sources));
         Assert.ThrowsAny<ArgumentException>(() => SqlServerLocalDefinitions.ReadInput(input.Replace("local-only", "public", StringComparison.Ordinal)));
-        Assert.ThrowsAny<ArgumentException>(() => Produce(new string(' ', SqlServerDdlEvidence.MaxFileBytes + 1)));
+        Assert.ThrowsAny<ArgumentException>(() => Produce(Table + new string(' ', SqlServerLocalDefinitions.MaxFileBytes)));
         Assert.Throws<OperationCanceledException>(() => SqlServerLocalDefinitions.Produce(input, sources, new CancellationToken(true)));
     }
 
@@ -145,6 +145,63 @@ public sealed class SqlServerLocalDefinitionsTests
         Assert.ThrowsAny<ArgumentException>(() => SqlServerLocalDefinitions.ReadInput(input.Replace("schema.sql", "../schema.sql", StringComparison.Ordinal)));
         var complexity = "CREATE PROC dbo.ReadItems AS SELECT " + new string('(', 129) + "1" + new string(')', 129) + " AS Id;";
         Assert.Contains("syntax-complexity-limit", Assert.Throws<ArgumentException>(() => Produce(complexity)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Whole_schema_cli_keeps_last_batch_and_shallow_procedure_beyond_old_file_budget()
+    {
+        using var temp = new TempDirectory();
+        var sources = Path.Combine(temp.Path, "definitions");
+        Directory.CreateDirectory(sources);
+        var sql = new StringBuilder();
+        for (var i = 0; i < 434; i++)
+        {
+            sql.AppendLine($"CREATE TABLE dbo.Items{i} (Id int, Label nvarchar(80));");
+            sql.AppendLine("-- " + new string('x', 640));
+            sql.AppendLine("GO");
+        }
+        sql.AppendLine("CREATE PROC dbo.FinalInspection AS BEGIN DECLARE @n int = 0;");
+        for (var i = 0; i < 192; i++) sql.AppendLine("IF @n = 0 SET @n = 1;");
+        sql.AppendLine("SELECT Id FROM dbo.Items433; END;");
+        var text = sql.ToString();
+        Assert.True(Encoding.UTF8.GetByteCount(text) > SqlServerDdlEvidence.MaxFileBytes);
+        File.WriteAllText(Path.Combine(sources, "schema.sql"), text);
+        var manifest = Path.Combine(temp.Path, "input.json");
+        File.WriteAllText(manifest, Input(Sources(text)));
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(0, await TraceMapCommand.RunAsync(["sqlserver-definitions", "verify", "--input", manifest,
+            "--source-root", sources], output, error));
+        var export = Produce(text);
+        Assert.Equal(435, export.Objects.Count);
+        var procedure = Assert.Single(export.Objects, item => item.Kind == "procedure");
+        Assert.Equal(1303, procedure.Span.StartLine);
+        Assert.Equal(1496, procedure.Span.EndLine);
+        var reference = Assert.Single(export.Dependencies);
+        Assert.Equal(procedure.Id, reference.SourceId);
+        Assert.Equal(export.Objects.Single(item => item.Name == "Items433").Id, reference.TargetId);
+    }
+
+    [Theory]
+    [InlineData("IF 1=1 ", "SELECT 1;", "")]
+    [InlineData("WHILE 1=0 ", "SELECT 1;", "")]
+    [InlineData("BEGIN ", "SELECT 1;", " END")]
+    public void Whole_schema_keeps_deep_control_bounded(string prefix, string body, string suffix)
+    {
+        var statements = string.Concat(Enumerable.Repeat(prefix, 129)) + body + string.Concat(Enumerable.Repeat(suffix, 129));
+        Assert.Contains("syntax-complexity-limit", Assert.Throws<ArgumentException>(() =>
+            Produce("CREATE PROC dbo.ReadItems AS " + statements)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Whole_schema_refuses_excessive_batch_work_and_total_bytes()
+    {
+        var heavy = "CREATE PROC dbo.Heavy AS " + string.Concat(Enumerable.Repeat("IF 1=0 SELECT 1;", 1025));
+        Assert.Contains("syntax-complexity-limit", Assert.Throws<ArgumentException>(() => Produce(heavy)).Message);
+        var files = Sources(Table + new string(' ', 600_000));
+        files.Add("other.sql", Procedure + new string(' ', 600_000));
+        Assert.Contains("input-size-limit", Assert.Throws<ArgumentException>(() =>
+            SqlServerLocalDefinitions.Produce(Input(files), files)).Message);
     }
 
     [Fact]
