@@ -25,6 +25,12 @@ def verify(scan):
     request_ids = {f["factId"] for f in requests if f["properties"]["httpMethod"] == "POST"
                    and f["properties"]["endpointName"] == "PreviewOrder.ashx"
                    and set(f["properties"]["callbackKinds"].split(",")) == {"success", "error"}}
+    bindings = rows("WebFormsClientEventBindingCandidate", "legacy.webforms.inline-client-behavior.v1", "Shelves.aspx")
+    sortable_ids = {f["factId"] for f in bindings if f["properties"].get("clientEventName") == "sortable:update"
+                    and f["properties"].get("selectorTarget") == "shelf-list"}
+    if not any(f["factId"] in request_ids and f["properties"].get("clientEventName") == "sortable:update"
+               and sortable_ids.intersection(f["properties"]["supportingFactIds"].split(",")) for f in requests):
+        raise ValueError("Missing sortable update registration linked to the inline POST")
     handlers = rows("WebFormsHandlerResolved", "legacy.webforms.client-http-handler-resolution.v1", "PreviewOrder.vb")
     if not any(f["evidenceTier"] == "Tier1Semantic" and f["properties"]["clientHttpRequestFactId"] in request_ids
                and f["properties"]["handlerName"] == "ProcessRequest" for f in handlers):

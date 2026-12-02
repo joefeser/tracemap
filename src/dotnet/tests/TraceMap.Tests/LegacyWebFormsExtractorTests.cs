@@ -1797,7 +1797,7 @@ public sealed class LegacyWebFormsExtractorTests
         Assert.All(events.Concat(mutations).Append(constraint), fact =>
         {
             Assert.Equal(EvidenceTiers.Tier3SyntaxOrTextual, fact.EvidenceTier);
-            Assert.Equal("legacy-webforms/0.38.6", fact.Evidence.ExtractorVersion);
+            Assert.Equal("legacy-webforms/0.38.7", fact.Evidence.ExtractorVersion);
             Assert.DoesNotContain("Saving", JsonSerializer.Serialize(fact), StringComparison.Ordinal);
         });
     }
@@ -1890,7 +1890,7 @@ public sealed class LegacyWebFormsExtractorTests
         {
             Assert.Equal(RuleIds.LegacyWebFormsInlineClientHttpRequest, request.RuleId);
             Assert.Equal(EvidenceTiers.Tier3SyntaxOrTextual, request.EvidenceTier);
-            Assert.Equal("legacy-webforms/0.38.6", request.Evidence.ExtractorVersion);
+            Assert.Equal("legacy-webforms/0.38.7", request.Evidence.ExtractorVersion);
         });
         var handler = Assert.Single(result.Facts, fact =>
             fact.FactType == FactTypes.WebFormsHandlerResolved
@@ -1930,6 +1930,75 @@ public sealed class LegacyWebFormsExtractorTests
         Assert.DoesNotContain("/virtual/app", serialized, StringComparison.Ordinal);
         Assert.DoesNotContain("'POS'", serialized, StringComparison.Ordinal);
         Assert.DoesNotContain("__RequestVerificationToken", serialized, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Inline_sortable_update_links_only_its_direct_request_and_preserves_neighboring_events()
+    {
+        using var temp = new TempDirectory();
+        var repo = Path.Combine(temp.Path, "repo");
+        Directory.CreateDirectory(repo);
+        File.WriteAllText(Path.Combine(repo, "Order.aspx"), """
+            <script>
+            $("#button").click(function () { $.ajax({url:"click.ashx"}); });
+            var rows = $("#shelves");
+            rows.sortable({
+              stop: function () { $.ajax({url:"stop.ashx"}); },
+              update: function () {
+                function helper() { $.ajax({url:"nested.ashx"}); }
+                $.ajax({type:"POST", url:"order.ashx", complete:function(){ announce(); }});
+              }
+            });
+            $("#enabled").change(function () { $.ajax({url:"change.ashx"}); });
+            var unstable = $("#old");
+            unstable = other;
+            unstable.sortable({update:function(){ $.ajax({url:"alias.ashx"}); }});
+            </script>
+            """);
+        File.WriteAllText(Path.Combine(repo, "order.ashx"), """<%@ WebHandler Language="VB" Class="OrderHandler" %>""");
+        var facts = ScanEngine.Scan(new ScanOptions(repo, Path.Combine(temp.Path, "out"))).Facts;
+        var requests = facts.Where(f => f.FactType == FactTypes.WebFormsClientHttpRequestCandidate)
+            .ToDictionary(f => f.Properties["endpointName"]);
+        Assert.Equal(6, requests.Count);
+        var order = requests["order.ashx"];
+        Assert.Equal("sortable:update", order.Properties["clientEventName"]);
+        Assert.Equal("shelves", order.Properties["selectorTarget"]);
+        Assert.Equal("POST", order.Properties["httpMethod"]);
+        Assert.Equal("complete", order.Properties["callbackKinds"]);
+        Assert.Equal("unique-repository-handler-file", order.Properties["targetResolution"]);
+        Assert.False(order.Properties.ContainsKey("completeUiOperations"));
+        var binding = Assert.Single(facts, f => f.FactType == FactTypes.WebFormsClientEventBindingCandidate
+            && f.Properties["clientEventName"] == "sortable:update");
+        Assert.Contains(binding.FactId, order.Properties["supportingFactIds"], StringComparison.Ordinal);
+        Assert.Equal("click", requests["click.ashx"].Properties["clientEventName"]);
+        Assert.Equal("change", requests["change.ashx"].Properties["clientEventName"]);
+        foreach (var endpoint in new[] { "nested.ashx", "stop.ashx", "alias.ashx" })
+            Assert.False(requests[endpoint].Properties.ContainsKey("clientEventName"));
+    }
+
+    [Fact]
+    public void Sortable_callback_effects_are_outcome_specific_and_exclude_getters_helpers_and_nested_functions()
+    {
+        using var temp = new TempDirectory();
+        var repo = Path.Combine(temp.Path, "repo");
+        Directory.CreateDirectory(repo);
+        File.WriteAllText(Path.Combine(repo, "Board.aspx"), """
+            <script>
+            $("#board tbody").sortable({update:function(){
+              $.ajax({url:"preview.ashx",
+                success:function(){ $("#panel").text("private-result"); $("#modal").show(); },
+                error:function(){ $("#panel").hide(); retry(function(){ $("#modal").show(); }); },
+                complete:function(){ $("#panel").text(); notify(); }});
+            }});
+            </script>
+            """);
+        var request = Assert.Single(ScanEngine.Scan(new ScanOptions(repo, Path.Combine(temp.Path, "out"))).Facts,
+            f => f.FactType == FactTypes.WebFormsClientHttpRequestCandidate);
+        Assert.Equal("sortable:update", request.Properties["clientEventName"]);
+        Assert.Equal("show,text", request.Properties["successUiOperations"]);
+        Assert.Equal("hide", request.Properties["errorUiOperations"]);
+        Assert.False(request.Properties.ContainsKey("completeUiOperations"));
+        Assert.DoesNotContain("private-result", JsonSerializer.Serialize(request), StringComparison.Ordinal);
     }
 
     [Fact]

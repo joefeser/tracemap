@@ -2150,7 +2150,12 @@ public static partial class LegacyWebFormsExtractor
                 }
             }
 
-            AddInlineClientHttpRequestFacts(manifest, inventory, page, pageFact, markup, source, body, clientEvents, facts);
+            var scriptType = attributes.GetValueOrDefault("type")?.Trim().ToLowerInvariant();
+            var widgetRequests = scriptType is null or "" or "text/javascript" or "application/javascript"
+                && !string.Equals(attributes.GetValueOrDefault("runat"), "server", StringComparison.OrdinalIgnoreCase)
+                ? SortableRequests(body.Value, body.Index, source, manifest, page, pageFact, facts)
+                : [];
+            AddInlineClientHttpRequestFacts(manifest, inventory, page, pageFact, markup, source, body, clientEvents, widgetRequests, facts);
         }
     }
 
@@ -2243,6 +2248,7 @@ public static partial class LegacyWebFormsExtractor
         SourceText source,
         Group body,
         IReadOnlyList<ClientEventContext> clientEvents,
+        IReadOnlyDictionary<int, SortableRequest> widgetRequests,
         List<CodeFact> facts)
     {
         var handlerFiles = inventory
@@ -2294,7 +2300,8 @@ public static partial class LegacyWebFormsExtractor
                 : candidates.Length > 1
                     ? "ambiguous-repository-handler-file"
                     : "no-static-handler-file-declared";
-            var enclosingEvent = clientEvents
+            var widgetRequest = widgetRequests.GetValueOrDefault(absoluteStart);
+            var enclosingEvent = widgetRequest?.Trigger ?? clientEvents
                 .Where(item => absoluteStart > item.OpenBrace && closeBrace <= item.CloseBrace)
                 .OrderBy(item => item.CloseBrace - item.OpenBrace)
                 .FirstOrDefault();
@@ -2324,6 +2331,8 @@ public static partial class LegacyWebFormsExtractor
                 ["surfaceIdentity"] = SurfaceIdentity(page.FilePath),
                 ["targetResolution"] = targetResolution
             };
+            if (widgetRequest is not null)
+                foreach (var operation in widgetRequest.CallbackOperations) properties.Add(operation.Key, operation.Value);
             AddOptional(properties, "contentTypeKind", ClassifyClientContentType(contentType));
             AddOptional(properties, "dataType", SafeClientLiteral(dataType));
             AddOptional(properties, "endpointDeclarationFile", candidates.Length == 1 ? candidates[0] : null);

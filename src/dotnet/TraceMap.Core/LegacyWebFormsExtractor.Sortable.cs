@@ -1,0 +1,141 @@
+using Acornima;
+using Acornima.Ast;
+using Microsoft.CodeAnalysis.Text;
+
+namespace TraceMap.Core;
+
+public static partial class LegacyWebFormsExtractor
+{
+    private sealed class InlineScriptLimit : Exception { }
+
+    private sealed record SortableRequest(ClientEventContext Trigger, Dictionary<string, string> CallbackOperations);
+
+    // Index by the AJAX call's exact offset. Lexical proximity alone cannot link a widget to a request.
+    private static Dictionary<int, SortableRequest> SortableRequests(string script, int offset, SourceText source,
+        ScanManifest manifest, WebFormsPage page, CodeFact pageFact, List<CodeFact> facts)
+    {
+        var result = new Dictionary<int, SortableRequest>();
+        if (script.Length > 262_144 || !script.Contains("sortable", StringComparison.Ordinal)) return result;
+        Script root;
+        try
+        {
+            var tokens = 0;
+            root = new Parser(new ParserOptions { OnToken = (in Token _) =>
+            {
+                if (++tokens > 64_000) throw new InlineScriptLimit();
+            } }).ParseScript(script);
+        }
+        catch (Exception ex) when (ex is ParseErrorException or InlineScriptLimit) { return result; }
+
+        var pending = new Stack<Node>();
+        pending.Push(root);
+        var blocks = new List<BlockStatement>();
+        var unsafeAliases = new HashSet<string>(StringComparer.Ordinal);
+        var declarations = new HashSet<string>(StringComparer.Ordinal);
+        while (pending.TryPop(out var node))
+        {
+            if (node is BlockStatement block) blocks.Add(block);
+            foreach (var child in node.ChildNodes)
+            {
+                pending.Push(child);
+                if (child is not Identifier id) continue;
+                if (node is MemberExpression member && member.Object == id) continue;
+                if (node is VariableDeclarator declaration && declaration.Id == id && declarations.Add(id.Name)) continue;
+                unsafeAliases.Add(id.Name);
+            }
+        }
+
+        InspectStatements(root.Body);
+        foreach (var block in blocks) InspectStatements(block.Body);
+        return result;
+
+        void InspectStatements(in NodeList<Statement> statements)
+        {
+            var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var statement in statements)
+            {
+                if (statement is VariableDeclaration variables)
+                    foreach (var variable in variables.Declarations)
+                        if (variable.Id is Identifier id && !unsafeAliases.Contains(id.Name) && LiteralSelector(variable.Init) is { } selector)
+                            aliases[id.Name] = selector;
+
+                if (statement is not ExpressionStatement { Expression: CallExpression { Optional: false } widget }
+                    || widget.Callee is not MemberExpression { Computed: false, Optional: false, Property: Identifier { Name: "sortable" } } method
+                    || widget.Arguments.Count != 1 || widget.Arguments[0] is not ObjectExpression options
+                    || PlainProperties(options)?.GetValueOrDefault("update") is not FunctionExpression { Generator: false } update)
+                    continue;
+                var receiver = LiteralSelector(method.Object) ?? (method.Object is Identifier alias ? aliases.GetValueOrDefault(alias.Name) : null);
+                if (receiver is null) continue;
+                var requests = update.Body.Body.OfType<ExpressionStatement>().Select(s => s.Expression)
+                    .OfType<CallExpression>().Where(call => !call.Optional && call.Callee is MemberExpression
+                    { Computed: false, Optional: false, Object: Identifier { Name: "$" }, Property: Identifier { Name: "ajax" } }
+                    && call.Arguments.Count == 1 && call.Arguments[0] is ObjectExpression).ToArray();
+                if (requests.Length == 0) continue;
+
+                const string eventName = "sortable:update";
+                var info = ClassifyClientSelector(receiver, page.Controls);
+                var identity = $"webforms-client-event:{FactFactory.Hash($"{SurfaceIdentity(page.FilePath)}|{eventName}|{offset + widget.Start}", 24)}";
+                var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["behaviorKind"] = "widget-event-binding", ["clientEventName"] = eventName,
+                    ["selectorHash"] = FactFactory.Hash(receiver, 32), ["selectorKind"] = info.Kind,
+                    ["selectorTarget"] = info.Target ?? "unavailable", ["targetResolution"] = info.Resolution,
+                    ["surfaceIdentity"] = SurfaceIdentity(page.FilePath)
+                };
+                var binding = CreateStaticCompositionFact(manifest, FactTypes.WebFormsClientEventBindingCandidate,
+                    RuleIds.LegacyWebFormsInlineClientBehavior, EvidenceTiers.Tier3SyntaxOrTextual, page.FilePath,
+                    LineAt(source, offset + widget.Start), FactFactory.Hash(script[widget.Start..widget.End], 32),
+                    SurfaceIdentity(page.FilePath), identity, eventName, "bounded-static-webforms-inline-client-behavior",
+                    "Literal jQuery-compatible sortable syntax with a direct AJAX statement in the update callback; runtime plugin identity, selected DOM nodes and execution remain unknown.",
+                    [pageFact.FactId], properties, LineAt(source, offset + widget.End - 1));
+                facts.Add(binding);
+                var context = new ClientEventContext(identity, binding.FactId, info, eventName, offset + update.Body.Start, offset + update.Body.End - 1);
+                foreach (var request in requests)
+                {
+                    var callbackOperations = DirectCallbackOperations((ObjectExpression)request.Arguments[0]);
+                    result.Add(offset + request.Start, new(context, callbackOperations));
+                }
+            }
+        }
+    }
+
+    // A direct setter call inside a named callback is candidate evidence for an operation,
+    // even when the selector resolves to no node. Never retain arguments or response data.
+    private static Dictionary<string, string> DirectCallbackOperations(ObjectExpression request)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        var properties = PlainProperties(request);
+        foreach (var kind in new[] { "success", "error", "complete" })
+        {
+            if (properties?.GetValueOrDefault(kind) is not FunctionExpression callback) continue;
+            var operations = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var statement in callback.Body.Body)
+            {
+                if (statement is not ExpressionStatement { Expression: CallExpression { Optional: false } call }
+                    || call.Callee is not MemberExpression { Computed: false, Optional: false, Property: Identifier method } member
+                    || LiteralSelector(member.Object) is null) continue;
+                if ((method.Name is "show" or "hide" && call.Arguments.Count == 0)
+                    || (method.Name == "text" && call.Arguments.Count == 1 && call.Arguments[0] is StringLiteral))
+                    operations.Add(method.Name);
+            }
+            if (operations.Count > 0) result.Add(kind + "UiOperations", string.Join(",", operations));
+        }
+        return result;
+    }
+
+    private static string? LiteralSelector(Node? expression) =>
+        expression is CallExpression { Optional: false, Callee: Identifier { Name: "$" } } call && call.Arguments.Count == 1
+        && call.Arguments[0] is StringLiteral literal && literal.Value.Length is > 0 and <= 256 ? literal.Value : null;
+
+    private static Dictionary<string, Node>? PlainProperties(ObjectExpression expression)
+    {
+        var properties = new Dictionary<string, Node>(StringComparer.Ordinal);
+        foreach (var item in expression.Properties)
+        {
+            if (item is not Property { Computed: false, Method: false, Shorthand: false, Kind: PropertyKind.Init } p
+                || (p.Key switch { Identifier id => id.Name, StringLiteral literal => literal.Value, _ => null }) is not { } key
+                || !properties.TryAdd(key, p.Value)) return null;
+        }
+        return properties;
+    }
+}
