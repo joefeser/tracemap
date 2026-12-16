@@ -31,6 +31,8 @@ ORDER BY f.fact_type, f.rule_id, f.evidence_tier;
 
 Pick a candidate from the relevant family using its source location or metadata identity. Open the fact by ID and inspect its properties. Follow its explicit support, declaration, request, or handler IDs as applicable. In combined data, resolve original IDs within the originating source index. Record the query and the IDs you actually followed. Use the [SQLite recipes and report commands](SQLITE_REVIEW_RUNBOOK.md) for two worked examples.
 
+For C# scans, [query project coverage and compilation membership](CSHARP_PROJECT_COVERAGE.md) before interpreting an empty result. Check whether the project loaded and whether the file participated in that compilation.
+
 ## 3. Check each hop, especially where evidence changes form
 
 | Question at this hop | Check before using it for conversion |

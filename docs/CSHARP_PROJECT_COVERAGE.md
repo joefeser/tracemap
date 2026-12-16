@@ -1,0 +1,107 @@
+# Reading C# project coverage
+
+Start with the scan status and gaps. Then read **C# project coverage** in
+`report.md`. A loaded project with no observed calls and a project with no
+usable compilation need different follow-up. An unassigned workspace diagnostic
+can leave eligibility unknown even for a project with a working compilation.
+For partial results follow the [evidence discovery runbook](EVIDENCE_DISCOVERY_RUNBOOK.md)
+and [#945](https://github.com/joefeser/tracemap/issues/945). Windows and DNN
+runtime qualification remain separate under [#952](https://github.com/joefeser/tracemap/issues/952).
+
+## Query a single scan
+
+Run these queries against `index.sqlite`. The JSON is also in
+`facts.ndjson` under `properties`. Keep the project, framework and
+configuration columns together. An unknown value means the workspace did
+not expose a usable value. Never fill it in from a directory name.
+
+```sql
+SELECT project_path,
+       json_extract(properties_json,'$.targetFramework') AS tfm,
+       json_extract(properties_json,'$.configuration') AS configuration,
+       json_extract(properties_json,'$.load') AS load_state,
+       json_extract(properties_json,'$.eligible') AS eligible,
+       json_extract(properties_json,'$.analyzed') AS analyzed,
+       json_extract(properties_json,'$.syntaxSites') AS syntax_sites,
+       json_extract(properties_json,'$.semanticSites') AS semantic_sites,
+       json_extract(properties_json,'$.unknownSites') AS unresolved,
+       json_extract(properties_json,'$.unassessed') AS unassessed,
+       json_extract(properties_json,'$.diagnostic') AS project_reason,
+       json_extract(properties_json,'$.workspaceDiagnostic') AS workspace_reason
+FROM facts WHERE fact_type = 'CSharpProjectCoverage'
+ORDER BY project_path, tfm, configuration, fact_id;
+
+SELECT file_path, project_path, evidence_tier, rule_id, properties_json
+FROM facts WHERE fact_type = 'CompilationMembership'
+ORDER BY file_path, project_path, fact_id;
+
+SELECT e.file_path, e.start_line, f.project_path, e.evidence_tier,
+       e.callee_symbol, e.fact_id,
+       json_extract(f.properties_json,'$.occurrenceId') AS site,
+       json_extract(f.properties_json,'$.startUtf16') AS start_utf16,
+       json_extract(f.properties_json,'$.lengthUtf16') AS length_utf16
+FROM call_edges e JOIN facts f ON f.fact_id = e.fact_id
+WHERE e.file_path = 'App/Caller.cs' AND e.start_line = 30
+ORDER BY site, e.evidence_tier, e.fact_id;
+```
+
+## What the rows mean
+
+- `csharp.workspace.membership.v1` records structural evidence for observed
+  project documents. A file is included when the design-time workspace lists
+  it. Excluded means absent from a loaded, gap-free snapshot for that project
+  within the inventoried project directory. This does not prove which MSBuild
+  condition caused the exclusion. A linked document can appear under several
+  projects. No cartesian product is inferred for unrelated directories.
+- `csharp.workspace.unknown.v1` records partial coverage, unknown membership
+  and invocations with no selected Roslyn method. Projectless files have a
+  null project. Unavailable evaluation, scope restrictions and incomplete loads
+  cannot prove exclusion. A project diagnostic is selected in stable file and
+  line order. Consult AnalysisGap for all diagnostics.
+- Eligible counts inventoried inputs in the selected scope. Analyzed counts
+  documents for which the extractor obtained a semantic model. Generated-name
+  classification is independent of both. An auto-generated document can be
+  included and skipped. Counts do not include projected external documents.
+- Syntax counts distinct invocation spans in included inputs. Semantic counts
+  distinct sites with a retained MethodInvoked target. Unresolved counts
+  retained InvocationUnresolved sites, including dynamic calls. Unassessed
+  counts syntax sites without either semantic witness at the same span.
+  Different parse symbols can change active branches. Suppressed evidence and
+  incomplete inputs limit these counts. Never compute a success rate by
+  subtracting or dividing evidence totals.
+- A syntax CallEdge is a candidate even when a file is included. Require a
+  Tier1Semantic witness for a compiler-selected method and inspect its project
+  context. No static edge proves runtime execution. Mermaid displays a bounded
+  sample with witness comments. JSON call edges retain fact IDs for lookup.
+
+## Compatibility and replay
+
+Starting with `csharp-syntax/0.6.0` and `csharp-semantic/0.23.0`, invocation
+facts carry zero-based UTF-16 offsets and lengths in decoded source. The
+exclusive end is start plus length. Within a scan, `cs1-` plus the first 32
+hex characters of SHA-256 over UTF-8 `path|start|length` groups physical
+sites across evidence tiers. Keep the scan and revision in downstream keys.
+The ID does not track edits. Fact IDs include properties, so invocation IDs
+change on rescan with the new extractors. Older indexes remain readable.
+Missing properties or rows mean unknown. Earlier deduplicated occurrences
+cannot be reconstructed from an index alone.
+
+The copied [comparison fixtures](../samples/csharp-comparison) exercise
+[#961](https://github.com/joefeser/tracemap/issues/961) through
+[#964](https://github.com/joefeser/tracemap/issues/964). Run
+`dotnet test src/dotnet/tests/TraceMap.Tests -warnaserror --filter FullyQualifiedName~CSharpComparisonTests`.
+For CLI replay, copy sdk twice outside this checkout. Omit Demo.sln from
+one copy, ignore bin and obj, commit each copy separately, build each with
+`dotnet build App/App.csproj` and scan to fresh external directories.
+
+On SDK 10.0.302 both builds succeeded. At dev 8aa2f51e9 the standalone
+workspace reopened the already loaded Lib project and reported partial
+coverage. The solution scan succeeded. Both retained one witness per tier
+for two identical calls at line 30 because the fact ID grouping occurred
+before storage. With the changes, both scans succeeded and retained offsets
+632 and 645. App included its designer and excluded Removed.cs. Lib had a
+working model and zero invocation sites. Replacing App's reference with a
+missing project retained partial evidence and a safe diagnostic. These are
+synthetic observations only. A separate VB check with two same-line calls
+also produced one semantic edge and one MethodInvoked row. VB identity is
+unchanged by this C# work.

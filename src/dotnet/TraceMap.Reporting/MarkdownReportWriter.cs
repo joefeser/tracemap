@@ -20,6 +20,30 @@ public static class MarkdownReportWriter
 
     public static string Build(ScanResult result) => Build(result, null);
 
+    private static void AddCSharpCoverage(List<string> lines, ScanResult result)
+    {
+        var projects = result.Facts.Where(f => f.FactType == "CSharpProjectCoverage").ToArray();
+        var unassigned = result.Facts.Where(f => f.FactType == "CompilationMembership" && f.ProjectPath == null)
+            .Select(f => f.Evidence.FilePath).ToHashSet(StringComparer.Ordinal);
+        if (projects.Length == 0 && unassigned.Count == 0) return;
+        lines.AddRange(["", "## C# project coverage", "",
+            "Counts describe retained sites in observed inputs. Unknown denominators and partial loads leave absence unproved.",
+            "Syntax and Roslyn can see different conditional branches. Shared files can appear in multiple projects.",
+            "", "| Project | Target | Configuration | Load | Eligible | Analyzed | Syntax | Semantic | Unresolved | Unassessed | First diagnostic |",
+            "|---|---|---|---|---:|---:|---:|---:|---:|---:|---|"]);
+        foreach (var project in projects)
+        {
+            var path = project.Evidence.FilePath.Replace("|", "&#124;").Replace("\r", "").Replace("\n", "").Replace("`", "&#96;");
+            var values = new[] { "targetFramework", "configuration", "load", "eligible", "analyzed", "syntaxSites",
+                "semanticSites", "unknownSites", "unassessed", "diagnostic" };
+            lines.Add($"| `{path}` | {string.Join(" | ", values.Select(key => project.Properties[key]))} |");
+        }
+        var sites = result.Facts.Count(f => f.FactType == FactTypes.InvocationName && unassigned.Contains(f.Evidence.FilePath));
+        lines.Add("");
+        if (unassigned.Count > 0) lines.Add($"Unassigned inventory has {unassigned.Count} files and {sites} syntax sites. Membership is unknown.");
+        lines.Add($"First workspace diagnostic is `{projects.FirstOrDefault()?.Properties["workspaceDiagnostic"] ?? "unavailable"}`.");
+    }
+
     private static void AddDatabaseOperationCandidates(List<string> lines, ScanResult result)
     {
         var candidates = result.Facts.Where(f => f.FactType == FactTypes.DatabaseOperationCandidate)
@@ -87,6 +111,7 @@ public static class MarkdownReportWriter
             lines.AddRange(manifest.KnownGaps.Select(gap => $"- {gap}"));
         }
 
+        AddCSharpCoverage(lines, result);
         AddBuildEnvironmentDiagnostics(lines, result);
         if (manifest.CompiledAttachment is { } attachment)
         {

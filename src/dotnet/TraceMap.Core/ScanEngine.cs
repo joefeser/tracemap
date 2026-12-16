@@ -1318,7 +1318,10 @@ public static class ScanEngine
         var protectedLineRanges = BuildProtectedLineRanges(repoPath, protectedSourceSpans);
         facts.AddRange(CSharpSemanticExtractor.MaterializeFacts(manifest, migrationSyntaxFallback.Gaps));
         progress?.StartStage(ScanProgressReporter.ScanOperation, ScanProgressStages.SyntaxFallback);
-        facts.AddRange(CSharpSyntaxExtractor.Extract(repoPath, manifest, inventory, protectedSourceSpans));
+        var syntax = CSharpSyntaxExtractor.Extract(repoPath, manifest, inventory, protectedSourceSpans);
+        facts.AddRange(syntax);
+        facts.AddRange(CSharpProjectSnapshot.Summarize(manifest, inventory, csharpSemanticResult, syntax,
+            CSharpSemanticExtractor.CreateSourcePathComparer(repoPath)));
         facts.AddRange(VisualBasicSyntaxExtractor.Extract(repoPath, manifest, inventory, semanticallyAnalyzedFiles, protectedSourceSpans,
             options.WebFormsVbImportContextPath));
         progress?.FinishStage(ScanProgressReporter.ScanOperation, ScanProgressStages.SyntaxFallback, "completed");

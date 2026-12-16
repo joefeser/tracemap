@@ -4580,6 +4580,7 @@ rules:
     emits:
       - InvocationName
     limitations:
+      - Invocation occurrence IDs identify UTF-16 spans within a source snapshot. They are not stable across edits or evidence of runtime execution.
       - Does not prove receiver type, overload target, extension method binding, or runtime dispatch.
 
   - id: csharp.syntax.callgraph.v1
@@ -4589,6 +4590,7 @@ rules:
     emits:
       - CallEdge
     limitations:
+      - Invocation occurrence IDs identify UTF-16 spans within a source snapshot. They are not stable across edits or evidence of runtime execution.
       - Caller names are best-effort containing member names, not fully qualified symbols.
       - Callee names are invocation names only; overload resolution and receiver type are not proven.
       - Dynamic dispatch, reflection, delegates, and event flow are not modeled.
@@ -4661,6 +4663,7 @@ rules:
     emits:
       - MethodInvoked
     limitations:
+      - Invocation occurrence IDs identify UTF-16 spans within a source snapshot. They are not stable across edits or evidence of runtime execution.
       - Requires project load and enough references to resolve symbols.
       - Dynamic dispatch, reflection, and unresolved overload candidates are not emitted by this rule.
       - External Roslyn source paths use deterministic synthetic identities; original host-local paths are omitted, and same-named unrecognized external sources can share an identity.
@@ -4672,6 +4675,7 @@ rules:
     emits:
       - CallEdge
     limitations:
+      - Invocation occurrence IDs identify UTF-16 spans within a source snapshot. They are not stable across edits or evidence of runtime execution.
       - Requires project load and enough references to resolve method symbols.
       - Does not model runtime polymorphism, delegate invocation targets, event subscribers, reflection, or async continuation flow.
       - A call edge records a syntactic call site, not proof that the path executes at runtime.
@@ -4905,6 +4909,29 @@ rules:
       - Each external source document also emits a `csharp.semantic.workspace.v1` gap because repository presence and immutable source identity are not established.
       - Type declarations carrying an EF6 EdmEntityType generated-identity attribute additionally expose safe-or-hash generatedConceptualNamespace and generatedConceptualName properties; raw attribute text is never retained.
       - PropertyDeclared facts are emitted only for bounded EF/EDMX composition candidates (generated-identity attributes, in-file DbSet or IDbSet entity arguments, or designer-shaped files) with canonical member symbol IDs; no global property inventory exists under this rule.
+
+  - id: csharp.workspace.membership.v1
+    name: C# compilation inputs and coverage
+    description: Associates inventoried paths with design-time project documents and counts retained invocation witnesses.
+    evidenceTier: Tier2Structural
+    emits:
+      - CompilationMembership
+      - CSharpProjectCoverage
+    limitations:
+      - Exclusion is bounded to a loaded project snapshot and its inventoried directory. Shared inputs may have several owners.
+      - Counts do not certify a successful build, runtime dispatch or other configurations.
+
+  - id: csharp.workspace.unknown.v1
+    name: C# unverified membership and invocation coverage
+    description: Records incomplete project coverage, unknown membership and Roslyn invocations without a selected method.
+    evidenceTier: Tier4Unknown
+    emits:
+      - CompilationMembership
+      - CSharpProjectCoverage
+      - InvocationUnresolved
+    limitations:
+      - Workspace gaps can restrict document visibility. Missing evidence does not establish exclusion.
+      - Dynamic calls, ambiguous candidates and invalid code may all lack a selected method.
 
   - id: csharp.semantic.workspace.v1
     name: C# semantic workspace gaps
