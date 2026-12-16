@@ -5162,7 +5162,7 @@ public static class CSharpSemanticExtractor
         string? contractElement = null,
         IReadOnlyDictionary<string, string>? properties = null)
     {
-        properties = CSharpOccurrence.Attach(factType, filePath, node, properties);
+        properties = DotNetOccurrence.AttachCSharp(factType, filePath, node, properties);
         return new SemanticFactCandidate(
             factType,
             ruleId,

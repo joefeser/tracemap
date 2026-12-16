@@ -1277,7 +1277,7 @@ public static class CSharpSyntaxExtractor
         string? contractElement = null,
         IReadOnlyDictionary<string, string>? properties = null)
     {
-        properties = CSharpOccurrence.Attach(factType, filePath, node, properties);
+        properties = DotNetOccurrence.AttachCSharp(factType, filePath, node, properties);
         return FactFactory.Create(
             manifest,
             factType,

@@ -1494,7 +1494,7 @@ public static partial class VisualBasicSyntaxExtractor
             sourceSymbol: sourceSymbol,
             targetSymbol: targetSymbol,
             contractElement: contractElement,
-            properties: properties));
+            properties: DotNetOccurrence.AttachVisualBasic(factType, filePath, node, properties)));
         return true;
     }
 

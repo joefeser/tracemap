@@ -3455,7 +3455,7 @@ public static partial class VisualBasicSemanticExtractor
             sourceSymbol,
             targetSymbol,
             contractElement,
-            properties,
+            DotNetOccurrence.AttachVisualBasic(factType, filePath, node, properties),
             node.SpanStart,
             node.Span.Length);
     }
@@ -3487,7 +3487,7 @@ public static partial class VisualBasicSemanticExtractor
             sourceSymbol,
             targetSymbol,
             contractElement,
-            properties,
+            DotNetOccurrence.AttachVisualBasic(factType, filePath, node, properties),
             node.SpanStart,
             node.Span.Length);
     }
