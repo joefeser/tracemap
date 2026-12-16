@@ -243,6 +243,9 @@ public final class JavaSemanticExtractor {
             Element element = trees.getElement(getCurrentPath());
             if (element instanceof ExecutableElement executable) {
                 String callee = displayName(executable);
+                var positions = trees.getSourcePositions();
+                long start = positions.getStartPosition(unit, node);
+                long end = positions.getEndPosition(unit, node);
                 facts.add(FactFactory.create(
                     manifest,
                     FactTypes.METHOD_INVOKED,
@@ -253,7 +256,7 @@ public final class JavaSemanticExtractor {
                     currentMethod,
                     callee,
                     callee,
-                    props("language", "java", "methodName", executable.getSimpleName().toString(), "name", executable.getSimpleName().toString(), "containingType", ownerName(executable), "targetSymbol", callee, "targetSymbolId", symbolId(executable), "targetSymbolKind", "Method", "targetLanguage", "java", "jvmDescriptor", descriptor(executable))));
+                    InvocationSites.attach(props("language", "java", "methodName", executable.getSimpleName().toString(), "name", executable.getSimpleName().toString(), "containingType", ownerName(executable), "targetSymbol", callee, "targetSymbolId", symbolId(executable), "targetSymbolKind", "Method", "targetLanguage", "java", "jvmDescriptor", descriptor(executable)), relativePath(), start, end)));
                 facts.add(FactFactory.create(
                     manifest,
                     FactTypes.CALL_EDGE,
@@ -264,7 +267,7 @@ public final class JavaSemanticExtractor {
                     currentMethod,
                     callee,
                     callee,
-                    props("language", "java", "callerSymbol", currentMethod == null ? "" : currentMethod, "calleeSymbol", callee, "methodName", executable.getSimpleName().toString(), "targetSymbol", callee, "targetSymbolId", symbolId(executable), "targetSymbolKind", "Method", "targetLanguage", "java", "containingType", ownerName(executable), "callKind", "Method")));
+                    InvocationSites.attach(props("language", "java", "callerSymbol", currentMethod == null ? "" : currentMethod, "calleeSymbol", callee, "methodName", executable.getSimpleName().toString(), "targetSymbol", callee, "targetSymbolId", symbolId(executable), "targetSymbolKind", "Method", "targetLanguage", "java", "containingType", ownerName(executable), "callKind", "Method"), relativePath(), start, end)));
                 emitArguments(node, executable, callee);
             }
             return super.visitMethodInvocation(node, unused);

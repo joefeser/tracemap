@@ -17,6 +17,17 @@ final class InvocationOccurrenceTest {
     @Test void javaSites() throws Exception { check(true); }
     @Test void kotlinSites() throws Exception { check(false); }
 
+    @Test void kotlinTemplatesAndNumericReceivers() throws Exception {
+        Path repo = Files.createDirectory(temp.resolve("templates"));
+        Files.writeString(repo.resolve("Example.kt"),
+            "val label = \"ignore() ${0xab.toByte()} ${one()}\" // skip()\n");
+        git(repo, "init");
+        git(repo, "add", ".");
+        git(repo, "-c", "user.name=TraceMap", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+        assertEquals(List.of("one", "toByte"), scan(repo, "out", false).stream()
+            .filter(f -> f.factType().equals("InvocationName")).map(CodeFact::targetSymbol).sorted().toList());
+    }
+
     private void check(boolean java) throws Exception {
         Path repo = Files.createDirectory(temp.resolve("repo"));
         Path file = repo.resolve(java ? "Check.java" : "Check.kt");

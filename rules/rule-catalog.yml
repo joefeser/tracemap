@@ -6288,6 +6288,7 @@ rules:
       - InvocationName
       - ArgumentPassed
     limitations:
+      - Call occurrence IDs use exclusive UTF-16 end anchors for completed parentheses within one snapshot. Lexical ranges may omit receivers.
       - Does not prove receiver type, overload target, extension/framework behavior, reflection, or runtime dispatch.
       - Argument flow is call-site shape evidence only when semantic binding is unavailable.
 
@@ -6299,6 +6300,7 @@ rules:
       - CallEdge
       - ArgumentPassed
     limitations:
+      - Call occurrence IDs use exclusive UTF-16 end anchors for completed parentheses within one snapshot. Lexical ranges may omit receivers.
       - Caller/callee symbols are best-effort source names, not compiler-resolved symbols.
       - Dynamic dispatch, lambdas, reflection, method references, and async/thread behavior are not modeled.
 
@@ -6354,6 +6356,7 @@ rules:
     emits:
       - MethodInvoked
     limitations:
+      - Call occurrence IDs use exclusive UTF-16 end anchors for completed parentheses within one snapshot. Lexical ranges may omit receivers.
       - Requires compiler symbol resolution.
       - Does not model runtime polymorphism, reflection targets, dependency injection, method references, or async/thread execution.
 
@@ -6364,6 +6367,7 @@ rules:
     emits:
       - CallEdge
     limitations:
+      - Call occurrence IDs use exclusive UTF-16 end anchors for completed parentheses within one snapshot. Lexical ranges may omit receivers.
       - Records syntactic call sites, not proof that a branch executes at runtime.
       - Dynamic dispatch, callbacks, reflection, and framework wiring are not expanded.
 
@@ -6420,6 +6424,7 @@ rules:
       - CallEdge
       - HttpRouteBinding
     limitations:
+      - Call occurrence IDs use exclusive UTF-16 end anchors for completed parentheses within one snapshot. Lexical ranges may omit receivers.
       - Does not prove receiver type, Ktor runtime installation, extension dispatch, coroutine behavior, or overload target.
 
   - id: jvm.kotlin.syntax.objectcreation.v1

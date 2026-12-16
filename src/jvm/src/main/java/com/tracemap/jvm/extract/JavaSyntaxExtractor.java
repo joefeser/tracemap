@@ -50,7 +50,9 @@ public final class JavaSyntaxExtractor {
     }
 
     private static void extractFile(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts) throws IOException {
-        List<String> lines = Files.readAllLines(file.absolutePath());
+        String source = Files.readString(file.absolutePath());
+        List<String> lines = source.lines().toList();
+        var sites = InvocationSites.find(source, true);
         String pkg = "";
         List<String> imports = new ArrayList<>();
         String currentType = null;
@@ -210,7 +212,7 @@ public final class JavaSyntaxExtractor {
                 }
             }
 
-            emitMemberAndCallFacts(manifest, file, facts, currentSymbol, currentType == null ? "" : qualify(pkg, currentType), line, lineNo);
+            emitMemberAndCallFacts(manifest, file, facts, currentSymbol, currentType == null ? "" : qualify(pkg, currentType), line, lineNo, source, sites.getOrDefault(lineNo, List.of()));
             emitIntegrationFacts(manifest, file, facts, currentSymbol, currentType == null ? "" : qualify(pkg, currentType), line, lineNo);
             emitLogicFacts(manifest, file, facts, currentSymbol, line, lineNo);
         }
@@ -269,7 +271,7 @@ public final class JavaSyntaxExtractor {
         }
     }
 
-    private static void emitMemberAndCallFacts(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts, String currentSymbol, String containingType, String line, int lineNo) {
+    private static void emitMemberAndCallFacts(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts, String currentSymbol, String containingType, String line, int lineNo, String source, List<InvocationSites.Site> sites) {
         Matcher memberMatcher = MEMBER.matcher(line);
         while (memberMatcher.find()) {
             String member = memberMatcher.group(1);
@@ -286,9 +288,8 @@ public final class JavaSyntaxExtractor {
                 member,
                 props("memberName", member, "name", member, "containingType", containingType, "expressionHash", Hashes.sha256(line.trim(), 32))));
         }
-        Matcher invocationMatcher = INVOCATION.matcher(line);
-        while (invocationMatcher.find()) {
-            String callee = invocationMatcher.group(1);
+        for (var site : sites) {
+            String callee = site.callee();
             String methodName = simple(callee);
             if (List.of("if", "for", "while", "switch", "catch", "return", "new").contains(methodName)) continue;
             facts.add(FactFactory.create(
@@ -296,23 +297,30 @@ public final class JavaSyntaxExtractor {
                 FactTypes.INVOCATION_NAME,
                 RuleIds.JAVA_SYNTAX_INVOCATION,
                 EvidenceTiers.TIER3_SYNTAX_OR_TEXTUAL,
-                FactFactory.evidence(file.relativePath(), lineNo, lineNo, "JavaSyntaxExtractor", ScannerVersions.JAVA_SYNTAX),
+                FactFactory.evidence(file.relativePath(), lineNo, site.endLine(), "JavaSyntaxExtractor", ScannerVersions.JAVA_SYNTAX),
                 file.relativePath(),
                 currentSymbol,
                 callee,
                 callee,
-                props("methodName", methodName, "name", methodName, "targetSymbol", callee, "containingType", containingType, "argumentCount", countArgs(invocationMatcher.group(2)), "expressionHash", Hashes.sha256(invocationMatcher.group(0), 32))));
+                InvocationSites.attach(props("methodName", methodName, "name", methodName, "targetSymbol", callee, "containingType", containingType, "argumentCount", countArgs(source.substring(site.open() + 1, site.end() - 1)), "expressionHash", Hashes.sha256(source.substring(site.start(), site.end()), 32)), file.relativePath(), site.start(), site.end())));
             facts.add(FactFactory.create(
                 manifest,
                 FactTypes.CALL_EDGE,
                 RuleIds.JAVA_SYNTAX_CALLGRAPH,
                 EvidenceTiers.TIER3_SYNTAX_OR_TEXTUAL,
-                FactFactory.evidence(file.relativePath(), lineNo, lineNo, "JavaSyntaxExtractor", ScannerVersions.JAVA_SYNTAX),
+                FactFactory.evidence(file.relativePath(), lineNo, site.endLine(), "JavaSyntaxExtractor", ScannerVersions.JAVA_SYNTAX),
                 file.relativePath(),
                 currentSymbol,
                 callee,
                 callee,
-                props("callerSymbol", safe(currentSymbol), "calleeSymbol", callee, "methodName", methodName, "targetSymbol", callee, "containingType", containingType, "callKind", "Method")));
+                InvocationSites.attach(props("callerSymbol", safe(currentSymbol), "calleeSymbol", callee, "methodName", methodName, "targetSymbol", callee, "containingType", containingType, "callKind", "Method"), file.relativePath(), site.start(), site.end())));
+        }
+        // Argument flow has separate rules and retains its existing line-based matching.
+        Matcher invocationMatcher = INVOCATION.matcher(line);
+        while (invocationMatcher.find()) {
+            String callee = invocationMatcher.group(1);
+            String methodName = simple(callee);
+            if (List.of("if", "for", "while", "switch", "catch", "return", "new").contains(methodName)) continue;
             emitArgumentFacts(manifest, file, facts, currentSymbol, callee, invocationMatcher.group(2), lineNo);
         }
         Matcher newMatcher = NEW_OBJECT.matcher(line);
