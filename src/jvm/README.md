@@ -76,3 +76,25 @@ Run all pinned public smoke fixtures:
 ```bash
 scripts/smoke-open-source-repos.sh /tmp/tracemap-oss-cache /tmp/tracemap-oss-smoke
 ```
+
+### Invocation witnesses
+
+For complete calls the closing parenthesis distinguishes nested, chained and
+repeated sites. Within a scan, correlate by occurrenceId (java1- or kt1- and
+the first 32 hex digits of SHA-256 over UTF-8 `relativePath|exclusiveEndUtf16`).
+Start and length are zero-based UTF-16 code units in decoded source. End is
+start plus length. CRLF and supplementary characters each occupy two units.
+A lexical name can begin later than the javac receiver on a chain. Keep the
+separate ranges, fact IDs and tiers. Ignore absent IDs for site counting,
+including synthetic javac calls with unavailable positions and old indexes.
+Regenerate older indexes for comparisons. Recovery positions can be incomplete.
+
+The lexical pass balances parentheses and skips comments and quoted text
+except Kotlin template expressions. Invocation argument counts ignore commas
+inside nested parentheses, braces, brackets, comments and quoted text.
+Generic type argument commas can still inflate lexical counts. Counts can change where old regexes
+matched strings, comments, qualified constructors or function type syntax.
+It is still a candidate detector. Declarations and annotations may match.
+Bare trailing lambdas, escaped identifiers, generics, Unicode escapes, trivia
+between name and parentheses, and malformed code can limit discovery. Kotlin
+has no compiler binding here. Argument-flow extraction retains its own rules.

@@ -23,7 +23,6 @@ public final class KotlinSyntaxExtractor {
     private static final Pattern TYPE = Pattern.compile("\\b(?:data\\s+|sealed\\s+|open\\s+|abstract\\s+)?(class|interface|object)\\s+([A-Za-z_][\\w]*)");
     private static final Pattern FUN = Pattern.compile("\\bfun\\s+(?:[A-Za-z_][\\w.<>]*\\.)?([A-Za-z_][\\w]*)\\s*\\(([^)]*)\\)");
     private static final Pattern MEMBER = Pattern.compile("\\.([A-Za-z_][\\w]*)\\b");
-    private static final Pattern INVOCATION = Pattern.compile("\\b([A-Za-z_][\\w.]*)\\s*\\(([^)]*)\\)");
     private static final Pattern OBJECT_CREATION = Pattern.compile("\\b([A-Z][A-Za-z0-9_]*)\\s*\\(([^)]*)\\)");
     private static final Pattern ANNOTATION = Pattern.compile("@([A-Za-z_][\\w.]*)\\s*(?:\\((.*)\\))?");
     private static final Pattern STRING = Pattern.compile("\"((?:\\\\.|[^\"\\\\])*)\"");
@@ -46,7 +45,9 @@ public final class KotlinSyntaxExtractor {
     }
 
     private static void extractFile(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts) throws IOException {
-        List<String> lines = Files.readAllLines(file.absolutePath());
+        String source = Files.readString(file.absolutePath());
+        List<String> lines = source.lines().toList();
+        var sites = InvocationSites.find(source, false);
         String pkg = "";
         String currentType = null;
         String currentSymbol = null;
@@ -104,12 +105,12 @@ public final class KotlinSyntaxExtractor {
                     symbol,
                     props("language", "kotlin", "methodName", function, "name", function, "containingType", currentSymbol == null ? "" : currentSymbol, "targetSymbol", symbol, "parameterCount", countArgs(funMatcher.group(2)))));
             }
-            emitCalls(manifest, file, facts, currentSymbol, line, lineNo);
+            emitCalls(manifest, file, facts, currentSymbol, line, lineNo, source, sites.getOrDefault(lineNo, List.of()));
             emitKtor(manifest, file, facts, currentSymbol, line, lineNo);
         }
     }
 
-    private static void emitCalls(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts, String currentSymbol, String line, int lineNo) {
+    private static void emitCalls(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts, String currentSymbol, String line, int lineNo, String source, List<InvocationSites.Site> sites) {
         Matcher memberMatcher = MEMBER.matcher(line);
         while (memberMatcher.find()) {
             String member = memberMatcher.group(1);
@@ -125,9 +126,8 @@ public final class KotlinSyntaxExtractor {
                 member,
                 props("memberName", member, "name", member, "expressionHash", Hashes.sha256(line.trim(), 32))));
         }
-        Matcher invocationMatcher = INVOCATION.matcher(line);
-        while (invocationMatcher.find()) {
-            String callee = invocationMatcher.group(1);
+        for (var site : sites) {
+            String callee = site.callee();
             String name = simple(callee);
             if (List.of("if", "for", "while", "when").contains(name)) continue;
             facts.add(FactFactory.create(
@@ -135,23 +135,23 @@ public final class KotlinSyntaxExtractor {
                 FactTypes.INVOCATION_NAME,
                 RuleIds.KOTLIN_SYNTAX_INVOCATION,
                 EvidenceTiers.TIER3_SYNTAX_OR_TEXTUAL,
-                FactFactory.evidence(file.relativePath(), lineNo, lineNo, "KotlinSyntaxExtractor", ScannerVersions.KOTLIN_SYNTAX),
+                FactFactory.evidence(file.relativePath(), lineNo, site.endLine(), "KotlinSyntaxExtractor", ScannerVersions.KOTLIN_SYNTAX),
                 file.relativePath(),
                 currentSymbol,
                 callee,
                 callee,
-                props("methodName", name, "name", name, "targetSymbol", callee, "argumentCount", countArgs(invocationMatcher.group(2)), "expressionHash", Hashes.sha256(invocationMatcher.group(0), 32))));
+                InvocationSites.attach(props("methodName", name, "name", name, "targetSymbol", callee, "argumentCount", Integer.toString(site.argumentCount()), "expressionHash", Hashes.sha256(source.substring(site.start(), site.end()), 32)), file.relativePath(), site.start(), site.end())));
             facts.add(FactFactory.create(
                 manifest,
                 FactTypes.CALL_EDGE,
                 RuleIds.KOTLIN_SYNTAX_INVOCATION,
                 EvidenceTiers.TIER3_SYNTAX_OR_TEXTUAL,
-                FactFactory.evidence(file.relativePath(), lineNo, lineNo, "KotlinSyntaxExtractor", ScannerVersions.KOTLIN_SYNTAX),
+                FactFactory.evidence(file.relativePath(), lineNo, site.endLine(), "KotlinSyntaxExtractor", ScannerVersions.KOTLIN_SYNTAX),
                 file.relativePath(),
                 currentSymbol,
                 callee,
                 callee,
-                props("callerSymbol", currentSymbol == null ? "" : currentSymbol, "calleeSymbol", callee, "methodName", name, "targetSymbol", callee, "callKind", "Method")));
+                InvocationSites.attach(props("callerSymbol", currentSymbol == null ? "" : currentSymbol, "calleeSymbol", callee, "methodName", name, "targetSymbol", callee, "callKind", "Method"), file.relativePath(), site.start(), site.end())));
         }
         Matcher creationMatcher = OBJECT_CREATION.matcher(line);
         while (creationMatcher.find()) {

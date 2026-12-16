@@ -400,6 +400,9 @@ public final class ScanEngine {
         Map<String, CodeFact> bySite = new LinkedHashMap<>();
         for (CodeFact fact : facts) {
             String key = fact.factType() + "|" + fact.evidence().filePath() + "|" + fact.evidence().startLine() + "|" + fact.evidence().endLine() + "|" + fact.targetSymbol() + "|" + fact.properties().getOrDefault("methodName", "") + "|" + fact.properties().getOrDefault("memberName", "") + "|" + fact.properties().getOrDefault("typeName", "");
+            if (fact.properties().containsKey("occurrenceId")) {
+                key += "|" + fact.evidenceTier() + "|" + fact.properties().get("occurrenceId");
+            }
             CodeFact existing = bySite.get(key);
             if (existing == null || tierRank(fact.evidenceTier()) < tierRank(existing.evidenceTier())) {
                 bySite.put(key, fact);
