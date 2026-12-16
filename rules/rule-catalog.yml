@@ -5030,6 +5030,7 @@ rules:
       - MethodInvoked
       - AnalysisGap
     limitations:
+      - Method invocation witnesses carry snapshot-relative UTF-16 spans. Constructor and getter projections do not share this identity contract.
       - With-block and conditional-access member binding does not provide an explicit receiver identity; resolved calls are retained without inventing receiver symbols. Parenthesis-free operation queries are shared across call and database extraction and bounded to 100000 candidate expressions per document. Unresolved executable expressions are labeled without assuming method-call semantics, with at most 50 detailed gaps plus a budget gap.
       - Requires Roslyn semantic binding; late binding, overload resolution failures, and error-typed receivers produce no Tier1 fact rather than a guessed target.
       - An invocation proves a compiler-resolved call site in source; it does not prove the callee executes, is reachable, or completes at runtime.
@@ -5042,6 +5043,7 @@ rules:
     emits:
       - CallEdge
     limitations:
+      - Method invocation witnesses carry snapshot-relative UTF-16 spans. Constructor and getter projections do not share this identity contract.
       - Since vb-semantic/0.10.4, explicit MyBase/MyClass calls retain dispatchKind=explicit-nonvirtual. Path algorithm 1.8 preserves this through bounded projection and refuses an immediate override/interface-candidate hop after that call, including terminal-witness traversal. Ordinary virtual calls remain candidates, not proven runtime targets.
       - Edges are compiler-resolved call sites, not proven execution: dynamic dispatch to overrides, delegates, and interface dispatch beyond the resolved target are not expanded. Event composition is retained separately and is not represented as an executed CallEdge.
       - Late-bound invocations and unresolved callees produce no Tier1 edge; bounded Tier3 syntax edges and Tier4 call-site gaps may accompany them.
@@ -5178,6 +5180,7 @@ rules:
     emits:
       - InvocationName
     limitations:
+      - Method invocation witnesses carry snapshot-relative UTF-16 spans. Constructor and getter projections do not share this identity contract.
       - Invocation names are raw syntax text and are never represented as compiler-resolved targets; array indexing, late binding, and indexers are indistinguishable at this tier.
       - Raw expressions are not stored; expression hashes, kinds, and line spans are emitted.
       - In an otherwise semantically analyzed file, this rule is used only for an individual unresolved invocation and is accompanied by a `CallSiteSemanticResolutionUnavailable` Tier4 gap.
@@ -5189,6 +5192,7 @@ rules:
     emits:
       - CallEdge
     limitations:
+      - Method invocation witnesses carry snapshot-relative UTF-16 spans. Constructor and getter projections do not share this identity contract.
       - Callees are invocation or creation text, never compiler-resolved targets; edges prove only that call-like syntax exists at a location.
       - From vb-syntax/0.4.14, pure identifier/member receivers retain receiverChain plus root-kind/type evidence. Factory/indexer invocation receivers are excluded. Lexical shadows and array variables block type-root reinterpretation; absence of a shadow is not compiler binding.
       - From vb-syntax/0.4.13, allArgumentsPositional is false for named or omitted argument syntax; it gates optional-tail matching without interpreting argument values.

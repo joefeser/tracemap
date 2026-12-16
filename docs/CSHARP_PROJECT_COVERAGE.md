@@ -105,3 +105,20 @@ missing project retained partial evidence and a safe diagnostic. These are
 synthetic observations only. A separate VB check with two same-line calls
 also produced one semantic edge and one MethodInvoked row. VB identity is
 unchanged by this C# work.
+
+## Visual Basic follow-up
+
+Starting with `vb-semantic/0.11.0` and `vb-syntax/0.5.0`, VB method
+invocation facts use the same startUtf16, lengthUtf16 and occurrenceId
+convention as C#, with prefix `vb1-`. Roslyn offsets start at zero and
+exclude a decoded file preamble. CRLF occupies two code units, a tab one
+and a supplementary character two. The span covers the expression,
+including a parenthesis-free compiler-selected method where supported.
+
+Group by scan ID and occurrence ID before counting sites. Keep each fact ID
+as a witness. VB usually emits either compiler evidence or syntax evidence
+for a site. Missing targets, loose documents, recovery and fact budgets
+can limit those observations. Syntax does not prove method dispatch.
+Constructor edges, getter projections and argument facts have separate
+semantics. The project coverage table above remains specific to C#.
+Historical VB indexes have no recoverable location for collapsed witnesses.
