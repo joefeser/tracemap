@@ -754,10 +754,10 @@ public static class ScannerVersions
     public const string NuGetLockfileExtractor = "nuget-lockfile/0.1.0";
     public const string BuildEnvironmentExtractor = "build-environment/0.6.1";
     public const string AnalyzerCapabilityExtractor = "analyzer-capability/0.1.0";
-    public const string CSharpSyntaxExtractor = "csharp-syntax/0.5.1";
+    public const string CSharpSyntaxExtractor = "csharp-syntax/0.6.0";
     public const string CSharpAspNetSyntaxRouteExtractor = "csharp-aspnet-syntax-route/0.1.0";
     public const string CSharpIntegrationSyntaxExtractor = "csharp-integration-syntax/0.4.1";
-    public const string CSharpSemanticExtractor = "csharp-semantic/0.22.23";
+    public const string CSharpSemanticExtractor = "csharp-semantic/0.23.0";
     public const string VisualBasicSemanticExtractor = "vb-semantic/0.10.26";
     public const string VisualBasicSyntaxExtractor = "vb-syntax/0.4.21";
     public const string CSharpPropertyMappingExtractor = "csharp-property-mapping/0.1.0";
