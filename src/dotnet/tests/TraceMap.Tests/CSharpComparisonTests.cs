@@ -49,4 +49,112 @@ public sealed class CSharpComparisonTests
         Assert.NotEmpty(Targets(solution));
         Assert.Equal(Targets(solution), Targets(standalone));
     }
+
+    [Fact]
+    public void Designer_is_active_removed_is_inventory_and_dynamic_is_unknown()
+    {
+        using var temp = Copy("sdk");
+        var scan = Scan(temp);
+        CodeFact Membership(string path) => Assert.Single(scan.Facts, f =>
+            f.FactType == "CompilationMembership" && f.Evidence.FilePath == path);
+        Assert.Equal("included", Membership("App/Caller.Designer.cs").Properties["membership"]);
+        Assert.Equal("yes", Membership("App/Caller.Designer.cs").Properties["generatedName"]);
+        Assert.Equal("excluded", Membership("App/Removed.cs").Properties["membership"]);
+        Assert.Contains(scan.Facts, f => f.FactType == "CallEdge" && f.Evidence.FilePath == "App/Removed.cs"
+            && f.EvidenceTier == EvidenceTiers.Tier3SyntaxOrTextual);
+        Assert.DoesNotContain(scan.Facts, f => f.Evidence.FilePath == "App/Removed.cs" && f.EvidenceTier == EvidenceTiers.Tier1Semantic);
+        Assert.Contains(scan.Facts, f => f.FactType == "InvocationUnresolved" && f.Evidence.StartLine == 23);
+        Assert.Contains(scan.Facts, f => f.FactType == "MethodInvoked" && f.Evidence.StartLine == 20
+            && f.TargetSymbol!.Contains("MemoryStream.WriteByte(byte", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Missing_reference_preserves_other_project_and_unknowns()
+    {
+        using var temp = Copy("sdk");
+        File.Delete(Path.Combine(temp.Path, "Demo.sln"));
+        var app = Path.Combine(temp.Path, "App", "App.csproj");
+        File.WriteAllText(app, File.ReadAllText(app).Replace("../Lib/Lib.csproj", "../Missing/Missing.csproj"));
+        var result = Scan(temp);
+        Assert.Equal("FailedOrPartial", result.Manifest.BuildStatus);
+        var rows = result.Facts.Where(f => f.FactType == "CSharpProjectCoverage").ToDictionary(f => f.ProjectPath!);
+        Assert.Equal("unknown", rows["App/App.csproj"].Properties["eligible"]);
+        Assert.Equal("0", rows["Lib/Lib.csproj"].Properties["semanticSites"]);
+        Assert.Equal("loaded", rows["Lib/Lib.csproj"].Properties["load"]);
+        var report = Reporting.MarkdownReportWriter.Build(result);
+        Assert.Contains("C# project coverage", report);
+        Assert.DoesNotContain(temp.Path, report);
+        Assert.Contains(result.Facts, f => f.FactType == "CompilationMembership" &&
+            f.Evidence.FilePath == "App/Removed.cs" && f.Properties["membership"] == "unknown");
+    }
+
+    [Fact]
+    public void Reverse_discovery_and_explicit_project_selection()
+    {
+        using var temp = Copy("sdk");
+        File.Delete(Path.Combine(temp.Path, "Demo.sln"));
+        Directory.Move(Path.Combine(temp.Path, "App"), Path.Combine(temp.Path, "ZApp"));
+        Assert.Equal("Succeeded", Scan(temp).Manifest.BuildStatus);
+        var result = Scan(temp, "ZApp/App.csproj");
+        Assert.Contains(result.Facts, f => f.FactType == "MethodInvoked" && f.TargetSymbol!.Contains("PublicLib.Tools.One"));
+        Assert.DoesNotContain(result.Facts, f => f.ProjectPath == "Lib/Lib.csproj" && f.EvidenceTier == EvidenceTiers.Tier1Semantic);
+    }
+
+    [Fact]
+    public void Projectless_fallback_preserves_nested_and_unicode_sites()
+    {
+        using var temp = Copy("broken");
+        const string line = "class C { void M() { /*😀*/ F(F()); F(); } }";
+        File.WriteAllText(Path.Combine(temp.Path, "Nested.cs"), line);
+        var result = Scan(temp);
+        var sites = result.Facts.Where(f => f.FactType == "InvocationName" && f.Evidence.FilePath == "Nested.cs").ToArray();
+        Assert.Equal(3, sites.Length);
+        Assert.Contains(sites, f => f.Properties["startUtf16"] == line.IndexOf("F(", StringComparison.Ordinal).ToString()
+            && f.Properties["lengthUtf16"] == "6");
+        Assert.Equal(4, result.Facts.Count(f => f.FactType == "CompilationMembership" && f.Properties["membership"] == "unknown"));
+        Assert.Contains(result.Facts, f => f.Evidence.FilePath == "Good.cs" && f.FactType == "InvocationName");
+    }
+
+    [Fact]
+    public void Alias_and_framework_spelling_resolve_to_the_same_target()
+    {
+        using var temp = Copy("alias");
+        var calls = Scan(temp).Facts.Where(f => f.FactType == "MethodInvoked").ToArray();
+        Assert.Equal(2, calls.Length);
+        Assert.Single(calls.Select(f => f.TargetSymbol).Distinct());
+    }
+
+    [Theory]
+    [InlineData("Debug", "included")]
+    [InlineData("Release", "excluded")]
+    public void Conditional_explicit_items_and_shared_link(string configuration, string expected)
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "SolutionInfo.cs"), "class Shared {}");
+        foreach (var name in new[] { "A", "B" })
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(temp.Path, name)).FullName;
+            File.WriteAllText(Path.Combine(directory, "Local.cs"), "class Local {}");
+            File.WriteAllText(Path.Combine(directory, name + ".csproj"), $$"""
+                <Project>
+                  <PropertyGroup><Configuration>{{configuration}}</Configuration></PropertyGroup>
+                  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk"/>
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <CompilerVisibleProperty Include="Configuration"/>
+                    <Compile Include="../SolutionInfo.cs"><Link>SolutionInfo.cs</Link></Compile>
+                    <Compile Include="Local.cs" Condition="'$(Configuration)' == 'Debug'"/>
+                  </ItemGroup>
+                  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk"/>
+                </Project>
+                """);
+        }
+        var rows = Scan(temp).Facts.Where(f => f.FactType == "CompilationMembership").ToArray();
+        Assert.Equal(2, rows.Count(f => f.Evidence.FilePath == "SolutionInfo.cs" && f.Properties["membership"] == "included"));
+        Assert.Equal(2, rows.Count(f => f.Evidence.FilePath.EndsWith("Local.cs", StringComparison.Ordinal)
+            && f.Properties["membership"] == expected));
+    }
 }
