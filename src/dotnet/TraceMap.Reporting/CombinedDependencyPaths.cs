@@ -524,7 +524,7 @@ public static partial class CombinedDependencyPathReporter
     {
         ArgumentNullException.ThrowIfNull(read);
         var parsedSourcePair = ParseSourcePair(sourcePair);
-        var endpointFindings = CombinedDependencyReporter.MatchEndpoints(read.Sources, read.Facts);
+        var endpointFindings = CombinedDependencyReporter.EnumerateEndpoints(read.Sources, read.Facts, expandAmbiguity: true);
         var surfaces = CombinedDependencyReporter.BuildSurfaces(read.Facts, read.Sources);
         return ToGraphInventory(read, BuildGraph(read, endpointFindings, surfaces, parsedSourcePair, includeLegacyRoots: false));
     }
@@ -581,7 +581,7 @@ public static partial class CombinedDependencyPathReporter
         graphStorage?.MarkObservationStage("path-index-read");
         var read = await ReadPathIndexAsync(connection, indexPath, allowSingleIndex, cancellationToken, budget, graphStorage?.Facts);
         graphStorage?.MarkObservationStage("endpoint-matching");
-        var endpointFindings = CombinedDependencyReporter.MatchEndpoints(read.Sources, read.Facts);
+        var endpointFindings = CombinedDependencyReporter.EnumerateEndpoints(read.Sources, read.Facts, expandAmbiguity: true);
         graphStorage?.MarkObservationStage("surface-inventory");
         var surfaces = CombinedDependencyReporter.BuildSurfaces(read.Facts, read.Sources);
         var graph = BuildGraph(read, endpointFindings, surfaces, sourcePair, includeLegacyRoots, budget, graphStorage);
@@ -1091,7 +1091,7 @@ public static partial class CombinedDependencyPathReporter
 
     private static EvidenceGraph BuildGraph(
         CombinedReadResult read,
-        IReadOnlyList<CombinedEndpointFinding> endpointFindings,
+        IEnumerable<CombinedEndpointFinding> endpointFindings,
         IReadOnlyList<CombinedDependencySurfaceRow> surfaces,
         (string Client, string Server)? sourcePair,
         bool includeLegacyRoots,

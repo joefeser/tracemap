@@ -56,7 +56,7 @@ public static partial class CombinedDependencyPathReporter
                 options.MaxDepth,
                 options.MaxFrontier,
                 options.MaxTraversalWork);
-            var endpoints = CombinedDependencyReporter.MatchEndpoints(read.Sources, read.Facts);
+            var endpoints = CombinedDependencyReporter.EnumerateEndpoints(read.Sources, read.Facts, expandAmbiguity: true);
             var surfaces = CombinedDependencyReporter.BuildSurfaces(read.Facts, read.Sources);
             var graph = BuildGraph(read, endpoints, surfaces, null, includeLegacyRoots: true, budget);
             return BuildReportWithTraversalObservations(options, read, graph, null);

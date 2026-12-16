@@ -130,6 +130,11 @@ dotnet run --project src/dotnet/TraceMap.Cli -- reverse --index .tracemap-combin
 dotnet run --project src/dotnet/TraceMap.Cli -- export --index .tracemap-combined.sqlite --out .tracemap-combined.json --format json
 ```
 
+`paths --from-endpoint` selects matching client calls and server routes. Use
+`--from-source` to restrict the starting source. When several routes match,
+the summary shows one representative and the path graph retains each candidate
+within its limits. Treat ambiguous paths as review evidence.
+
 `tracemap route-flow` writes `route-flow-report.md` and `route-flow-report.json` for directory outputs. It is a route-centered static evidence view over a combined index: it preserves rule IDs, evidence tiers, source labels, commit SHAs, file spans, supporting fact/edge IDs, coverage labels, gaps, and limitations. The report includes additive context groups that summarize already-selected method, service, repository, query, data-surface, dependency, value-origin, and gap rows without creating new runtime conclusions. It does not prove runtime execution, dependency-injection target selection, SQL execution, traffic, auth behavior, deployment, or production use.
 
 `tracemap database-design-review` writes `database-design-review.md` and

@@ -513,6 +513,39 @@ public sealed class CombinedDependencyPathTests
     }
 
     [Fact]
+    public async Task Ambiguous_routes_retain_each_client_path()
+    {
+        using var temp = new TempDirectory();
+        var clientIndex = Path.Combine(temp.Path, "client.sqlite");
+        var serverIndex = Path.Combine(temp.Path, "server.sqlite");
+        var combinedPath = Path.Combine(temp.Path, "combined.sqlite");
+        var outDir = Path.Combine(temp.Path, "paths");
+        var client = Manifest("client", "tracemap-typescript/0.1.0");
+        var server = Manifest("server", "tracemap-milestone15");
+        var controller = "Server.OrdersController.Get(System.Int32)";
+        var repository = "Server.OrderRepository.Query(System.Int32)";
+
+        SqliteIndexWriter.Write(clientIndex, client, [
+            HttpClientFact(client, "GET", "/api/orders/{id}", "/api/orders/{}", "src/orders.ts", 5)
+        ]);
+        SqliteIndexWriter.Write(serverIndex, server, [
+            RouteFact(server, "GET", "/api/orders/{id}", "/api/orders/{}", "Other.Get", "A.cs", 5),
+            RouteFact(server, "GET", "/api/orders/{id}", "/api/orders/{}", controller, "Controllers/OrdersController.cs", 10),
+            CallFact(server, controller, repository, "Controllers/OrdersController.cs", 14),
+            QueryPatternFact(server, repository, "Infrastructure/OrderRepository.cs", 31)
+        ]);
+        await CombinedIndexBuilder.CombineAsync(new CombineOptions([clientIndex, serverIndex], combinedPath, ["client", "server"]));
+        foreach (var selector in new[] { "GET /api/orders/{}", null })
+        {
+            var result = await CombinedDependencyPathReporter.WriteAsync(new CombinedDependencyPathOptions(
+                combinedPath, outDir, FromEndpoint: selector, FromSource: "client", ToSurface: "sql-query"));
+            var path = Assert.Single(result.Report.Paths);
+            Assert.Equal("NeedsReviewPath", path.Classification);
+            Assert.Contains(path.Edges, e => e.EdgeKind == "endpoint-match" && e.Classification == "AmbiguousMatch");
+        }
+    }
+
+    [Fact]
     public async Task Paths_writes_endpoint_to_sql_markdown_and_json_without_mutating_combined_index()
     {
         using var temp = new TempDirectory();
