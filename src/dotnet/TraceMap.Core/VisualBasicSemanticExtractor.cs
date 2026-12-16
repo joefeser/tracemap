@@ -169,6 +169,7 @@ public static partial class VisualBasicSemanticExtractor
                 "WorkspaceDiagnostic"));
         });
 
+        var memberships = new List<ProjectInputs>();
         var loadedProjectPaths = new HashSet<string>(sourcePathComparer);
         var explicitlyExcludedSourcePaths = new HashSet<string>(sourcePathComparer);
 
@@ -188,6 +189,7 @@ public static partial class VisualBasicSemanticExtractor
                         solution,
                         inventoriedVbPaths,
                         compilationInputPaths,
+                        memberships,
                         excludeGlobs,
                         explicitlyExcludedSourcePaths,
                         facts,
@@ -239,6 +241,7 @@ public static partial class VisualBasicSemanticExtractor
                     project,
                     inventoriedVbPaths,
                     compilationInputPaths,
+                    memberships,
                     facts,
                     gaps,
                     analyzedFiles,
@@ -289,6 +292,8 @@ public static partial class VisualBasicSemanticExtractor
                 }));
         }
 
+        AddMemberships(memberships, selectedProjectPaths, inventoriedVbPaths.Values, facts, gaps, sourcePathComparer);
+
         return new SemanticExtractionResult(
             facts,
             gaps,
@@ -306,6 +311,7 @@ public static partial class VisualBasicSemanticExtractor
         Solution solution,
         IReadOnlyDictionary<string, string> inventoriedVbPaths,
         IReadOnlyDictionary<string, string> compilationInputPaths,
+        List<ProjectInputs> memberships,
         IReadOnlyList<string> excludeGlobs,
         HashSet<string> explicitlyExcludedSourcePaths,
         List<SemanticFactCandidate> facts,
@@ -337,6 +343,7 @@ public static partial class VisualBasicSemanticExtractor
                 project,
                 inventoriedVbPaths,
                 compilationInputPaths,
+                memberships,
                 facts,
                 gaps,
                 analyzedFiles,
@@ -355,6 +362,7 @@ public static partial class VisualBasicSemanticExtractor
         Project project,
         IReadOnlyDictionary<string, string> inventoriedVbPaths,
         IReadOnlyDictionary<string, string> compilationInputPaths,
+        List<ProjectInputs> memberships,
         List<SemanticFactCandidate> facts,
         List<SemanticFactCandidate> gaps,
         HashSet<string> analyzedFiles,
@@ -399,6 +407,8 @@ public static partial class VisualBasicSemanticExtractor
         SqlServerCompilationScopes.Register(repoPath, project, compilation, hasErrors: sourceErrorDiagnosticCount > 0,
             compilationInputPaths: compilationInputPaths);
 
+        var inputs = new ProjectInputs(projectPath);
+        memberships.Add(inputs);
         var documentCount = 0;
         var unavailableCompilationInputObserved = false;
         foreach (var document in project.Documents
@@ -429,6 +439,9 @@ public static partial class VisualBasicSemanticExtractor
                 unavailableCompilationInputObserved = true;
             }
 
+            if (inventoriedVbPaths.TryGetValue(projection.Path, out var input))
+                inputs.Files.Add(input);
+
             if (compilerGenerated)
             {
                 continue;
@@ -447,12 +460,13 @@ public static partial class VisualBasicSemanticExtractor
                 compilation,
                 facts,
                 gaps,
-                analyzedFiles,
+                inputs.Analyzed,
                 sourceMetadataCandidates,
                 canonicalEvidencePath,
                 cancellationToken);
         }
 
+        analyzedFiles.UnionWith(inputs.Analyzed);
         if (unavailableCompilationInputObserved)
         {
             gaps.Add(CreateGap(
