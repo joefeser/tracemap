@@ -28,6 +28,36 @@ final class InvocationOccurrenceTest {
             .filter(f -> f.factType().equals("InvocationName")).map(CodeFact::targetSymbol).sorted().toList());
     }
 
+    @Test void countOnlyTopLevelInvocationArguments() throws Exception {
+        for (boolean java : List.of(true, false)) {
+            Path repo = Files.createDirectory(temp.resolve(java ? "java" : "kotlin"));
+            git(repo, "init");
+            Files.writeString(repo.resolve(java ? "Check.java" : "Check.kt"), String.join("\n",
+                java ? "class Check { void check() {" : "fun check() {",
+                java ? "register(() -> { inner(1, 2); });" : "register({ a, b -> inner(a, b) });",
+                "outer(inner(1, 2), /* , */ \"x,y\", // ,",
+                "  ',');",
+                java ? "items(new int[]{1, 2});" : "items(matrix[1, 2],)",
+                java ? "label(\",\", 0);" : "label(\"${join(1, 2)}\", 0);",
+                "empty(/* , */);",
+                java ? "}}" : "}"));
+            git(repo, "add", ".");
+            git(repo, "-c", "user.name=TraceMap", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+            var rows = scan(repo, "args" + java, false);
+            for (var name : List.of("register", "inner", "outer", "items", "label", "empty")) {
+                var counts = rows.stream().filter(f -> f.factType().equals("InvocationName") &&
+                    name.equals(f.targetSymbol())).map(f -> f.properties().get("argumentCount")).toList();
+                assertEquals(switch (name) {
+                    case "inner" -> List.of("2", "2");
+                    case "label" -> List.of("2");
+                    case "outer" -> List.of("3");
+                    case "empty" -> List.of("0");
+                    default -> List.of("1");
+                }, counts, name);
+            }
+        }
+    }
+
     private void check(boolean java) throws Exception {
         Path repo = Files.createDirectory(temp.resolve("repo"));
         Path file = repo.resolve(java ? "Check.java" : "Check.kt");

@@ -12,8 +12,34 @@ import java.util.Map;
 final class InvocationSites {
     private InvocationSites() {}
 
-    record Site(String callee, int start, int open, int end, int endLine) {}
-    private record Frame(String callee, int start, int open, int line) {}
+    record Site(String callee, int start, int end, int endLine, int argumentCount) {}
+    private static final class Frame {
+        final String callee;
+        final int start;
+        final int line;
+        int nested;
+        int count;
+        boolean inArgument;
+
+        Frame(String callee, int start, int line) {
+            this.callee = callee;
+            this.start = start;
+            this.line = line;
+        }
+
+        // Parentheses get their own frames. Count the first token after a
+        // separator so empty lists and Kotlin trailing commas stay accurate.
+        void token(char c) {
+            if (c == ',' && nested == 0) {
+                inArgument = false;
+            } else if (!inArgument && c != ')' && !Character.isWhitespace(c)) {
+                count++;
+                inArgument = true;
+            }
+            if (c == '{' || c == '[') nested++;
+            if (c == '}' || c == ']') nested--;
+        }
+    }
 
     static Map<String, String> attach(Map<String, String> props, String path, long start, long end) {
         if (start >= 0 && end > start) {
@@ -39,6 +65,10 @@ final class InvocationSites {
         boolean comment = false;
         for (int i = 0; i < source.length(); i++) {
             char c = source.charAt(i);
+            if (!stack.isEmpty() && !comment && blockDepth == 0 && quote == null
+                && !(c == '/' && (source.startsWith("//", i) || source.startsWith("/*", i)))) {
+                stack.peek().token(c);
+            }
             if (c == '\r' || c == '\n') {
                 if (source.startsWith("\r\n", i)) i++;
                 line++;
@@ -53,6 +83,7 @@ final class InvocationSites {
             } else if (quote != null) {
                 if (!java && !quote.equals("'") && source.startsWith("${", i)) {
                     templates.push(new Template(quote, depth));
+                    if (!stack.isEmpty()) stack.peek().token('{');
                     depth++;
                     quote = null;
                     i++;
@@ -96,12 +127,12 @@ final class InvocationSites {
                 while (before > 0 && Character.isWhitespace(source.charAt(before - 1))) before--;
                 boolean creation = java && before >= 3 && source.startsWith("new", before - 3)
                     && (before == 3 || !Character.isJavaIdentifierPart(source.charAt(before - 4)));
-                stack.push(new Frame(!creation && start > lastCommentEnd && !name.isEmpty() && !name.endsWith(".") ? name : null, start, i, startLine));
+                stack.push(new Frame(!creation && start > lastCommentEnd && !name.isEmpty() && !name.endsWith(".") ? name : null, start, startLine));
             } else if (c == ')' && !stack.isEmpty()) {
                 Frame frame = stack.pop();
-                if (frame.callee() != null) {
-                    result.computeIfAbsent(frame.line(), ignored -> new ArrayList<>())
-                        .add(new Site(frame.callee(), frame.start(), frame.open(), i + 1, line));
+                if (frame.callee != null) {
+                    result.computeIfAbsent(frame.line, ignored -> new ArrayList<>())
+                        .add(new Site(frame.callee, frame.start, i + 1, line, frame.count));
                 }
             }
         }

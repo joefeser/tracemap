@@ -140,7 +140,7 @@ public final class KotlinSyntaxExtractor {
                 currentSymbol,
                 callee,
                 callee,
-                InvocationSites.attach(props("methodName", name, "name", name, "targetSymbol", callee, "argumentCount", countArgs(source.substring(site.open() + 1, site.end() - 1)), "expressionHash", Hashes.sha256(source.substring(site.start(), site.end()), 32)), file.relativePath(), site.start(), site.end())));
+                InvocationSites.attach(props("methodName", name, "name", name, "targetSymbol", callee, "argumentCount", Integer.toString(site.argumentCount()), "expressionHash", Hashes.sha256(source.substring(site.start(), site.end()), 32)), file.relativePath(), site.start(), site.end())));
             facts.add(FactFactory.create(
                 manifest,
                 FactTypes.CALL_EDGE,

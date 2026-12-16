@@ -90,7 +90,9 @@ including synthetic javac calls with unavailable positions and old indexes.
 Regenerate older indexes for comparisons. Recovery positions can be incomplete.
 
 The lexical pass balances parentheses and skips comments and quoted text
-except Kotlin template expressions. Counts can change where old regexes
+except Kotlin template expressions. Invocation argument counts ignore commas
+inside nested parentheses, braces, brackets, comments and quoted text.
+Generic type argument commas can still inflate lexical counts. Counts can change where old regexes
 matched strings, comments, qualified constructors or function type syntax.
 It is still a candidate detector. Declarations and annotations may match.
 Bare trailing lambdas, escaped identifiers, generics, Unicode escapes, trivia
