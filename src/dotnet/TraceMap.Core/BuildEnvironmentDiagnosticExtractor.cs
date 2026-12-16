@@ -115,8 +115,7 @@ public static class BuildEnvironmentDiagnosticExtractor
             "WorkspaceDiagnostic" when raw.Contains("project", StringComparison.OrdinalIgnoreCase)
                 && (raw.Contains("not found", StringComparison.OrdinalIgnoreCase)
                     || raw.Contains("does not exist", StringComparison.OrdinalIgnoreCase)) => "ProjectInputUnavailable",
-            "ProjectLoadFailed" => "ProjectLoadFailed",
-            "WorkspaceDiagnostic" or "SolutionLoadFailed" => "UncategorizedWorkspaceFailure",
+            "WorkspaceDiagnostic" or "ProjectLoadFailed" or "SolutionLoadFailed" => "UncategorizedWorkspaceFailure",
             _ => "UncategorizedWorkspaceFailure"
         };
         var kind = gapKind switch

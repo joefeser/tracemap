@@ -1,3 +1,5 @@
+using System.Text.Json;
+using TraceMap.Storage;
 using TraceMap.Core;
 
 namespace TraceMap.Tests;
@@ -26,7 +28,7 @@ public sealed class CSharpComparisonTests
         ScanEngine.Scan(new ScanOptions(temp.Path, Path.Combine(temp.Path, ".tracemap"), ProjectPaths: projects));
 
     [Fact]
-    public void Repeated_calls_survive_deduplication()
+    public async Task Repeated_calls_survive_deduplication()
     {
         using var temp = Copy("sdk");
         var result = Scan(temp);
@@ -34,6 +36,30 @@ public sealed class CSharpComparisonTests
             && f.FactType is "InvocationName" or "MethodInvoked" or "CallEdge").ToArray();
         Assert.Equal(8, calls.Length);
         Assert.Equal(2, calls.Select(f => f.Properties["occurrenceId"]).Distinct().Count());
+        using var output = new TempDirectory();
+        var index = Path.Combine(output.Path, "index.sqlite");
+        var ndjson = Path.Combine(output.Path, "facts.ndjson");
+        var json = Path.Combine(output.Path, "edges.json");
+        var graph = Path.Combine(output.Path, "edges.mmd");
+        SqliteIndexWriter.Write(index, result.Manifest, result.Facts);
+        await JsonlFactWriter.WriteAsync(ndjson, result.Facts);
+        await IndexExporter.WriteAsync(new(index, json));
+        await IndexExporter.WriteAsync(new(index, graph, "mermaid"));
+        var diagram = File.ReadAllText(graph);
+        Assert.Contains("syntax candidate", diagram);
+        using var export = JsonDocument.Parse(File.ReadAllText(json));
+        var edges = export.RootElement.GetProperty("callEdges").EnumerateArray()
+            .Where(e => e.GetProperty("startLine").GetInt32() == 30).ToArray();
+        Assert.Equal(4, edges.Length);
+        foreach (var edge in edges)
+        {
+            var id = edge.GetProperty("factId").GetString()!;
+            Assert.Contains(id, diagram);
+            Assert.Contains(calls, f => f.FactId == id && f.Properties["occurrenceId"] == edge.GetProperty("occurrenceId").GetString());
+        }
+        var second = Path.Combine(output.Path, "repeat.ndjson");
+        await JsonlFactWriter.WriteAsync(second, Scan(temp).Facts);
+        Assert.Equal(File.ReadAllText(ndjson), File.ReadAllText(second));
     }
 
     [Fact]
@@ -156,5 +182,34 @@ public sealed class CSharpComparisonTests
         Assert.Equal(2, rows.Count(f => f.Evidence.FilePath == "SolutionInfo.cs" && f.Properties["membership"] == "included"));
         Assert.Equal(2, rows.Count(f => f.Evidence.FilePath.EndsWith("Local.cs", StringComparison.Ordinal)
             && f.Properties["membership"] == expected));
+    }
+
+    [Fact]
+    public void Legacy_explicit_item_retains_document_evidence_even_when_framework_is_missing()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "Legacy.csproj"), """
+            <Project ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+              <PropertyGroup><OutputType>Library</OutputType><TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion></PropertyGroup>
+              <ItemGroup><Compile Include="Included.cs" /></ItemGroup>
+              <Import Project="$(MSBuildToolsPath)/Microsoft.CSharp.targets" />
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(temp.Path, "Included.cs"), "class Included {}");
+        File.WriteAllText(Path.Combine(temp.Path, "Other.cs"), "class Other {}");
+        var rows = Scan(temp).Facts.Where(f => f.FactType == "CompilationMembership").ToDictionary(f => f.Evidence.FilePath);
+        Assert.Equal("included", rows["Included.cs"].Properties["membership"]);
+        Assert.NotEqual("included", rows["Other.cs"].Properties["membership"]);
+    }
+
+    [Fact]
+    public void Malformed_project_does_not_prove_exclusion()
+    {
+        using var temp = Copy("alias");
+        File.WriteAllText(Path.Combine(temp.Path, "Example.csproj"), "<Project><");
+        var result = Scan(temp);
+        Assert.Equal("FailedOrPartial", result.Manifest.BuildStatus);
+        Assert.Contains(result.Facts, f => f.FactType == "CompilationMembership" && f.Properties["membership"] == "unknown");
+        Assert.Equal(2, result.Facts.Count(f => f.FactType == "InvocationName"));
     }
 }

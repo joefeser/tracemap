@@ -28,7 +28,7 @@ public static class MarkdownReportWriter
         if (projects.Length == 0 && unassigned.Count == 0) return;
         lines.AddRange(["", "## C# project coverage", "",
             "Counts describe retained sites in observed inputs. Unknown denominators and partial loads leave absence unproved.",
-            "Syntax includes inactive-context differences. Semantic targets and unresolved sites come from Roslyn. Shared files can appear in multiple projects.",
+            "Syntax and Roslyn can see different conditional branches. Shared files can appear in multiple projects.",
             "", "| Project | Target | Configuration | Load | Eligible | Analyzed | Syntax | Semantic | Unresolved | Unassessed | First diagnostic |",
             "|---|---|---|---|---:|---:|---:|---:|---:|---:|---|"]);
         foreach (var project in projects)
@@ -40,7 +40,7 @@ public static class MarkdownReportWriter
         }
         var sites = result.Facts.Count(f => f.FactType == FactTypes.InvocationName && unassigned.Contains(f.Evidence.FilePath));
         lines.Add("");
-        lines.Add($"Unassigned inventory has {unassigned.Count} files and {sites} syntax sites. Membership is unknown.");
+        if (unassigned.Count > 0) lines.Add($"Unassigned inventory has {unassigned.Count} files and {sites} syntax sites. Membership is unknown.");
         lines.Add($"First workspace diagnostic is `{projects.FirstOrDefault()?.Properties["workspaceDiagnostic"] ?? "unavailable"}`.");
     }
 

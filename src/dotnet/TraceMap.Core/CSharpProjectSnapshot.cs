@@ -26,12 +26,21 @@ internal sealed class CSharpProjectSnapshot
         configuration = Property("Configuration");
     }
 
-    internal void Record(string path, IEnumerable<SemanticFactCandidate> retained)
+    internal void Record(string path, List<SemanticFactCandidate> retained, int first)
     {
         inputs.Add(path);
-        foreach (var fact in retained)
+        for (var i = first; i < retained.Count; i++)
         {
+            var fact = retained[i];
             if (fact.Properties?.GetValueOrDefault("occurrenceId") is not string id) continue;
+            retained[i] = fact with
+            {
+                Properties = new Dictionary<string, string>(fact.Properties!, StringComparer.Ordinal)
+                {
+                    ["targetFramework"] = target,
+                    ["configuration"] = configuration
+                }
+            };
             if (fact.FactType == FactTypes.MethodInvoked) bound.Add(id);
             if (fact.FactType == "InvocationUnresolved") unresolved.Add(id);
         }
@@ -66,13 +75,15 @@ internal sealed class CSharpProjectSnapshot
                     ["analyzed"] = snapshot?.Analyzed.Contains(file) == true ? "yes" : "no"
                 });
 
+        var projects = result.Projects.ToLookup(p => p.projectPath, StringComparer.Ordinal);
+        var byProject = result.GapFacts.ToLookup(g => g.ProjectPath, StringComparer.Ordinal);
         var paths = inventory.Where(i => i.Kind == "Project").Select(i => i.RelativePath)
             .Concat(result.Projects.Select(p => p.projectPath)).Distinct(StringComparer.Ordinal);
         foreach (var path in paths)
         {
-            var gaps = result.GapFacts.Where(g => g.ProjectPath == path).ToArray();
+            var gaps = byProject[path].ToArray();
             var directory = Path.GetDirectoryName(path)?.Replace('\\', '/');
-            foreach (var snapshot in result.Projects.Where(p => p.projectPath == path).DefaultIfEmpty())
+            foreach (var snapshot in projects[path].DefaultIfEmpty())
             {
                 var loaded = snapshot != null && gaps.Length == 0;
                 var complete = loaded && workspace.Length == 0;

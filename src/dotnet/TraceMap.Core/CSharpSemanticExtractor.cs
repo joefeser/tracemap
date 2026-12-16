@@ -704,8 +704,7 @@ public static class CSharpSemanticExtractor
                 cancellationToken);
             if (canonicalEvidencePath is not null)
             {
-                snapshot.Record(canonicalEvidencePath,
-                    facts.GetRange(firstFact, facts.Count - firstFact));
+                snapshot.Record(canonicalEvidencePath, facts, firstFact);
             }
         }
 
