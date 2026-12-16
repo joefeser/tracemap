@@ -223,9 +223,14 @@ public static partial class VisualBasicSemanticExtractor
             var projectPath = Path.Combine(repoPath, projectItem.RelativePath);
             try
             {
-                var project = WaitOnWorkspace(
-                    workspace.OpenProjectAsync(projectPath, cancellationToken: cancellationToken),
-                    cancellationToken);
+                // A preceding OpenProjectAsync can load this reference transitively.
+                // Extract only selected projects, reusing their existing workspace snapshot.
+                var project = workspace.CurrentSolution.Projects.FirstOrDefault(p =>
+                    p.Language == LanguageNames.VisualBasic && p.FilePath is not null &&
+                    sourcePathComparer.Equals(Path.GetFullPath(p.FilePath), Path.GetFullPath(projectPath)))
+                    ?? WaitOnWorkspace(
+                        workspace.OpenProjectAsync(projectPath, cancellationToken: cancellationToken),
+                        cancellationToken);
                 var filteredSolution = CSharpSemanticExtractor.RemoveExplicitlyExcludedSourceDocuments(
                     repoPath,
                     project.Solution,
@@ -482,6 +487,7 @@ public static partial class VisualBasicSemanticExtractor
                 ["documentCount"] = documentCount.ToString(),
                 ["errorDiagnosticCount"] = errorDiagnosticCount.ToString(),
                 ["injectedTemplateErrorCount"] = injectedTemplateErrorCount.ToString(),
+                ["sourceErrorDiagnosticCount"] = sourceErrorDiagnosticCount.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ["language"] = "Visual Basic"
             }));
     }

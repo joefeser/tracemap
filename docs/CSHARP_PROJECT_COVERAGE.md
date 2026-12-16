@@ -122,3 +122,11 @@ can limit those observations. Syntax does not prove method dispatch.
 Constructor edges, getter projections and argument facts have separate
 semantics. The project coverage table above remains specific to C#.
 Historical VB indexes have no recoverable location for collapsed witnesses.
+
+### Standalone VB references
+
+For VB SDK projects the scanner reuses a project already opened through a
+project reference. Only selected projects receive their own extraction pass.
+Check each VisualBasicProjectObserved row and its project-scoped gaps.
+sourceErrorDiagnosticCount excludes injected My-template errors, which are
+counted separately. Workspace diagnostics can still reduce scan coverage.
