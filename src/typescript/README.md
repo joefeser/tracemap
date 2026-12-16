@@ -18,3 +18,16 @@ dotnet run --project ../dotnet/TraceMap.Cli -- reduce \
 ```
 
 The SQLite writer uses `sql.js`, a pure JavaScript/WASM SQLite implementation. It avoids native addon build requirements while producing a normal SQLite database readable by the .NET reducer.
+
+### Invocation witnesses
+
+For supported CallExpression rows, join invocation and call-edge evidence within
+one scan by occurrenceId. The ts1- suffix is the first 32 hex digits of SHA-256
+over UTF-8 `relativePath|startUtf16|lengthUtf16`. Offsets are zero-based UTF-16
+code units in the parsed SourceFile, excluding leading trivia, with exclusive
+end. Count CRLF as two units and supplementary characters as two. JavaScript
+uses the checker when included by project settings. The TypeScript syntax
+pass does not provide an independent JavaScript fallback. Recovery and missing
+dependencies can limit coverage. An absent identifier in older indexes is
+unknown. Re-scan to compare sites. JSON retains fact and occurrence IDs, and
+Mermaid comments identify individual fact witnesses.

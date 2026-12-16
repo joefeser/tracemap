@@ -1,3 +1,4 @@
+import { invocationOccurrence } from "./InvocationOccurrence";
 import path from "node:path";
 import ts from "typescript";
 import { CodeFact, EvidenceTiers, FactTypes, ScanManifest } from "../facts/Models";
@@ -161,6 +162,7 @@ async function addCallFacts(
   if (!symbol && !signature) {
     return;
   }
+  const occurrence = invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node);
   const declaration = signature?.getDeclaration() ?? node.expression;
   const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, declaration, methodName);
   const displayName = symbol ? project.checker.getFullyQualifiedName(symbol).replace(/^".*"\./, "") : methodName;
@@ -180,6 +182,7 @@ async function addCallFacts(
         targetSymbol: displayName,
         contractElement: methodName,
         properties: {
+          ...occurrence,
           ...symbolProperties("target", symbolId, methodName, "method", displayName, packageIdentity),
           methodName,
           memberName: methodName,
@@ -206,6 +209,7 @@ async function addCallFacts(
         targetSymbol: displayName,
         contractElement: methodName,
         properties: {
+          ...occurrence,
           ...symbolProperties("target", symbolId, methodName, "method", displayName, packageIdentity),
           methodName,
           callKind: "method",

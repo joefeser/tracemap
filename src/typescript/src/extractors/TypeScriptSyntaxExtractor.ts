@@ -1,3 +1,4 @@
+import { invocationOccurrence } from "./InvocationOccurrence";
 import fs from "node:fs/promises";
 import ts from "typescript";
 import { CodeFact, EvidenceTiers, FactTypes, FileInventoryItem, ScanManifest } from "../facts/Models";
@@ -66,6 +67,7 @@ function visit(node: ts.Node, sourceFile: ts.SourceFile, filePath: string, manif
     );
   }
   if (ts.isCallExpression(node)) {
+    const occurrence = invocationOccurrence(filePath, sourceFile, node);
     const invocationName = callName(node.expression, sourceFile);
     const containing = containingFunctionName(node);
     facts.push(
@@ -79,7 +81,7 @@ function visit(node: ts.Node, sourceFile: ts.SourceFile, filePath: string, manif
           sourceSymbol: containing,
           targetSymbol: invocationName,
           contractElement: invocationName,
-          properties: { name: invocationName, methodName: invocationName, containingType: containing ?? "" }
+          properties: { ...occurrence, name: invocationName, methodName: invocationName, containingType: containing ?? "" }
         }
       )
     );
@@ -94,7 +96,7 @@ function visit(node: ts.Node, sourceFile: ts.SourceFile, filePath: string, manif
           sourceSymbol: containing,
           targetSymbol: invocationName,
           contractElement: invocationName,
-          properties: { name: invocationName, methodName: invocationName, callKind: "syntax" }
+          properties: { ...occurrence, name: invocationName, methodName: invocationName, callKind: "syntax" }
         }
       )
     );
