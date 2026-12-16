@@ -60,7 +60,7 @@ export const ScannerVersions = {
   TypeScriptPackageExtractor: "typescript-package/0.1.0",
   TypeScriptConfigExtractor: "typescript-config/0.1.0",
   TypeScriptSyntaxExtractor: "typescript-syntax/0.2.0",
-  TypeScriptSemanticExtractor: "typescript-semantic/0.2.0",
+  TypeScriptSemanticExtractor: "typescript-semantic/0.3.0",
   TypeScriptIntegrationExtractor: "typescript-integration/0.1.0",
   TypeScriptAngularHttpClientExtractor: "typescript-angular-httpclient/0.1.0",
   TypeScriptAngularTemplateExtractor: "typescript-angular-template/0.1.0",

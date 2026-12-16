@@ -1,3 +1,5 @@
+import { compilerText } from "../symbols/CompilerText";
+import type { CreateFactOptions } from "../facts/FactFactory";
 import { invocationOccurrence } from "./InvocationOccurrence";
 import path from "node:path";
 import ts from "typescript";
@@ -67,7 +69,7 @@ async function addDeclarationFact(
   const namespace = namespaceFor(displayName);
   const properties = symbolProperties("target", symbolId, named.name.text, symbolKind(node), displayName, packageIdentity);
   facts.push(
-    createFact(
+    semanticFact(repoPath,
       manifest,
       factType,
       RuleIds.TypeScriptSemanticDeclarations,
@@ -115,7 +117,7 @@ async function addPropertyAccessFact(
   const packageIdentity = await provider.packageFor(sourceFile.fileName);
   const containingType = containingTypeName(symbol, project.checker, node);
   facts.push(
-    createFact(
+    semanticFact(repoPath,
       manifest,
       FactTypes.PropertyAccessed,
       RuleIds.TypeScriptSemanticPropertyAccess,
@@ -170,7 +172,7 @@ async function addCallFacts(
   const caller = await containingSymbol(repoPath, project, sourceFile, node, provider);
   const containingType = symbol ? containingTypeName(symbol, project.checker, node) : "";
   facts.push(
-    createFact(
+    semanticFact(repoPath,
       manifest,
       FactTypes.MethodInvoked,
       RuleIds.TypeScriptSemanticMethodInvocation,
@@ -197,7 +199,7 @@ async function addCallFacts(
     )
   );
   facts.push(
-    createFact(
+    semanticFact(repoPath,
       manifest,
       FactTypes.CallEdge,
       RuleIds.TypeScriptSemanticCallGraph,
@@ -252,7 +254,7 @@ async function addArgumentFacts(
       ...(parameter && parameterSymbolId ? symbolProperties("parameter", parameterSymbolId, parameterName, "parameter", parameterDisplayName, packageIdentity) : {})
     };
     facts.push(
-      createFact(
+      semanticFact(repoPath,
         manifest,
         FactTypes.ArgumentPassed,
         RuleIds.TypeScriptSemanticValueFlow,
@@ -303,7 +305,7 @@ async function addObjectCreationFact(
   const packageIdentity = await provider.packageFor(sourceFile.fileName);
   const target = symbol ? project.checker.getFullyQualifiedName(symbol).replace(/^".*"\./, "") : createdType;
   facts.push(
-    createFact(
+    semanticFact(repoPath,
       manifest,
       FactTypes.ObjectCreated,
       RuleIds.TypeScriptSemanticObjectCreation,
@@ -349,7 +351,7 @@ async function addLocalAliasFact(
   const aliasId = await provider.symbolId(aliasSymbol, project.checker, sourceFile, node.name, node.name.text);
   const originId = await provider.symbolId(originSymbol, project.checker, sourceFile, node.initializer, originSymbol.getName());
   facts.push(
-    createFact(
+    semanticFact(repoPath,
       manifest,
       FactTypes.LocalAlias,
       RuleIds.TypeScriptSemanticLocalAlias,
@@ -411,7 +413,7 @@ async function addRelationshipFacts(
       const targetName = safeExpressionName(typeNode.expression) ?? targetSymbol.getName();
       const targetId = await provider.symbolId(targetSymbol, project.checker, sourceFile, typeNode.expression, targetName);
       facts.push(
-        createFact(
+        semanticFact(repoPath,
           manifest,
           FactTypes.SymbolRelationship,
           RuleIds.TypeScriptSemanticSymbolRelationship,
@@ -451,7 +453,7 @@ async function addRelationshipFacts(
       }
       const memberId = await provider.symbolId(memberSymbol, project.checker, sourceFile, named.name, named.name.text);
       facts.push(
-        createFact(
+        semanticFact(repoPath,
           manifest,
           FactTypes.SymbolRelationship,
           RuleIds.TypeScriptSemanticSymbolRelationship,
@@ -631,4 +633,18 @@ function childrenOf(node: ts.Node): ts.Node[] {
     children.push(child);
   });
   return children;
+}
+
+// Normalize all symbol roles, including parameter signatures and aliases,
+// before FactFactory computes the identity persisted by both writers.
+function semanticFact(root: string, manifest: ScanManifest, factType: string, rule: string,
+  tier: string, span: CodeFact["evidence"], options: CreateFactOptions): CodeFact {
+  const project = <T>(value: T) => typeof value === "string" ? compilerText(root, value) : value;
+  return createFact(manifest, factType, rule, tier, span, {
+    ...options,
+    sourceSymbol: project(options.sourceSymbol),
+    targetSymbol: project(options.targetSymbol),
+    contractElement: project(options.contractElement),
+    properties: Object.fromEntries(Object.entries(options.properties ?? {}).map(([k, v]) => [k, project(v)]))
+  });
 }
