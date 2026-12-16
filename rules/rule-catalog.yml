@@ -6536,6 +6536,7 @@ rules:
       - MemberAccessName
       - InvocationName
     limitations:
+      - Call identities require AST end positions and use UTF-8 byte columns within the scanned snapshot.
       - Receiver type, overload target, dynamic dispatch, monkey patching, decorators, and runtime bindings are not proven.
 
   - id: python.ast.callgraph.v1
@@ -6545,6 +6546,7 @@ rules:
     emits:
       - CallEdge
     limitations:
+      - Call identities require AST end positions and use UTF-8 byte columns within the scanned snapshot.
       - Callee names are syntax names and may be local functions, methods, constructors, or callable objects.
       - Branch feasibility, callbacks, async scheduling, decorators, dynamic dispatch, and framework wiring are not modeled.
 
