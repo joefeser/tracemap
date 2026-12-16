@@ -112,7 +112,11 @@ public static class BuildEnvironmentDiagnosticExtractor
             "WorkspaceDiagnostic" or "ProjectLoadFailed" or "SolutionLoadFailed" when IsWebApplicationTargetsFailure(raw, safeDiagnosticId) => "WebApplicationTargetsUnavailable",
             "WorkspaceDiagnostic" or "ProjectLoadFailed" or "SolutionLoadFailed" when IsImportedTargetsFailure(raw, safeDiagnosticId) => "ImportedTargetsUnavailable",
             "WorkspaceDiagnostic" or "ProjectLoadFailed" or "SolutionLoadFailed" when IsLegacyProjectEvaluationFailure(raw, safeDiagnosticId) => "LegacyProjectEvaluationFailed",
-            "WorkspaceDiagnostic" or "ProjectLoadFailed" or "SolutionLoadFailed" => "UncategorizedWorkspaceFailure",
+            "WorkspaceDiagnostic" when raw.Contains("project", StringComparison.OrdinalIgnoreCase)
+                && (raw.Contains("not found", StringComparison.OrdinalIgnoreCase)
+                    || raw.Contains("does not exist", StringComparison.OrdinalIgnoreCase)) => "ProjectInputUnavailable",
+            "ProjectLoadFailed" => "ProjectLoadFailed",
+            "WorkspaceDiagnostic" or "SolutionLoadFailed" => "UncategorizedWorkspaceFailure",
             _ => "UncategorizedWorkspaceFailure"
         };
         var kind = gapKind switch

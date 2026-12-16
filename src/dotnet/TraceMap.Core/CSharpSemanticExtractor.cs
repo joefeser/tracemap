@@ -242,10 +242,15 @@ public static class CSharpSemanticExtractor
             : MSBuildWorkspace.Create(workspaceProperties);
         workspace.RegisterWorkspaceFailedHandler(args =>
         {
+            // Attribute only a unique inventoried project path. Never publish the native message.
+            var matches = projects.Where(item => args.Diagnostic.Message.Contains(
+                Path.GetFullPath(item.RelativePath, repoPath), sourcePathComparer == StringComparer.OrdinalIgnoreCase
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)).Take(2).ToArray();
+            var owner = matches.Length == 1 ? matches[0].RelativePath : null;
             gaps.Add(CreateGap(
-                ".",
+                owner ?? ".",
                 $"MSBuildWorkspace {args.Diagnostic.Kind}: {args.Diagnostic.Message}",
-                "WorkspaceDiagnostic"));
+                "WorkspaceDiagnostic", owner));
         });
 
         var loadedProjectPaths = new HashSet<string>(sourcePathComparer);
@@ -329,9 +334,13 @@ public static class CSharpSemanticExtractor
                 projectOrdinal);
             try
             {
-                var project = BlockOnWorkspaceWait(
-                    workspace.OpenProjectAsync(projectPath, cancellationToken: cancellationToken),
-                    cancellationToken);
+                // Opening a referencing project can already have populated this workspace.
+                // Reuse the snapshot, but only extract projects selected by the inventory.
+                var project = workspace.CurrentSolution.Projects.FirstOrDefault(p =>
+                    p.FilePath is not null && sourcePathComparer.Equals(Path.GetFullPath(p.FilePath), Path.GetFullPath(projectPath)))
+                    ?? BlockOnWorkspaceWait(
+                        workspace.OpenProjectAsync(projectPath, cancellationToken: cancellationToken),
+                        cancellationToken);
                 var filteredSolution = RemoveExplicitlyExcludedSourceDocuments(
                     repoPath,
                     project.Solution,
