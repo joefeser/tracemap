@@ -1320,7 +1320,8 @@ public static class ScanEngine
         progress?.StartStage(ScanProgressReporter.ScanOperation, ScanProgressStages.SyntaxFallback);
         var syntax = CSharpSyntaxExtractor.Extract(repoPath, manifest, inventory, protectedSourceSpans);
         facts.AddRange(syntax);
-        facts.AddRange(CSharpProjectSnapshot.Summarize(manifest, inventory, csharpSemanticResult, syntax));
+        facts.AddRange(CSharpProjectSnapshot.Summarize(manifest, inventory, csharpSemanticResult, syntax,
+            CSharpSemanticExtractor.CreateSourcePathComparer(repoPath)));
         facts.AddRange(VisualBasicSyntaxExtractor.Extract(repoPath, manifest, inventory, semanticallyAnalyzedFiles, protectedSourceSpans,
             options.WebFormsVbImportContextPath));
         progress?.FinishStage(ScanProgressReporter.ScanOperation, ScanProgressStages.SyntaxFallback, "completed");

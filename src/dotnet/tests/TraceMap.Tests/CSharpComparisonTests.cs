@@ -27,6 +27,43 @@ public sealed class CSharpComparisonTests
     private static ScanResult Scan(TempDirectory temp, params string[] projects) =>
         ScanEngine.Scan(new ScanOptions(temp.Path, Path.Combine(temp.Path, ".tracemap"), ProjectPaths: projects));
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Project_coverage_matches_inventory_and_diagnostics_using_filesystem_case_rules(bool ignoreCase)
+    {
+        const string inventoryPath = "App/App.csproj";
+        const string workspacePath = "App/app.csproj";
+        const string source = "App/Caller.cs";
+        using var workspace = new Microsoft.CodeAnalysis.AdhocWorkspace();
+        var snapshot = new CSharpProjectSnapshot(workspacePath, workspace.AddProject("App", Microsoft.CodeAnalysis.LanguageNames.CSharp));
+        snapshot.Record(source, [], 0);
+        var gap = new SemanticFactCandidate(FactTypes.AnalysisGap, RuleIds.CSharpSemanticWorkspace, EvidenceTiers.Tier4Unknown,
+            new EvidenceSpan(workspacePath, 1, 1, null, "CSharpSemanticExtractor", ScannerVersions.CSharpSemanticExtractor),
+            workspacePath, Properties: new Dictionary<string, string> { ["diagnosticCode"] = "ProjectInputUnavailable" });
+        var result = new SemanticExtractionResult([], [gap], true, true) { Projects = [snapshot] };
+        var manifest = new ScanManifest("scan", "fixture", null, null, new string('a', 40), "test",
+            DateTimeOffset.UnixEpoch, "Level1SemanticAnalysisReduced", "FailedOrPartial", [], [inventoryPath], [], []);
+        var rows = CSharpProjectSnapshot.Summarize(manifest,
+            [new(inventoryPath, "Project", 1), new(source, "CSharp", 1)], result, [],
+            ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
+
+        var coverage = rows.Where(f => f.FactType == "CSharpProjectCoverage").ToDictionary(f => f.ProjectPath!);
+        var membership = rows.Where(f => f.FactType == "CompilationMembership").ToDictionary(f => f.ProjectPath!);
+        Assert.Equal(ignoreCase ? 1 : 2, coverage.Count);
+        Assert.Equal(coverage.Count, membership.Count);
+        var owner = ignoreCase ? inventoryPath : workspacePath;
+        Assert.Equal(owner, coverage[owner].Evidence.FilePath);
+        Assert.Equal("partial", coverage[owner].Properties["load"]);
+        Assert.Equal("ProjectInputUnavailable", coverage[owner].Properties["diagnostic"]);
+        Assert.Equal("included", membership[owner].Properties["membership"]);
+        if (!ignoreCase)
+        {
+            Assert.Equal("unavailable", coverage[inventoryPath].Properties["load"]);
+            Assert.Equal("unknown", membership[inventoryPath].Properties["membership"]);
+        }
+    }
+
     [Fact]
     public async Task Repeated_calls_survive_deduplication()
     {

@@ -50,7 +50,7 @@ internal sealed class CSharpProjectSnapshot
         new(path, 1, 1, null, "CSharpSemanticExtractor", ScannerVersions.CSharpSemanticExtractor);
 
     internal static IEnumerable<CodeFact> Summarize(ScanManifest manifest, IReadOnlyList<FileInventoryItem> inventory,
-        SemanticExtractionResult result, IEnumerable<CodeFact> syntax)
+        SemanticExtractionResult result, IEnumerable<CodeFact> syntax, StringComparer pathComparer)
     {
         var files = inventory.Where(i => FileInventory.IsCSharpKind(i.Kind)).Select(i => i.RelativePath).ToArray();
         var calls = syntax.Where(f => f.FactType == FactTypes.InvocationName && f.Properties.ContainsKey("occurrenceId"))
@@ -75,10 +75,12 @@ internal sealed class CSharpProjectSnapshot
                     ["analyzed"] = snapshot?.Analyzed.Contains(file) == true ? "yes" : "no"
                 });
 
-        var projects = result.Projects.ToLookup(p => p.projectPath, StringComparer.Ordinal);
-        var byProject = result.GapFacts.ToLookup(g => g.ProjectPath, StringComparer.Ordinal);
+        // Inventory comes first so matching workspace aliases use the on-disk spelling.
+        var projects = result.Projects.ToLookup(p => p.projectPath, pathComparer);
+        var byProject = result.GapFacts.ToLookup(g => g.ProjectPath, pathComparer);
         var paths = inventory.Where(i => i.Kind == "Project").Select(i => i.RelativePath)
-            .Concat(result.Projects.Select(p => p.projectPath)).Distinct(StringComparer.Ordinal);
+            .Concat(result.Projects.Select(p => p.projectPath)).Distinct(pathComparer);
+        var comparison = pathComparer.Equals("a", "A") ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         foreach (var path in paths)
         {
             var gaps = byProject[path].ToArray();
@@ -96,7 +98,7 @@ internal sealed class CSharpProjectSnapshot
                         sites.UnionWith(calls[file]);
                         yield return Membership(file, path, snapshot, "included", "workspace-document");
                     }
-                    else if (string.IsNullOrEmpty(directory) || file.StartsWith(directory + "/", StringComparison.Ordinal))
+                    else if (string.IsNullOrEmpty(directory) || file.StartsWith(directory + "/", comparison))
                     {
                         assigned.Add(file);
                         yield return Membership(file, path, snapshot, complete ? "excluded" : "unknown",
