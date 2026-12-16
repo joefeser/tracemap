@@ -475,8 +475,17 @@ class AstVisitor(ast.NodeVisitor):
         name = self._call_name(node)
         if not name:
             return
-        self.facts.append(create_fact(self.manifest, FactTypes.INVOCATION_NAME, RuleIds.PY_INVOCATION, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={"methodName": name.split(".")[-1], "name": name.split(".")[-1], "targetSymbol": name, "expressionHash": _node_hash(node.func)}))
-        self.facts.append(create_fact(self.manifest, FactTypes.CALL_EDGE, RuleIds.PY_CALLGRAPH, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={"callKind": "Invocation", "methodName": name.split(".")[-1], "targetSymbol": name}))
+        # CPython reports UTF-8 byte columns, even for decoded Unicode input.
+        site: dict[str, object] = {}
+        if node.end_lineno is not None and node.end_col_offset is not None:
+            key = f"{self.rel}|{node.lineno}|{node.col_offset}|{node.end_lineno}|{node.end_col_offset}"
+            site = {
+                "startByteColumn": node.col_offset,
+                "endByteColumn": node.end_col_offset,
+                "occurrenceId": "py1-" + sha256_hex(key, 32),
+            }
+        self.facts.append(create_fact(self.manifest, FactTypes.INVOCATION_NAME, RuleIds.PY_INVOCATION, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={**site, "methodName": name.split(".")[-1], "name": name.split(".")[-1], "targetSymbol": name, "expressionHash": _node_hash(node.func)}))
+        self.facts.append(create_fact(self.manifest, FactTypes.CALL_EDGE, RuleIds.PY_CALLGRAPH, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={**site, "callKind": "Invocation", "methodName": name.split(".")[-1], "targetSymbol": name}))
 
     def _record_object_creation(self, node: ast.Call) -> None:
         name = self._call_name(node)

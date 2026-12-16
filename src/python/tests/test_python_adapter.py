@@ -625,3 +625,44 @@ def _fact_counts(index: Path) -> dict[str, int]:
 
 def _scalar(con: sqlite3.Connection, sql: str) -> int:
     return int(con.execute(sql).fetchone()[0])
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_call_occurrences_use_utf8_byte_columns(tmp_path: Path, newline: str) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    source = newline.join([
+        "from absent import one", "def check():", "    one(); one()", "    one()", "    one()",
+        "    one(1); one(2)", "    one(one())", "    one().next()", "    one(", "        1)",
+        '    label = "é😀";\tone()', "    callback = lambda: one()",
+    ])
+    (repo / "calls.py").write_bytes(source.encode())
+    (repo / "invalid.py").write_text("one()\nx = )", encoding="utf-8")
+    _git(repo, "init")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=TraceMap", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+    out = tmp_path / "out"
+    _, facts = scan(make_options(str(repo), str(out)))
+    assert any(f.fact_type == "AnalysisGap" and f.evidence.file_path == "invalid.py" for f in facts)
+    expected = ["one()"] * 8 + ["one(1)", "one(2)", "one(one())", "one().next()", "one(\n        1)"]
+    lines = source.encode().splitlines()
+    ids = set()
+    for family in ("InvocationName", "CallEdge"):
+        rows = [f for f in facts if f.fact_type == family]
+        assert len(rows) == len(expected)
+        actual = []
+        for row in rows:
+            assert row.evidence_tier == "Tier3SyntaxOrTextual"
+            ids.add(row.properties["occurrenceId"])
+            part = lines[row.evidence.start_line - 1:row.evidence.end_line]
+            part[-1] = part[-1][:int(row.properties["endByteColumn"])]
+            part[0] = part[0][int(row.properties["startByteColumn"]):]
+            actual.append(b"\n".join(part).decode())
+        assert sorted(actual) == sorted(expected)
+    assert len(ids) == len(expected)
+    assert facts == scan(make_options(str(repo), str(tmp_path / "repeat")))[1]
+    with sqlite3.connect(out / "index.sqlite") as db:
+        assert {r[0] for r in db.execute("select fact_id from call_edges")} == {
+            f.fact_id for f in facts if f.fact_type == "CallEdge"
+        }
+    assert [json.loads(line) for line in (out / "facts.ndjson").read_text().splitlines()] == [f.to_json() for f in facts]
