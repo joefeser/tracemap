@@ -122,7 +122,11 @@ export async function scan(options: ScanOptions, testHooks: ScanTestHooks = {}):
   facts.push(...await extractSyntaxFacts(manifest, inventory));
   facts.push(...await extractAngularTemplateFacts(manifest, inventory));
   if (options.semantic && projects.length > 0) {
-    facts.push(...await extractSemanticFacts(repoPath, manifest, projects));
+    const semantic = await extractSemanticFacts(repoPath, manifest, projects);
+    if (semantic.some(f => f.ruleId === RuleIds.TypeScriptImportCallGap)) {
+      gapCollector.record("UnresolvedImportCall", "An imported call lacks a resolved target or call signature.");
+    }
+    facts.push(...semantic);
     facts.push(...extractIntegrationFacts(repoPath, manifest, projects));
   }
 
