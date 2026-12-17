@@ -233,7 +233,8 @@ public final class JavaSemanticExtractor {
                     currentMethod,
                     symbol,
                     symbol,
-                    props("language", "java", "propertyName", variable.getSimpleName().toString(), "memberName", variable.getSimpleName().toString(), "containingType", ownerName(variable), "targetSymbol", symbol, "targetSymbolId", symbolId(variable), "targetSymbolKind", "Field", "targetLanguage", "java")));
+                    InvocationSites.attach(props("language", "java", "propertyName", variable.getSimpleName().toString(), "memberName", variable.getSimpleName().toString(), "containingType", ownerName(variable), "targetSymbol", symbol, "targetSymbolId", symbolId(variable), "targetSymbolKind", "Field", "targetLanguage", "java"),
+                        relativePath(), trees.getSourcePositions().getStartPosition(unit, node), trees.getSourcePositions().getEndPosition(unit, node))));
             }
             return super.visitMemberSelect(node, unused);
         }
@@ -292,7 +293,8 @@ public final class JavaSemanticExtractor {
                 currentMethod,
                 created,
                 created,
-                props("language", "java", "createdType", created, "constructorSymbol", constructor, "targetSymbol", created, "targetSymbolId", "jvm:java:source:" + created, "targetSymbolKind", "Type", "targetLanguage", "java", "argumentCount", String.valueOf(node.getArguments().size()))));
+                InvocationSites.attach(props("language", "java", "createdType", created, "constructorSymbol", constructor, "targetSymbol", created, "targetSymbolId", "jvm:java:source:" + created, "targetSymbolKind", "Type", "targetLanguage", "java", "argumentCount", String.valueOf(node.getArguments().size())),
+                    relativePath(), trees.getSourcePositions().getStartPosition(unit, node), trees.getSourcePositions().getEndPosition(unit, node))));
             return super.visitNewClass(node, unused);
         }
 
@@ -312,6 +314,10 @@ public final class JavaSemanticExtractor {
                     "argumentExpressionKind", args.get(i).getKind().name(),
                     "argumentExpressionHash", Hashes.sha256(args.get(i).toString(), 32),
                     "callKind", "Method");
+                var positions = trees.getSourcePositions();
+                InvocationSites.attach(properties, relativePath(), positions.getStartPosition(unit, args.get(i)), positions.getEndPosition(unit, args.get(i)));
+                long end = positions.getEndPosition(unit, node);
+                if (end > 0) properties.put("parentOccurrenceId", InvocationSites.id(relativePath(), end));
                 if (parameter != null) {
                     addSymbolProperties(properties, "parameter", parameter, "Parameter");
                 }

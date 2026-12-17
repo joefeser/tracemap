@@ -214,7 +214,7 @@ class AstVisitor(ast.NodeVisitor):
                 source_symbol=self.containing_symbol,
                 target_symbol=node.attr,
                 contract_element=node.attr,
-                properties={"memberName": node.attr, "name": node.attr, "expressionHash": _node_hash(node.value)},
+                properties={**self._occurrence(node), "memberName": node.attr, "name": node.attr, "expressionHash": _node_hash(node.value)},
             )
         )
         self.generic_visit(node)
@@ -497,7 +497,7 @@ class AstVisitor(ast.NodeVisitor):
         if not name or not name.split(".")[-1][:1].isupper():
             return
         assigned = ""
-        self.facts.append(create_fact(self.manifest, FactTypes.OBJECT_CREATED, RuleIds.PY_OBJECT, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={"createdType": name, "typeName": name.split(".")[-1], "constructorSymbol": name, "assignedTo": assigned, "argumentCount": len(node.args)}))
+        self.facts.append(create_fact(self.manifest, FactTypes.OBJECT_CREATED, RuleIds.PY_OBJECT, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={**self._occurrence(node), "createdType": name, "typeName": name.split(".")[-1], "constructorSymbol": name, "assignedTo": assigned, "argumentCount": len(node.args)}))
 
     def _record_argument_flow(self, node: ast.Call) -> None:
         if not self.parameters_stack:
@@ -517,11 +517,13 @@ class AstVisitor(ast.NodeVisitor):
                         FactTypes.ARGUMENT_PASSED,
                         RuleIds.PY_ARGUMENT,
                         EvidenceTiers.TIER3,
-                        self._span(node, "PythonAstExtractor", ScannerVersions.AST),
+                        self._span(arg, "PythonAstExtractor", ScannerVersions.AST),
                         source_symbol=self.containing_symbol,
                         target_symbol=callee,
                         contract_element=callee.split(".")[-1],
                         properties={
+                            **self._occurrence(arg),
+                            "parentOccurrenceId": self._occurrence(node).get("occurrenceId"),
                             **_symbol_props("argument", _symbol_id(source_parameter_symbol, "parameter"), "parameter", source_parameter_symbol),
                             **_symbol_props("parameter", _symbol_id(target_parameter_symbol, "unresolved-parameter"), "unresolved-parameter", target_parameter_symbol),
                             "parameterOrdinal": idx,

@@ -12,39 +12,58 @@ import java.util.Map;
 final class InvocationSites {
     private InvocationSites() {}
 
-    record Site(String callee, int start, int end, int endLine, int argumentCount) {}
+    record Argument(int start, int end, int startLine, int endLine) {}
+    record Site(String callee, int start, int end, int endLine, boolean creation, List<Argument> arguments) {
+        int argumentCount() { return arguments.size(); }
+    }
     private static final class Frame {
         final String callee;
         final int start;
         final int line;
         int nested;
-        int count;
-        boolean inArgument;
+        final boolean creation;
+        final List<Argument> arguments = new ArrayList<>();
+        int argumentStart = -1;
+        int argumentLine;
 
-        Frame(String callee, int start, int line) {
+        Frame(String callee, int start, int line, boolean creation) {
+            this.creation = creation;
             this.callee = callee;
             this.start = start;
             this.line = line;
         }
 
-        // Parentheses get their own frames. Count the first token after a
-        // separator so empty lists and Kotlin trailing commas stay accurate.
-        void token(char c) {
-            if (c == ',' && nested == 0) {
-                inArgument = false;
-            } else if (!inArgument && c != ')' && !Character.isWhitespace(c)) {
-                count++;
-                inArgument = true;
+        // Only the top frame sees separators. Quoted commas and nested calls
+        // therefore cannot steal an ordinal from their enclosing argument.
+        void token(String source, char c, int index, int lineNo) {
+            if (c == ')' || (c == ',' && nested == 0)) {
+                if (argumentStart >= 0) {
+                    int end = index;
+                    int endLine = lineNo;
+                    while (end > argumentStart && Character.isWhitespace(source.charAt(end - 1))) {
+                        char space = source.charAt(--end);
+                        if (space == '\n' || (space == '\r' && source.charAt(end + 1) != '\n')) endLine--;
+                    }
+                    arguments.add(new Argument(argumentStart, end, argumentLine, endLine));
+                    argumentStart = -1;
+                }
+            } else if (argumentStart < 0 && !Character.isWhitespace(c)) {
+                argumentStart = index;
+                argumentLine = lineNo;
             }
             if (c == '{' || c == '[') nested++;
             if (c == '}' || c == ']') nested--;
         }
     }
 
+    static String id(String path, long end) {
+        String prefix = path.endsWith(".java") ? "java1-" : "kt1-";
+        return prefix + Hashes.sha256(path + "|" + end, 32);
+    }
+
     static Map<String, String> attach(Map<String, String> props, String path, long start, long end) {
         if (start >= 0 && end > start) {
-            String prefix = path.endsWith(".java") ? "java1-" : "kt1-";
-            props.put("occurrenceId", prefix + Hashes.sha256(path + "|" + end, 32));
+            props.put("occurrenceId", id(path, end));
             props.put("startUtf16", Long.toString(start));
             props.put("lengthUtf16", Long.toString(end - start));
         }
@@ -67,7 +86,7 @@ final class InvocationSites {
             char c = source.charAt(i);
             if (!stack.isEmpty() && !comment && blockDepth == 0 && quote == null
                 && !(c == '/' && (source.startsWith("//", i) || source.startsWith("/*", i)))) {
-                stack.peek().token(c);
+                stack.peek().token(source, c, i, line);
             }
             if (c == '\r' || c == '\n') {
                 if (source.startsWith("\r\n", i)) i++;
@@ -83,7 +102,7 @@ final class InvocationSites {
             } else if (quote != null) {
                 if (!java && !quote.equals("'") && source.startsWith("${", i)) {
                     templates.push(new Template(quote, depth));
-                    if (!stack.isEmpty()) stack.peek().token('{');
+                    if (!stack.isEmpty()) stack.peek().token(source, '{', i, line);
                     depth++;
                     quote = null;
                     i++;
@@ -127,12 +146,19 @@ final class InvocationSites {
                 while (before > 0 && Character.isWhitespace(source.charAt(before - 1))) before--;
                 boolean creation = java && before >= 3 && source.startsWith("new", before - 3)
                     && (before == 3 || !Character.isJavaIdentifierPart(source.charAt(before - 4)));
-                stack.push(new Frame(!creation && start > lastCommentEnd && !name.isEmpty() && !name.endsWith(".") ? name : null, start, startLine));
+                if (creation) {
+                    for (int j = before; j < start; j++) {
+                        if (source.charAt(j) == '\n' || (source.charAt(j) == '\r' && source.charAt(j + 1) != '\n')) startLine--;
+                    }
+                    start = before - 3;
+                }
+                stack.push(new Frame(start > lastCommentEnd && !name.isEmpty() && !name.endsWith(".") ? name : null,
+                    start, startLine, creation));
             } else if (c == ')' && !stack.isEmpty()) {
                 Frame frame = stack.pop();
                 if (frame.callee != null) {
                     result.computeIfAbsent(frame.line, ignored -> new ArrayList<>())
-                        .add(new Site(frame.callee, frame.start, i + 1, line, frame.count));
+                        .add(new Site(frame.callee, frame.start, i + 1, line, frame.creation, frame.arguments));
                 }
             }
         }

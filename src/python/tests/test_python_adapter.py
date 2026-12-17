@@ -572,6 +572,25 @@ def test_route_method_without_framework_evidence_is_not_http_route(tmp_path: Pat
     assert not any(fact.fact_type == "HttpRouteBinding" for fact in facts)
 
 
+def test_adjacent_projection_sites(tmp_path: Path) -> None:
+    repo = tmp_path / "adjacent"
+    repo.mkdir()
+    ops = ("Widget()", "x.value", "one(x)")
+    (repo / "main.py").write_text("def run(x):\n" + "".join(
+        f"    {op}; {op}\n    {op}\n    {op}\n" for op in ops
+    ), encoding="utf-8")
+    _git(repo, "init")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=TraceMap", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture")
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    for family in ("ObjectCreated", "MemberAccessName", "ArgumentPassed"):
+        rows = [f for f in facts if f.fact_type == family]
+        assert len(rows) == len({f.properties["occurrenceId"] for f in rows}) == 4
+    assert {f.properties["parentOccurrenceId"] for f in facts if f.fact_type == "ArgumentPassed"} == {
+        f.properties["occurrenceId"] for f in facts if f.fact_type == "InvocationName" and f.target_symbol == "one"
+    }
+
+
 def test_sqlite_symbol_rows_follow_role_properties(tmp_path: Path) -> None:
     index = tmp_path / "index.sqlite"
     manifest = _manifest("sqlite-symbols")

@@ -5026,6 +5026,7 @@ rules:
     emits:
       - PropertyAccessed
     limitations:
+      - An occurrenceId identifies the UTF-16 member expression span within one scan. Member evidence alone does not establish an assignment.
       - Requires Roslyn semantic binding; unresolved receivers, error-typed receivers, and late-bound accesses produce no fact rather than a guessed target.
       - Default-member indexing is retained at Tier1Semantic only when Roslyn resolves exactly one default property; ambiguous or unresolved default members are omitted.
       - A property access proves a reference in source; it does not prove the accessor executes, that the getter or setter is reachable, or that any value flows at runtime.
@@ -5076,6 +5077,7 @@ rules:
     emits:
       - ObjectCreated
     limitations:
+      - An occurrenceId identifies a creation expression by its UTF-16 span in this snapshot. Multiple witnesses can describe one expression.
       - Requires Roslyn semantic binding of the created type; error-typed creations produce no fact, while a known type with an unresolved constructor retains bounded Tier3 call-site evidence and a Tier4 gap.
       - An object creation proves a constructor call site in source; it does not prove the constructor executes or the object survives to runtime.
       - Constructor call edges are carried separately by `vb.semantic.callgraph.v1`; argument flow is carried by `vb.semantic.valueflow.v1`.
@@ -5087,6 +5089,7 @@ rules:
     emits:
       - ArgumentPassed
     limitations:
+      - ArgumentPassed uses the UTF-16 argument span as occurrenceId. Where present, parentOccurrenceId references the enclosing call or creation. Ordinals are local to that parent and a callback argument does not prove execution.
       - Parameter binding is compiler-resolved at the call site; it does not prove the callee executes or that values are consumed.
       - Raw argument expressions are not stored; expression hashes, kinds, resolved argument symbols, and line spans are emitted.
       - ByRef aliasing, late-bound arguments, and omitted optional arguments that the compiler fills implicitly are bounded by the resolved operation model and may not enumerate every runtime value path.
@@ -5190,6 +5193,7 @@ rules:
     emits:
       - MemberAccessName
     limitations:
+      - An occurrenceId identifies the UTF-16 member expression span within one scan. Member evidence alone does not establish an assignment.
       - Member names are raw syntax text; receivers may be unresolved, late-bound, or error-typed, and no compiler resolution is claimed.
       - Raw expressions are not stored; expression hashes, kinds, and line spans are emitted.
 
@@ -5228,6 +5232,7 @@ rules:
     emits:
       - ObjectCreated
     limitations:
+      - An occurrenceId identifies a creation expression by its UTF-16 span in this snapshot. Multiple witnesses can describe one expression.
       - Created types are raw `New ...` syntax text and are never compiler-resolved targets; the type may not resolve or exist.
       - Full-file projectless syntax facts retain the creation site's lexical namespace and non-aliased explicit Imports namespaces as text-only context; aliases, root namespaces, compiler binding, and assembly identity are not inferred.
       - Creation candidates prove syntax presence only; constructor identity, executed constructor, and runtime allocation are not claimed.
@@ -5989,6 +5994,7 @@ rules:
     emits:
       - MemberAccessName
     limitations:
+      - An occurrenceId identifies the UTF-16 member expression span within one scan. Member evidence alone does not establish an assignment.
       - Name-only evidence may match unrelated members with the same name.
 
   - id: typescript.syntax.invocation.v1
@@ -6018,6 +6024,7 @@ rules:
     emits:
       - ObjectCreated
     limitations:
+      - An occurrenceId identifies a creation expression by its UTF-16 span in this snapshot. Multiple witnesses can describe one expression.
       - Constructor overload and package identity are not proven without semantic analysis.
 
   - id: typescript.syntax.logicshape.v1
@@ -6062,6 +6069,7 @@ rules:
     emits:
       - PropertyAccessed
     limitations:
+      - An occurrenceId identifies the UTF-16 member expression span within one scan. Member evidence alone does not establish an assignment.
       - Does not prove reflection, dynamic property construction, proxy behavior, or runtime branch reachability.
 
   - id: typescript.semantic.importcallgap.v1
@@ -6100,6 +6108,7 @@ rules:
     emits:
       - ObjectCreated
     limitations:
+      - An occurrenceId identifies a creation expression by its UTF-16 span in this snapshot. Multiple witnesses can describe one expression.
       - Does not model factory-returned runtime types, dependency-injection activations, or deserializer-created instances.
 
   - id: typescript.semantic.valueflow.v1
@@ -6109,6 +6118,7 @@ rules:
     emits:
       - ArgumentPassed
     limitations:
+      - ArgumentPassed uses the UTF-16 argument span as occurrenceId. Where present, parentOccurrenceId references the enclosing call or creation. Ordinals are local to that parent and a callback argument does not prove execution.
       - Tracks direct call-site arguments only; field/property aliases and interprocedural parameter-forward edges are follow-up work.
       - Parameter role metadata is emitted only when the TypeScript compiler resolves the call signature; unresolved syntax fallback remains lower-tier evidence.
 
@@ -6328,6 +6338,7 @@ rules:
       - InvocationName
       - ArgumentPassed
     limitations:
+      - Member sites use exclusive UTF-16 end offsets within a file. Lexical spans cover the member token and may include non-code matches. Member evidence alone does not establish an assignment.
       - Call occurrence IDs use exclusive UTF-16 end anchors for completed parentheses within one snapshot. Lexical ranges may omit receivers.
       - Does not prove receiver type, overload target, extension/framework behavior, reflection, or runtime dispatch.
       - Argument flow is call-site shape evidence only when semantic binding is unavailable.
@@ -6340,6 +6351,7 @@ rules:
       - CallEdge
       - ArgumentPassed
     limitations:
+      - ArgumentPassed uses an exclusive UTF-16 end anchor and parentOccurrenceId references the call when available. Ordinals are local to that call. Lexical splitting handles nested parentheses and quoted commas but can misread generic type arguments and declarations.
       - Call occurrence IDs use exclusive UTF-16 end anchors for completed parentheses within one snapshot. Lexical ranges may omit receivers.
       - Caller/callee symbols are best-effort source names, not compiler-resolved symbols.
       - Dynamic dispatch, lambdas, reflection, method references, and async/thread behavior are not modeled.
@@ -6351,6 +6363,7 @@ rules:
     emits:
       - ObjectCreated
     limitations:
+      - Creation sites use exclusive UTF-16 end offsets within a file. Lexical sites require matched parentheses and may differ from compiler ranges for anonymous classes.
       - Created type and constructor are syntax names and may not be fully qualified.
       - Constructor overload and dependency-injection activation are not proven.
 
@@ -6386,6 +6399,7 @@ rules:
     emits:
       - PropertyAccessed
     limitations:
+      - Member sites use exclusive UTF-16 end offsets within a file. Member evidence alone does not establish an assignment.
       - Requires compiler symbol resolution.
       - Does not infer reflection, dynamic proxies, Lombok-generated accessors, or runtime dispatch targets.
 
@@ -6418,6 +6432,7 @@ rules:
     emits:
       - ObjectCreated
     limitations:
+      - Creation sites use exclusive UTF-16 end offsets within a file. Anonymous classes can have a different end than lexical constructor candidates.
       - Does not model dependency-injection-created instances, reflection-created objects, deserialization, or factory-return runtime types.
 
   - id: jvm.java.semantic.valueflow.v1
@@ -6428,6 +6443,7 @@ rules:
       - ArgumentPassed
       - LocalAlias
     limitations:
+      - ArgumentPassed uses an exclusive UTF-16 end anchor and parentOccurrenceId references the call when available. Ordinals are local to that call.
       - Tracks direct call-site arguments only.
       - Argument role metadata is emitted only when javac resolves the argument expression to a symbol.
       - Local aliases are limited to direct local variable initializers with a resolved origin symbol.
@@ -6464,6 +6480,7 @@ rules:
       - CallEdge
       - HttpRouteBinding
     limitations:
+      - Member sites use exclusive UTF-16 end offsets within a file. Lexical spans cover the member token and may include non-code matches. Member evidence alone does not establish an assignment.
       - Call occurrence IDs use exclusive UTF-16 end anchors for completed parentheses within one snapshot. Lexical ranges may omit receivers.
       - Does not prove receiver type, Ktor runtime installation, extension dispatch, coroutine behavior, or overload target.
 
@@ -6474,6 +6491,7 @@ rules:
     emits:
       - ObjectCreated
     limitations:
+      - Creation sites use exclusive UTF-16 end offsets within a file. Lexical sites require matched parentheses and may differ from compiler ranges for anonymous classes.
       - Constructor-like syntax can also be ordinary function calls; semantic Kotlin extraction is required for stronger evidence.
 
   - id: jvm.integration.http.route.v1
@@ -6582,6 +6600,7 @@ rules:
       - MemberAccessName
       - InvocationName
     limitations:
+      - Attribute occurrence IDs use AST spans with UTF-8 byte columns. They establish neither an assignment nor the receiver type.
       - Call identities require AST end positions and use UTF-8 byte columns within the scanned snapshot.
       - Receiver type, overload target, dynamic dispatch, monkey patching, decorators, and runtime bindings are not proven.
 
@@ -6603,6 +6622,7 @@ rules:
     emits:
       - ObjectCreated
     limitations:
+      - The occurrenceId shares the call expression span when AST end positions are available.
       - Constructor-like syntax can be ordinary callable invocation in Python.
       - Factory return types, dependency injection, deserialization, and runtime metaclass behavior are not proven.
 
@@ -6615,6 +6635,7 @@ rules:
       - LocalAlias
       - FieldAlias
     limitations:
+      - ArgumentPassed uses the argument span with UTF-8 byte columns. Where available, parentOccurrenceId references the enclosing call. Argument ordinals are local to that call.
       - Tracks direct same-function call arguments, local aliases, and self-field assignments only.
       - Callee parameters are ordinal placeholders unless a future Python semantic layer resolves callable signatures.
       - Does not model transitive aliasing, mutation, collection contents, interprocedural return values, branch feasibility, async/callback flow, or dynamic kwargs expansion.

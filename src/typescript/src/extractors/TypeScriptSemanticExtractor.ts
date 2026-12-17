@@ -128,6 +128,7 @@ async function addPropertyAccessFact(
         targetSymbol: displayName,
         contractElement: propertyName,
         properties: {
+          ...invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node),
           ...symbolProperties("target", symbolId, propertyName, "property", displayName, packageIdentity),
           propertyName,
           memberName: propertyName,
@@ -278,6 +279,8 @@ async function addArgumentFacts(
           contractElement: parameterName,
           properties: {
             ...roleProperties,
+            ...invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, argument),
+            parentOccurrenceId: invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node).occurrenceId,
             parameterName,
             parameterType,
             parameterOrdinal: index,
@@ -328,6 +331,7 @@ async function addObjectCreationFact(
         targetSymbol: target,
         contractElement: createdType,
         properties: {
+          ...invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node),
           ...symbolProperties("target", symbolId, createdType, "type", target, packageIdentity),
           name: createdType,
           typeName: createdType,

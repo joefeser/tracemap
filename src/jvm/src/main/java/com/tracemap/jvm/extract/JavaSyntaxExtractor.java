@@ -25,8 +25,6 @@ public final class JavaSyntaxExtractor {
     private static final Pattern METHOD = Pattern.compile("(?:public|protected|private|static|final|native|synchronized|abstract|\\s)+[\\w<>\\[\\].?,\\s]+\\s+([A-Za-z_][\\w]*)\\s*\\(([^)]*)\\)\\s*(?:throws[^{]+)?\\{?");
     private static final Pattern FIELD = Pattern.compile("(?:public|protected|private|static|final|volatile|transient|\\s)+([A-Za-z_][\\w<>\\[\\].?,]*)\\s+([A-Za-z_][\\w]*)\\s*(?:=|;)");
     private static final Pattern MEMBER = Pattern.compile("\\.([A-Za-z_][\\w]*)\\b");
-    private static final Pattern INVOCATION = Pattern.compile("(?<!new\\s)\\b([A-Za-z_][\\w.]*)\\s*\\(([^;{}]*)\\)");
-    private static final Pattern NEW_OBJECT = Pattern.compile("\\bnew\\s+([A-Za-z_][\\w.]*)\\s*\\(([^)]*)\\)");
     private static final Pattern ANNOTATION = Pattern.compile("@([A-Za-z_][\\w.]*)\\s*(?:\\((.*)\\))?");
     private static final Pattern JDBC_LITERAL = Pattern.compile("\\s*\\(\\s*\"((?:\\\\.|[^\"\\\\])*+)\"\\s*\\)");
     private static final Pattern STRING = Pattern.compile("\"((?:\\\\.|[^\"\\\\])*)\"");
@@ -62,8 +60,13 @@ public final class JavaSyntaxExtractor {
         String classRouteMethod = "";
         boolean springEvidence = false;
         boolean jaxEvidence = false;
+        int nextLine = 0;
         for (int i = 0; i < lines.size(); i++) {
             String line = lines.get(i);
+            int lineStart = nextLine;
+            nextLine += line.length();
+            if (source.startsWith("\r", nextLine)) nextLine++;
+            if (source.startsWith("\n", nextLine)) nextLine++;
             int lineNo = i + 1;
             Matcher pkgMatcher = PACKAGE.matcher(line);
             if (pkgMatcher.find()) {
@@ -213,7 +216,7 @@ public final class JavaSyntaxExtractor {
                 }
             }
 
-            emitMemberAndCallFacts(manifest, file, facts, currentSymbol, currentType == null ? "" : qualify(pkg, currentType), line, lineNo, source, sites.getOrDefault(lineNo, List.of()));
+            emitMemberAndCallFacts(manifest, file, facts, currentSymbol, currentType == null ? "" : qualify(pkg, currentType), line, lineNo, lineStart, source, sites.getOrDefault(lineNo, List.of()));
             emitIntegrationFacts(manifest, file, facts, currentSymbol, currentType == null ? "" : qualify(pkg, currentType), line, lineNo, source, sites.getOrDefault(lineNo, List.of()));
             emitLogicFacts(manifest, file, facts, currentSymbol, line, lineNo);
         }
@@ -272,7 +275,7 @@ public final class JavaSyntaxExtractor {
         }
     }
 
-    private static void emitMemberAndCallFacts(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts, String currentSymbol, String containingType, String line, int lineNo, String source, List<InvocationSites.Site> sites) {
+    private static void emitMemberAndCallFacts(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts, String currentSymbol, String containingType, String line, int lineNo, int lineStart, String source, List<InvocationSites.Site> sites) {
         Matcher memberMatcher = MEMBER.matcher(line);
         while (memberMatcher.find()) {
             String member = memberMatcher.group(1);
@@ -287,10 +290,27 @@ public final class JavaSyntaxExtractor {
                 currentSymbol,
                 member,
                 member,
-                props("memberName", member, "name", member, "containingType", containingType, "expressionHash", Hashes.sha256(line.trim(), 32))));
+                InvocationSites.attach(props("memberName", member, "name", member, "containingType", containingType, "expressionHash", Hashes.sha256(line.trim(), 32)),
+                    file.relativePath(), lineStart + memberMatcher.start(1), lineStart + memberMatcher.end(1))));
         }
         for (var site : sites) {
             String callee = site.callee();
+            if (site.creation()) {
+                String type = callee;
+                facts.add(FactFactory.create(
+                    manifest,
+                    FactTypes.OBJECT_CREATED,
+                    RuleIds.JAVA_SYNTAX_OBJECT_CREATION,
+                    EvidenceTiers.TIER3_SYNTAX_OR_TEXTUAL,
+                    FactFactory.evidence(file.relativePath(), lineNo, site.endLine(), "JavaSyntaxExtractor", ScannerVersions.JAVA_SYNTAX),
+                    file.relativePath(),
+                    currentSymbol,
+                    type,
+                    type,
+                    InvocationSites.attach(props("createdType", type, "constructorSymbol", type + ".<init>", "argumentCount", Integer.toString(site.argumentCount()), "assignedTo", assignedName(source, lineStart, site.start()), "targetSymbol", type),
+                        file.relativePath(), site.start(), site.end())));
+                continue;
+            }
             String methodName = simple(callee);
             if (List.of("if", "for", "while", "switch", "catch", "return", "new").contains(methodName)) continue;
             facts.add(FactFactory.create(
@@ -315,49 +335,28 @@ public final class JavaSyntaxExtractor {
                 callee,
                 callee,
                 InvocationSites.attach(props("callerSymbol", safe(currentSymbol), "calleeSymbol", callee, "methodName", methodName, "targetSymbol", callee, "containingType", containingType, "callKind", "Method"), file.relativePath(), site.start(), site.end())));
-        }
-        // Argument flow has separate rules and retains its existing line-based matching.
-        Matcher invocationMatcher = INVOCATION.matcher(line);
-        while (invocationMatcher.find()) {
-            String callee = invocationMatcher.group(1);
-            String methodName = simple(callee);
-            if (List.of("if", "for", "while", "switch", "catch", "return", "new").contains(methodName)) continue;
-            emitArgumentFacts(manifest, file, facts, currentSymbol, callee, invocationMatcher.group(2), lineNo);
-        }
-        Matcher newMatcher = NEW_OBJECT.matcher(line);
-        while (newMatcher.find()) {
-            String type = newMatcher.group(1);
-            facts.add(FactFactory.create(
-                manifest,
-                FactTypes.OBJECT_CREATED,
-                RuleIds.JAVA_SYNTAX_OBJECT_CREATION,
-                EvidenceTiers.TIER3_SYNTAX_OR_TEXTUAL,
-                FactFactory.evidence(file.relativePath(), lineNo, lineNo, "JavaSyntaxExtractor", ScannerVersions.JAVA_SYNTAX),
-                file.relativePath(),
-                currentSymbol,
-                type,
-                type,
-                props("createdType", type, "constructorSymbol", type + ".<init>", "argumentCount", countArgs(newMatcher.group(2)), "assignedTo", assignedName(line), "targetSymbol", type)));
+            emitArgumentFacts(manifest, file, facts, currentSymbol, site, source);
         }
     }
 
-    private static void emitArgumentFacts(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts, String currentSymbol, String callee, String args, int lineNo) {
-        if (args == null || args.isBlank()) return;
-        String[] parts = args.split(",");
-        for (int i = 0; i < parts.length; i++) {
-            String arg = parts[i].trim();
-            if (arg.isBlank()) continue;
+    private static void emitArgumentFacts(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts,
+            String currentSymbol, InvocationSites.Site site, String source) {
+        String callee = site.callee();
+        for (int i = 0; i < site.arguments().size(); i++) {
+            var range = site.arguments().get(i);
+            String arg = source.substring(range.start(), range.end());
             facts.add(FactFactory.create(
                 manifest,
                 FactTypes.ARGUMENT_PASSED,
                 RuleIds.JAVA_SYNTAX_CALLGRAPH,
                 EvidenceTiers.TIER3_SYNTAX_OR_TEXTUAL,
-                FactFactory.evidence(file.relativePath(), lineNo, lineNo, "JavaSyntaxExtractor", ScannerVersions.JAVA_SYNTAX),
+                FactFactory.evidence(file.relativePath(), range.startLine(), range.endLine(), "JavaSyntaxExtractor", ScannerVersions.JAVA_SYNTAX),
                 file.relativePath(),
                 currentSymbol,
                 callee,
                 callee,
-                props("parameterOrdinal", String.valueOf(i), "parameterName", "arg" + i, "argumentOrdinal", String.valueOf(i), "argumentExpressionKind", expressionKind(arg), "argumentExpressionHash", Hashes.sha256(arg, 32), "callKind", "Method")));
+                InvocationSites.attach(props("parameterOrdinal", String.valueOf(i), "parameterName", "arg" + i, "argumentOrdinal", String.valueOf(i), "argumentExpressionKind", expressionKind(arg), "argumentExpressionHash", Hashes.sha256(arg, 32), "callKind", "Method",
+                    "parentOccurrenceId", InvocationSites.id(file.relativePath(), site.end())), file.relativePath(), range.start(), range.end())));
         }
     }
 
@@ -583,9 +582,16 @@ public final class JavaSyntaxExtractor {
         return normalized;
     }
 
-    private static String assignedName(String line) {
-        Matcher matcher = Pattern.compile("\\b([A-Za-z_][\\w]*)\\s*=\\s*new\\b").matcher(line);
-        return matcher.find() ? matcher.group(1) : "";
+    // Restrict the hint to the identifier immediately preceding this constructor.
+    // A different assignment on the same line is not evidence about this site.
+    private static String assignedName(String source, int lineStart, int start) {
+        int pos = start;
+        while (pos > lineStart && Character.isWhitespace(source.charAt(pos - 1))) pos--;
+        if (pos == lineStart || source.charAt(--pos) != '=') return "";
+        while (pos > lineStart && Character.isWhitespace(source.charAt(pos - 1))) pos--;
+        int end = pos;
+        while (pos > lineStart && Character.isJavaIdentifierPart(source.charAt(pos - 1))) pos--;
+        return pos < end && Character.isJavaIdentifierStart(source.charAt(pos)) ? source.substring(pos, end) : "";
     }
 
     private static String expressionKind(String expression) {

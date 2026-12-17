@@ -13,6 +13,66 @@ import org.junit.jupiter.api.io.TempDir;
 
 final class InvocationOccurrenceTest {
     @TempDir Path temp;
+    @Test void secondaryWitnessesSurviveRepeatedLines() throws Exception {
+        for (boolean java : List.of(true, false)) {
+            Path repo = Files.createDirectory(temp.resolve(java ? "java" : "kotlin"));
+            String creation = java ? "new Check();" : "Check();";
+            String body = java ? "class Check { int value; void one(Check x) {} void test(Check x) {"
+                : "class Check { var value = 0; fun one(x: Check) {} fun test(x: Check) {";
+            for (String op : List.of(creation, "x.value = 1;", "one(x);")) {
+                body += "\r\n" + op + op + "\r\n" + op + "\r\n" + op;
+            }
+            Files.writeString(repo.resolve(java ? "Check.java" : "Check.kt"), body + "\r\n}}");
+            git(repo, "init");
+            git(repo, "add", ".");
+            git(repo, "-c", "user.name=TraceMap", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+            var facts = scan(repo, "adj" + java, java);
+            for (String tier : java ? List.of("Tier1Semantic", "Tier3SyntaxOrTextual") : List.of("Tier3SyntaxOrTextual")) {
+                for (String type : List.of("ObjectCreated", tier.startsWith("Tier1") ? "PropertyAccessed" : "MemberAccessName", "ArgumentPassed")) {
+                    if (type.equals("ArgumentPassed") && !java) continue;
+                    var rows = facts.stream().filter(f -> f.evidence().startLine() > 1 &&
+                        f.evidenceTier().equals(tier) && f.factType().equals(type)).toList();
+                    assertEquals(4, rows.size(), type + tier);
+                    assertEquals(4, rows.stream().map(f -> f.properties().get("occurrenceId")).distinct().count());
+                    if (type.equals("ArgumentPassed")) for (var row : rows) {
+                        assertTrue(facts.stream().anyMatch(f -> f.factType().equals("CallEdge") &&
+                            f.evidenceTier().equals(tier) && row.properties().get("parentOccurrenceId").equals(f.properties().get("occurrenceId"))));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test void nestedArgumentsRetainPositionsAndParents() throws Exception {
+        Path repo = Files.createDirectory(temp.resolve("nested"));
+        Files.writeString(repo.resolve("Check.java"), """
+            class Check {
+                Check pair(Check x, Check y) { return x; }
+                Check test(Check x) {
+                    return pair(pair(x, x), pair(x, x));
+                }
+                void create() { Check a = new Check(); Check b = new Check(); new Check(); }
+            }
+            """);
+        git(repo, "init");
+        git(repo, "add", ".");
+        git(repo, "-c", "user.name=TraceMap", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+        var facts = scan(repo, "nested-out", true);
+        assertEquals(List.of("", "a", "b"), facts.stream().filter(f -> f.factType().equals("ObjectCreated") &&
+            f.evidenceTier().equals("Tier3SyntaxOrTextual")).map(f -> f.properties().get("assignedTo")).sorted().toList());
+        for (String tier : List.of("Tier1Semantic", "Tier3SyntaxOrTextual")) {
+            var rows = facts.stream().filter(f -> f.evidence().startLine() == 4 && f.evidenceTier().equals(tier)).toList();
+            var calls = rows.stream().filter(f -> f.factType().equals("CallEdge")).toList();
+            assertEquals(3, calls.size());
+            var args = rows.stream().filter(f -> f.factType().equals("ArgumentPassed")).toList();
+            assertEquals(6, args.stream().map(f -> f.properties().get("occurrenceId")).distinct().count());
+            for (var call : calls) {
+                assertEquals(List.of("0", "1"), args.stream().filter(f ->
+                    call.properties().get("occurrenceId").equals(f.properties().get("parentOccurrenceId")))
+                    .map(f -> f.properties().get("argumentOrdinal")).sorted().toList());
+            }
+        }
+    }
 
     @Test void javaSites() throws Exception { check(true); }
     @Test void kotlinSites() throws Exception { check(false); }
