@@ -4951,6 +4951,25 @@ rules:
       - TraceMap does not replace a project-defined CustomAfterMicrosoftCommonTargets hook. In that case it emits `ComReferenceResolutionFallbackUnavailable` and leaves ordinary MSBuildWorkspace behavior intact.
       - Exclusion comparison follows detected host path case semantics and macOS Unicode-equivalence semantics without rewriting persisted evidence paths. Unicode-distinct names remain distinct on hosts whose filesystems treat them as distinct.
 
+  - id: vb.workspace.membership.v1
+    name: VB compilation inputs
+    description: Associates inventoried VB paths with design-time project documents and records analysis and generated filename status independently.
+    evidenceTier: Tier2Structural
+    emits:
+      - CompilationMembership
+    limitations:
+      - Membership is per project across observed contexts. Generated filenames including designer sources remain eligible compilation inputs even when analysis skips them.
+      - Absence is evaluated only inside a project directory with a complete workspace. Syntax witnesses can survive exclusion.
+
+  - id: vb.workspace.unknown.v1
+    name: VB unverified membership
+    description: Records missing evaluation evidence for an inventoried file during workspace extraction.
+    evidenceTier: Tier4Unknown
+    emits:
+      - CompilationMembership
+    limitations:
+      - Projectless and explicit compilation context scans use their existing coverage signals.
+
   - id: vb.semantic.compilation.v1
     name: Visual Basic semantic compilation observation
     description: Records MSBuildWorkspace loading of Visual Basic projects and creation of a Roslyn Visual Basic compilation over the project's declared documents.
