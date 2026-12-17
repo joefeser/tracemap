@@ -5663,3 +5663,14 @@ and scan `samples/vb-sql-argument`. Compare the Markdown results and SQLite
 rows against the two construction/call spans and four negative controls
 listed in the sample README. The compiled wrapper regression remains a separate
 test of command-instance binding.
+
+### Route fields in adapter artifacts
+
+The redaction check treats local-looking paths as ambiguous even in route fields.
+For Python structural HTTP bindings it recognizes a narrow set of user routes
+with a named parameter, or a separately observed FastAPI account suffix and
+matching module. The raw template, normalized template and key must agree.
+The check applies only to those three scalar values. Keys, nested values,
+other evidence and other extractors retain the normal checks. New or ambiguous
+shapes may require review. Keep rejected output local and add positive and
+filesystem controls before extending the grammar.
