@@ -57,6 +57,7 @@ function visit(node: ts.Node, sourceFile: ts.SourceFile, filePath: string, manif
           targetSymbol: name,
           contractElement: name,
           properties: {
+            ...invocationOccurrence(filePath, sourceFile, node),
             name,
             memberName: name,
             propertyName: name,
@@ -115,6 +116,7 @@ function visit(node: ts.Node, sourceFile: ts.SourceFile, filePath: string, manif
           targetSymbol: createdType,
           contractElement: createdType,
           properties: {
+            ...invocationOccurrence(filePath, sourceFile, node),
             name: createdType,
             typeName: createdType,
             expressionHash: hash(node.expression.getText(sourceFile)),

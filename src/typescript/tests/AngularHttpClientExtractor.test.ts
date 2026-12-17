@@ -39,6 +39,12 @@ describe("Angular HttpClient extraction", () => {
           return this.http.get(\`\${environment.apiUri}/admin/runner/get-by-id/\${runnerId}?includeHistory=true#fragment\`);
         }
 
+        repeated() {
+          this.http.get("/repeat"); this.http.get("/repeat");
+          this.http.get("/repeat");
+          this.http.get("/repeat");
+        }
+
         dynamic(path: string) {
           return this.http.post(path, {});
         }
@@ -58,7 +64,11 @@ describe("Angular HttpClient extraction", () => {
     });
 
     const facts = result.facts.filter((fact) => fact.factType === FactTypes.HttpCallDetected && fact.ruleId === RuleIds.TypeScriptIntegrationAngularHttpClient);
-    expect(facts).toHaveLength(2);
+    expect(facts).toHaveLength(6);
+    const repeated = facts.filter(f => f.properties.sourceMethod === "repeated");
+    expect(repeated).toHaveLength(4);
+    expect(new Set(repeated.map(f => f.properties.occurrenceId)).size).toBe(4);
+    expect(new Set(repeated.map(f => f.properties.urlHash)).size).toBe(1);
     const staticFact = facts.find((fact) => fact.properties.urlKind === "template");
     expect(staticFact?.properties.normalizedPathTemplate).toBe("/api/admin/runner/get-by-id/{runnerId}");
     expect(staticFact?.properties.normalizedPathKey).toBe("/api/admin/runner/get-by-id/{}");

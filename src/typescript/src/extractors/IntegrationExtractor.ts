@@ -1,3 +1,4 @@
+import { invocationOccurrence } from "./InvocationOccurrence";
 import ts from "typescript";
 import fs from "node:fs";
 import path from "node:path";
@@ -239,7 +240,8 @@ function addAngularHttpClientFact(repoPath: string, manifest: ScanManifest, proj
   const normalized = analysis.routeTemplate
     ? normalizeEndpointRoute(analysis.routeTemplate, analysis.basePathPrefix)
     : null;
-  const properties: Record<string, string> = {
+  const properties: Record<string, string | number> = {
+    ...invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node),
     name: "HttpClient." + verb,
     methodName: method,
     httpMethod: method,
@@ -305,6 +307,7 @@ function addHttpFact(repoPath: string, manifest: ScanManifest, project: LoadedPr
         targetSymbol: name,
         contractElement: name,
         properties: {
+          ...invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node),
           name,
           methodName: method,
           targetSymbol: name,
