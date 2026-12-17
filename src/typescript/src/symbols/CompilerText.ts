@@ -27,10 +27,32 @@ export function compilerText(root: string, text: string): string {
   const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
   let result = "";
   let offset = 0;
-  while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) {
-    if (scanner.getToken() !== ts.SyntaxKind.ImportKeyword ||
-        scanner.scan() !== ts.SyntaxKind.OpenParenToken ||
-        scanner.scan() !== ts.SyntaxKind.StringLiteral) continue;
+  // The scanner needs parser context at the end of each template
+  // substitution. Object types and nested templates can introduce braces.
+  const substitutions: number[] = [];
+  let braces = 0;
+  let previous = ts.SyntaxKind.Unknown;
+  let beforePrevious = ts.SyntaxKind.Unknown;
+  for (;;) {
+    let token = scanner.scan();
+    if (token === ts.SyntaxKind.EndOfFileToken) break;
+    if (token === ts.SyntaxKind.TemplateHead) {
+      substitutions.push(braces);
+    } else if (token === ts.SyntaxKind.OpenBraceToken) {
+      braces++;
+    } else if (token === ts.SyntaxKind.CloseBraceToken) {
+      if (substitutions.at(-1) === braces) {
+        token = scanner.reScanTemplateToken(false);
+        if (token === ts.SyntaxKind.TemplateTail) substitutions.pop();
+      } else {
+        braces--;
+      }
+    }
+    const specifier = beforePrevious === ts.SyntaxKind.ImportKeyword &&
+      previous === ts.SyntaxKind.OpenParenToken && token === ts.SyntaxKind.StringLiteral;
+    beforePrevious = previous;
+    previous = token;
+    if (!specifier) continue;
     const start = scanner.getTokenPos() + 1;
     const end = scanner.getTextPos() - (scanner.isUnterminated() ? 0 : 1);
     result += text.slice(offset, start) + projectModule(root, text.slice(start, end));

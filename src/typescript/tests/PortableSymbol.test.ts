@@ -62,3 +62,19 @@ it("keeps UNC module identity within the same share and repository", () => {
   expect(compilerText(root, 'typeof import("//host/share/repo2/a")')).toBe('typeof import("<external-module>")');
   expect(compilerText(root, 'typeof import("//host/other/repo/a")')).toBe('typeof import("<external-module>")');
 });
+
+it.each([
+  '`/${string}` | ',
+  'f(`id-${string}`,typeof ',
+  '`a${string} import("/users") ${number}` | ',
+  '`a${`b${string}`}c${{ key: string }["key"]}` | ',
+  '"import(\\"/users\\")" | '
+])("projects only the real import after %s", prefix => {
+  expect(compilerText("/project", prefix + 'import("/project/lib").Route'))
+    .toBe(prefix + 'import("./lib").Route');
+});
+
+it("projects actual imports inside template substitutions and preserves template text", () => {
+  const text = '`prefix${import("/project/id").Id} import("/literal") ${import("/project/name").Name}`';
+  expect(compilerText("/project", text)).toBe(text.replaceAll("/project/", "./"));
+});
