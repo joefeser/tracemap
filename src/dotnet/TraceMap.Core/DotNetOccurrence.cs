@@ -20,7 +20,7 @@ internal static class DotNetOccurrence
     {
         // A bound VB call may be a parenthesis-free expression. Constructors and
         // getter projections also emit edges, but are not method invocation sites.
-        if (type == FactTypes.MethodInvoked ||
+        if (type is FactTypes.MethodInvoked or FactTypes.VisualBasicEventBindingDeclared or FactTypes.VisualBasicEventRaised ||
             type == FactTypes.CallEdge && properties?.GetValueOrDefault("callKind") == "SemanticMethodInvocation" ||
             type is FactTypes.InvocationName or FactTypes.CallEdge &&
                 node is Microsoft.CodeAnalysis.VisualBasic.Syntax.InvocationExpressionSyntax)

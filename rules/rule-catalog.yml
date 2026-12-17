@@ -5111,6 +5111,7 @@ rules:
       - VisualBasicEventRaised
       - AnalysisGap
     limitations:
+      - Binding and raise occurrence IDs identify the UTF-16 span of each Handles item or event statement within the scanned file. Repeated wiring does not establish runtime subscription counts.
       - Event bindings and raises are compiler-resolved static source evidence; invalid Handles clauses and invalid or composite delegate conversions remain producer-local Tier4 gaps and do not imply compiler/build failure. Static evidence does not prove object lifetime, attachment time, event firing, ordering, branch feasibility, postback behavior, delegate invocation, or runtime reachability.
       - RemoveHandler is retained with `isAttach=False` and is never interpreted as a positive binding. Event composition is not emitted as CallEdge evidence.
       - Late-bound or error-typed receivers, ambiguous event members or handler overloads, lambdas and unsupported delegate expressions, unavailable partial classes, and missing framework metadata remain explicit Tier4 gaps rather than guessed targets.
@@ -5126,6 +5127,7 @@ rules:
       - VisualBasicEventRaised
       - AnalysisGap
     limitations:
+      - Binding and raise occurrence IDs identify the UTF-16 span of each Handles item or event statement within the scanned file. Repeated wiring does not establish runtime subscription counts.
       - Names are local syntax text only and never compiler-resolved event or handler identities. Receivers may be late-bound, stale designer members, or unrelated same-named members.
       - Bracket-escaped identifier receivers are normalized using VB token ValueText; this does not authorize arbitrary dotted receiver chains or invocation receivers. Malformed receiver syntax remains a gap.
       - An implicit member event inside With uses only the nearest With receiver and never crosses a lambda or method boundary. Local/self-qualified names and direct simple-type construction are supported; construction has hashed site identity, not a control or compiler identity. Invocation and arbitrary property chains remain gaps; unsupported inner With blocks never fall back to outer receivers.
