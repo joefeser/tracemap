@@ -1,3 +1,4 @@
+import { compilerText, moduleName } from "./CompilerText";
 import path from "node:path";
 import ts from "typescript";
 import { PackageIdentity, findNearestPackageIdentity } from "../extractors/PackageJsonExtractor";
@@ -20,7 +21,7 @@ export class TypeScriptSymbolIdentityProvider {
   }
 
   async symbolId(symbol: ts.Symbol | undefined, checker: ts.TypeChecker, sourceFile: ts.SourceFile, node: ts.Node, fallbackName: string): Promise<string> {
-    const name = symbol?.getName() ?? fallbackName;
+    const name = symbol ? moduleName(this.repoPath, symbol.getName()) : fallbackName;
     if (!symbol || name === "__function" || name === "__object") {
       return this.localSymbolKey(sourceFile, node, name);
     }
@@ -29,7 +30,7 @@ export class TypeScriptSymbolIdentityProvider {
     const identitySourceFile = isInsidePath(this.repoPath, declarationSourceFile.fileName) ? declarationSourceFile : sourceFile;
     const identity = await this.packageFor(identitySourceFile.fileName);
     const modulePath = normalizePath(path.relative(identity.rootPath, identitySourceFile.fileName).replace(/\.(tsx?|d\.ts)$/, ""));
-    const descriptor = descriptorFor(symbol, checker, declaration, name);
+    const descriptor = compilerText(this.repoPath, descriptorFor(symbol, checker, declaration, name));
     return `typescript package ${identity.name} ${identity.version} ${modulePath} ${descriptor}`;
   }
 

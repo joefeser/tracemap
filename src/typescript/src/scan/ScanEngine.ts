@@ -76,7 +76,7 @@ export async function scan(options: ScanOptions, testHooks: ScanTestHooks = {}):
     projects: [],
     targetFrameworks: [],
     knownGaps: [...git.knownGaps],
-    scanRootRelativePath: git.gitRootPath ? normalizeManifestPath(path.relative(git.gitRootPath, repoPath)) : ".",
+    scanRootRelativePath: git.gitRootPath ? normalizeManifestPath(path.relative(await fs.realpath(git.gitRootPath), await fs.realpath(repoPath))) : ".",
     scanRootPathHash: hash(repoPath),
     gitRootHash: git.gitRootPath ? hash(path.resolve(git.gitRootPath)) : null,
     sourceSnapshotDigest

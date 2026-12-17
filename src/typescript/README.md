@@ -36,3 +36,10 @@ pass does not provide an independent JavaScript fallback. Recovery and missing
 dependencies can limit coverage. An absent identifier in older indexes is
 unknown. Re-scan to compare sites. JSON retains fact and occurrence IDs, and
 Mermaid comments identify individual fact witnesses.
+
+### Portable compiler names
+
+Semantic facts project quoted absolute module names into repository-relative
+names before computing fact IDs. External module paths use a shared placeholder
+and cannot distinguish external directory layouts. Local absolute and file URL
+Git remotes are omitted. Validate artifacts before sharing them.

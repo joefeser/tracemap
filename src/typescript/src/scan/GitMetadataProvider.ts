@@ -16,7 +16,7 @@ export async function getGitMetadata(repoPath: string): Promise<GitMetadata> {
     ]);
     return {
       repoName: gitRootPath ? path.basename(gitRootPath) : repoName,
-      remoteUrl,
+      remoteUrl: remoteUrl && (path.isAbsolute(remoteUrl) || path.win32.isAbsolute(remoteUrl) || /^file:/i.test(remoteUrl)) ? null : remoteUrl,
       branch,
       commitSha: commitSha ?? "unknown",
       knownGaps: [],
