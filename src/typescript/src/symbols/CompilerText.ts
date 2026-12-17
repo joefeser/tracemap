@@ -1,14 +1,40 @@
 import path from "node:path";
-import { isUnderPath, repoRelative } from "../util/Paths";
+import ts from "typescript";
 
-// Compiler display names include quoted absolute modules, also nested in
-// import types and sometimes truncated by the checker. Project before hashing.
+// TypeScript prints forward slashes even for Windows module identities.
+function projectModule(root: string, raw: string): string {
+  const windows = /^(?:[a-z]:[\\/]|[\\/]{2})/i;
+  const paths = windows.test(raw) ? path.win32 : path.posix;
+  if (!paths.isAbsolute(raw)) return raw;
+  if (windows.test(root) !== windows.test(raw)) return "<external-module>";
+  const relative = paths.relative(root, raw);
+  if (paths.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + paths.sep)) {
+    return "<external-module>";
+  }
+  return "./" + relative.split(paths.sep).join("/");
+}
+
+// Only compiler symbol names can start with a bare quoted module path.
+// A type string in the same shape can instead be a route literal.
+export function moduleName(root: string, name: string): string {
+  return name.replace(/^"([^"\r\n]*)/, (_, raw: string) => '"' + projectModule(root, raw));
+}
+
+// Scan type text for import specifiers. A quoted string containing the
+// word import is a single token. Preserve all other text verbatim.
 export function compilerText(root: string, text: string): string {
-  return text.replace(/"((?:[A-Za-z]:[\\/]|[\\/])[^"\r\n]*)/g, (_, raw: string) => {
-    const module = raw.replaceAll("\\", "/");
-    if (module.startsWith("//") || !path.isAbsolute(module) || !isUnderPath(module, root)) {
-      return '"<external-module>';
-    }
-    return '"./' + repoRelative(root, module);
-  });
+  if (!text.includes("import(")) return text;
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  let result = "";
+  let offset = 0;
+  while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) {
+    if (scanner.getToken() !== ts.SyntaxKind.ImportKeyword ||
+        scanner.scan() !== ts.SyntaxKind.OpenParenToken ||
+        scanner.scan() !== ts.SyntaxKind.StringLiteral) continue;
+    const start = scanner.getTokenPos() + 1;
+    const end = scanner.getTextPos() - (scanner.isUnterminated() ? 0 : 1);
+    result += text.slice(offset, start) + projectModule(root, text.slice(start, end));
+    offset = end;
+  }
+  return result + text.slice(offset);
 }

@@ -1,5 +1,4 @@
-import { compilerText } from "../symbols/CompilerText";
-import type { CreateFactOptions } from "../facts/FactFactory";
+import { compilerText, moduleName } from "../symbols/CompilerText";
 import { invocationOccurrence } from "./InvocationOccurrence";
 import path from "node:path";
 import ts from "typescript";
@@ -65,11 +64,11 @@ async function addDeclarationFact(
   }
   const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, node, named.name.text);
   const packageIdentity = await provider.packageFor(sourceFile.fileName);
-  const displayName = project.checker.getFullyQualifiedName(symbol).replace(/^".*"\./, "");
+  const displayName = moduleName(repoPath, project.checker.getFullyQualifiedName(symbol)).replace(/^".*"\./, "");
   const namespace = namespaceFor(displayName);
   const properties = symbolProperties("target", symbolId, named.name.text, symbolKind(node), displayName, packageIdentity);
   facts.push(
-    semanticFact(repoPath,
+    createFact(
       manifest,
       factType,
       RuleIds.TypeScriptSemanticDeclarations,
@@ -113,11 +112,11 @@ async function addPropertyAccessFact(
   }
   const propertyName = node.name.text;
   const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, node.name, propertyName);
-  const displayName = project.checker.getFullyQualifiedName(symbol).replace(/^".*"\./, "");
+  const displayName = moduleName(repoPath, project.checker.getFullyQualifiedName(symbol)).replace(/^".*"\./, "");
   const packageIdentity = await provider.packageFor(sourceFile.fileName);
-  const containingType = containingTypeName(symbol, project.checker, node);
+  const containingType = compilerText(repoPath, containingTypeName(symbol, project.checker, node));
   facts.push(
-    semanticFact(repoPath,
+    createFact(
       manifest,
       FactTypes.PropertyAccessed,
       RuleIds.TypeScriptSemanticPropertyAccess,
@@ -167,12 +166,12 @@ async function addCallFacts(
   const occurrence = invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node);
   const declaration = signature?.getDeclaration() ?? node.expression;
   const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, declaration, methodName);
-  const displayName = symbol ? project.checker.getFullyQualifiedName(symbol).replace(/^".*"\./, "") : methodName;
+  const displayName = symbol ? moduleName(repoPath, project.checker.getFullyQualifiedName(symbol)).replace(/^".*"\./, "") : methodName;
   const packageIdentity = await provider.packageFor(sourceFile.fileName);
   const caller = await containingSymbol(repoPath, project, sourceFile, node, provider);
-  const containingType = symbol ? containingTypeName(symbol, project.checker, node) : "";
+  const containingType = symbol ? compilerText(repoPath, containingTypeName(symbol, project.checker, node)) : "";
   facts.push(
-    semanticFact(repoPath,
+    createFact(
       manifest,
       FactTypes.MethodInvoked,
       RuleIds.TypeScriptSemanticMethodInvocation,
@@ -199,7 +198,7 @@ async function addCallFacts(
     )
   );
   facts.push(
-    semanticFact(repoPath,
+    createFact(
       manifest,
       FactTypes.CallEdge,
       RuleIds.TypeScriptSemanticCallGraph,
@@ -245,16 +244,16 @@ async function addArgumentFacts(
     const argumentSymbol = project.checker.getSymbolAtLocation(argument);
     const argumentSymbolId = argumentSymbol ? await provider.symbolId(argumentSymbol, project.checker, sourceFile, argument, argumentSymbol.getName()) : null;
     const parameterName = parameter?.getName() ?? `arg${index}`;
-    const parameterType = parameter ? project.checker.typeToString(project.checker.getTypeOfSymbolAtLocation(parameter, argument)) : "";
+    const parameterType = parameter ? compilerText(repoPath, project.checker.typeToString(project.checker.getTypeOfSymbolAtLocation(parameter, argument))) : "";
     const parameterSymbolId = parameter ? await provider.symbolId(parameter, project.checker, sourceFile, argument, parameterName) : null;
-    const argumentDisplayName = argumentSymbol ? project.checker.getFullyQualifiedName(argumentSymbol).replace(/^".*"\./, "") : "";
-    const parameterDisplayName = parameter ? project.checker.getFullyQualifiedName(parameter).replace(/^".*"\./, "") : "";
+    const argumentDisplayName = argumentSymbol ? moduleName(repoPath, project.checker.getFullyQualifiedName(argumentSymbol)).replace(/^".*"\./, "") : "";
+    const parameterDisplayName = parameter ? moduleName(repoPath, project.checker.getFullyQualifiedName(parameter)).replace(/^".*"\./, "") : "";
     const roleProperties = {
-      ...(argumentSymbol && argumentSymbolId ? symbolProperties("argument", argumentSymbolId, argumentSymbol.getName(), "symbol", argumentDisplayName, packageIdentity) : {}),
+      ...(argumentSymbol && argumentSymbolId ? symbolProperties("argument", argumentSymbolId, moduleName(repoPath, argumentSymbol.getName()), "symbol", argumentDisplayName, packageIdentity) : {}),
       ...(parameter && parameterSymbolId ? symbolProperties("parameter", parameterSymbolId, parameterName, "parameter", parameterDisplayName, packageIdentity) : {})
     };
     facts.push(
-      semanticFact(repoPath,
+      createFact(
         manifest,
         FactTypes.ArgumentPassed,
         RuleIds.TypeScriptSemanticValueFlow,
@@ -273,10 +272,10 @@ async function addArgumentFacts(
             argumentOrdinal: index,
             argumentExpressionKind: ts.SyntaxKind[argument.kind],
             argumentExpressionHash: hash(argument.getText(sourceFile)),
-            argumentSymbol: argumentSymbol?.getName() ?? "",
+            argumentSymbol: argumentSymbol ? moduleName(repoPath, argumentSymbol.getName()) : "",
             argumentSymbolId: argumentSymbolId ?? "",
             argumentSymbolKind: argumentSymbol ? "symbol" : "",
-            argumentType: project.checker.typeToString(project.checker.getTypeAtLocation(argument)),
+            argumentType: compilerText(repoPath, project.checker.typeToString(project.checker.getTypeAtLocation(argument))),
             packageName: packageIdentity.name,
             packageVersion: packageIdentity.version
           }
@@ -303,9 +302,9 @@ async function addObjectCreationFact(
   const createdType = safeExpressionName(node.expression) ?? `new-${ts.SyntaxKind[node.expression.kind]}`;
   const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, node.expression, createdType);
   const packageIdentity = await provider.packageFor(sourceFile.fileName);
-  const target = symbol ? project.checker.getFullyQualifiedName(symbol).replace(/^".*"\./, "") : createdType;
+  const target = symbol ? moduleName(repoPath, project.checker.getFullyQualifiedName(symbol)).replace(/^".*"\./, "") : createdType;
   facts.push(
-    semanticFact(repoPath,
+    createFact(
       manifest,
       FactTypes.ObjectCreated,
       RuleIds.TypeScriptSemanticObjectCreation,
@@ -351,7 +350,7 @@ async function addLocalAliasFact(
   const aliasId = await provider.symbolId(aliasSymbol, project.checker, sourceFile, node.name, node.name.text);
   const originId = await provider.symbolId(originSymbol, project.checker, sourceFile, node.initializer, originSymbol.getName());
   facts.push(
-    semanticFact(repoPath,
+    createFact(
       manifest,
       FactTypes.LocalAlias,
       RuleIds.TypeScriptSemanticLocalAlias,
@@ -367,11 +366,11 @@ async function addLocalAliasFact(
           aliasSymbolId: aliasId,
           targetSymbolId: aliasId,
           aliasSymbolKind: "local",
-          aliasType: project.checker.typeToString(project.checker.getTypeAtLocation(node.name)),
-          originSymbol: originSymbol.getName(),
+          aliasType: compilerText(repoPath, project.checker.typeToString(project.checker.getTypeAtLocation(node.name))),
+          originSymbol: moduleName(repoPath, originSymbol.getName()),
           originSymbolId: originId,
           originSymbolKind: "symbol",
-          originType: project.checker.typeToString(project.checker.getTypeAtLocation(node.initializer)),
+          originType: compilerText(repoPath, project.checker.typeToString(project.checker.getTypeAtLocation(node.initializer))),
           expressionHash: hash(node.initializer.getText(sourceFile))
         }
       }
@@ -413,7 +412,7 @@ async function addRelationshipFacts(
       const targetName = safeExpressionName(typeNode.expression) ?? targetSymbol.getName();
       const targetId = await provider.symbolId(targetSymbol, project.checker, sourceFile, typeNode.expression, targetName);
       facts.push(
-        semanticFact(repoPath,
+        createFact(
           manifest,
           FactTypes.SymbolRelationship,
           RuleIds.TypeScriptSemanticSymbolRelationship,
@@ -453,7 +452,7 @@ async function addRelationshipFacts(
       }
       const memberId = await provider.symbolId(memberSymbol, project.checker, sourceFile, named.name, named.name.text);
       facts.push(
-        semanticFact(repoPath,
+        createFact(
           manifest,
           FactTypes.SymbolRelationship,
           RuleIds.TypeScriptSemanticSymbolRelationship,
@@ -633,18 +632,4 @@ function childrenOf(node: ts.Node): ts.Node[] {
     children.push(child);
   });
   return children;
-}
-
-// Normalize all symbol roles, including parameter signatures and aliases,
-// before FactFactory computes the identity persisted by both writers.
-function semanticFact(root: string, manifest: ScanManifest, factType: string, rule: string,
-  tier: string, span: CodeFact["evidence"], options: CreateFactOptions): CodeFact {
-  const project = <T>(value: T) => typeof value === "string" ? compilerText(root, value) : value;
-  return createFact(manifest, factType, rule, tier, span, {
-    ...options,
-    sourceSymbol: project(options.sourceSymbol),
-    targetSymbol: project(options.targetSymbol),
-    contractElement: project(options.contractElement),
-    properties: Object.fromEntries(Object.entries(options.properties ?? {}).map(([k, v]) => [k, project(v)]))
-  });
 }
