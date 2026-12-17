@@ -87,6 +87,9 @@ def scan(
     facts.extend(extract_sql_files(repo, base_manifest, sql_files, gaps))
     facts.extend(extract_python_files(repo, base_manifest, py_files, roots, deps, gaps))
     facts.extend(_gap_facts(base_manifest, gaps))
+    # Import gaps already have source-local facts. Summarize once in the manifest.
+    if any(f.rule_id == RuleIds.PY_IMPORT_RESOLUTION for f in facts):
+        gaps.append("PythonImportResolutionNotAttempted")
     facts = _dedupe_facts(facts)
     analysis_level = "Level3SyntaxAnalysis" if not py_files else "Level1SemanticAnalysisReduced"
     build_status = "NotRun" if not py_files else "FailedOrPartial"

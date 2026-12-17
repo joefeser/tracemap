@@ -6605,6 +6605,17 @@ rules:
     limitations:
       - Import aliases help classify local syntax only; imported module contents and runtime side effects are not loaded.
 
+  - id: python.ast.import-resolution.v1
+    name: Python static import resolution limit
+    description: Records resolution not attempted at each static import statement in parsed Python sources.
+    evidenceTier: Tier4Unknown
+    emits:
+      - AnalysisGap
+    limitations:
+      - Counts statements, independent of alias count. Positions use one-based lines and zero-based UTF-8 byte columns.
+      - Alias classification and package metadata cannot prove module availability, installation, or project membership.
+      - No import execution or lookup. Dynamic calls, excluded files, skipped stubs and failed parses are outside this denominator.
+
   - id: python.ast.invocation.v1
     name: Python AST invocation
     description: Emits syntax-level member access and invocation-name facts.

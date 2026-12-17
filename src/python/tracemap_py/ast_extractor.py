@@ -107,7 +107,23 @@ class AstVisitor(ast.NodeVisitor):
             return ".".join([self.module, *self.class_stack])
         return self.module
 
+    def _record_import_limit(self, node: ast.Import | ast.ImportFrom) -> None:
+        # One observation per statement, including relative and multi-name imports.
+        self.facts.append(create_fact(
+            self.manifest, FactTypes.ANALYSIS_GAP, RuleIds.PY_IMPORT_RESOLUTION, EvidenceTiers.TIER4,
+            self._span(node, "PythonAstExtractor", ScannerVersions.AST),
+            target_symbol=self.rel,
+            properties={
+                "gapKind": "PythonImportResolutionNotAttempted",
+                "resolutionState": "not-attempted",
+                "reason": "static-syntax-only",
+                "startByteColumn": node.col_offset,
+                "endByteColumn": node.end_col_offset,
+            },
+        ))
+
     def visit_Import(self, node: ast.Import) -> None:
+        self._record_import_limit(node)
         for alias in node.names:
             root = alias.name.split(".")[0]
             self.ctx.imports.add(root)
@@ -117,6 +133,7 @@ class AstVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        self._record_import_limit(node)
         if node.module:
             root = node.module.split(".")[0]
             self.ctx.imports.add(root)

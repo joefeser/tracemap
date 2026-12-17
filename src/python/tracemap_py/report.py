@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from .constants import FactTypes, RuleIds
 from .models import CodeFact, ScanManifest
 
 SQL_SHAPE_LIMITATION = (
@@ -14,6 +15,17 @@ def render_report(manifest: ScanManifest, facts: list[CodeFact]) -> str:
     by_type = Counter(f.fact_type for f in facts)
     by_tier = Counter(f.evidence_tier for f in facts)
     by_rule = Counter(f.rule_id for f in facts)
+    sources: set[str] = set()
+    skipped: set[str] = set()
+    failed: set[str] = set()
+    for fact in facts:
+        if fact.fact_type == FactTypes.FILE_INVENTORIED and fact.properties.get("kind") == "PythonSource":
+            sources.add(fact.evidence.file_path)
+            if fact.properties.get("skipped") == "true":
+                skipped.add(fact.evidence.file_path)
+        elif fact.rule_id == RuleIds.PY_BOUNDARY and fact.properties.get("gapKind") in {"parse-error", "read-error"}:
+            failed.add(fact.evidence.file_path)
+    imports = by_rule[RuleIds.PY_IMPORT_RESOLUTION]
     lines = [
         "# TraceMap Python Scan Report",
         "",
@@ -24,6 +36,14 @@ def render_report(manifest: ScanManifest, facts: list[CodeFact]) -> str:
         f"- Build status: `{manifest.build_status}`",
         "",
         "Python MVP scans use AST/package/config evidence and do not perform full type-checker semantic analysis. `FailedOrPartial` is expected for reduced Python MVP coverage and does not by itself indicate a scanner error.",
+        "",
+        "## Python coverage",
+        "",
+        f"- Parsed Python sources: {len(sources - skipped - failed)}/{len(sources)} inventoried .py files "
+        f"({len(skipped)} skipped by size, {len(sources & failed)} read or parse failures). Stubs are excluded.",
+        "- Compile-set membership is outside adapter scope even when project metadata is present.",
+        f"- Import resolution not attempted for {imports} static import statements in parsed sources. "
+        "The adapter records syntax only. Dependency availability remains unknown.",
         "",
         "## Fact Counts",
         "",
