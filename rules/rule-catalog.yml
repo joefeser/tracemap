@@ -6043,6 +6043,15 @@ rules:
     limitations:
       - Does not prove reflection, dynamic property construction, proxy behavior, or runtime branch reachability.
 
+  - id: typescript.semantic.importcallgap.v1
+    name: Unresolved imported invocation
+    description: Retains the local alias and call occurrence when the checker lacks a target declaration or callable signature.
+    evidenceTier: Tier4Unknown
+    emits:
+      - AnalysisGap
+    limitations:
+      - Applies to calls with an alias symbol. Dynamic dispatch and namespace member recovery remain outside this rule.
+
   - id: typescript.semantic.methodinvocation.v1
     name: TypeScript semantic method invocation
     description: Emits compiler-resolved function and method invocation facts with reducer-compatible method keys.

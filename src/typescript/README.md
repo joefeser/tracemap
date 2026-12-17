@@ -1,5 +1,10 @@
 # TraceMap TypeScript Scanner
 
+An imported alias without a target declaration or callable signature produces a
+Tier 4 UnresolvedImportCall gap per occurrence and reduces coverage. A recovery
+signature alone cannot prove the target. This check covers direct alias symbols.
+Namespace properties and dynamic dispatch require separate review.
+
 `tracemap-ts` scans TypeScript repositories into TraceMap artifacts:
 
 ```bash

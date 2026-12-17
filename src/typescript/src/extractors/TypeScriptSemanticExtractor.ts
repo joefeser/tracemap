@@ -163,6 +163,18 @@ async function addCallFacts(
     return;
   }
   const occurrence = invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node);
+  // The checker also returns a recovery signature for a missing import.
+  // A local alias alone cannot identify a callable declaration.
+  if (symbol && (symbol.flags & ts.SymbolFlags.Alias) &&
+      (!signatureDeclaration || !project.checker.getAliasedSymbol(symbol).declarations?.length)) {
+    facts.push(createFact(manifest, FactTypes.AnalysisGap, RuleIds.TypeScriptImportCallGap,
+      EvidenceTiers.Tier4Unknown, evidence(node, repoPath, sourceFile), {
+        projectPath: project.projectPath,
+        properties: { ...occurrence, gapKind: "UnresolvedImportCall", localAlias: methodName,
+          reason: "missing-target-or-call-signature" }
+      }));
+    return;
+  }
   const declaration = signature?.getDeclaration() ?? node.expression;
   const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, declaration, methodName);
   const displayName = symbol ? project.checker.getFullyQualifiedName(symbol).replace(/^".*"\./, "") : methodName;

@@ -14,6 +14,7 @@ export const RuleIds = {
   TypeScriptSyntaxObjectShape: "typescript.syntax.objectshape.v1",
   TypeScriptSemanticDeclarations: "typescript.semantic.declarations.v1",
   TypeScriptSemanticPropertyAccess: "typescript.semantic.propertyaccess.v1",
+  TypeScriptImportCallGap: "typescript.semantic.importcallgap.v1",
   TypeScriptSemanticMethodInvocation: "typescript.semantic.methodinvocation.v1",
   TypeScriptSemanticCallGraph: "typescript.semantic.callgraph.v1",
   TypeScriptSemanticObjectCreation: "typescript.semantic.objectcreation.v1",
