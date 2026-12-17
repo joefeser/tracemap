@@ -24,6 +24,27 @@ dotnet run --project ../dotnet/TraceMap.Cli -- reduce \
 
 The SQLite writer uses `sql.js`, a pure JavaScript/WASM SQLite implementation. It avoids native addon build requirements while producing a normal SQLite database readable by the .NET reducer.
 
+### Project coverage
+
+Read `ProjectDeclared.configFailed` and `diagnosticCount` in each fact's
+properties to assess a project. A clean project can still leave files outside
+its program. Compare `CompilationMembership` to inventoried .ts, .tsx, .js and
+.jsx files by evidence path. The Markdown summary counts each file once.
+
+- `included` records each owning project, with reason `project-root` or
+  `program-dependency`. TypeScript can import files excluded from root discovery.
+  A `checker-visited` file may have diagnostics, unchecked JS or unresolved calls.
+- `excluded` means absent from all loaded programs in this scan. It does
+  not identify a particular tsconfig pattern or cover other build settings.
+- `unknown` records unavailable or incomplete project loading, disabled
+  semantics or file size limits. Absent files have a null project path.
+
+For absent sources, `analysis` distinguishes TypeScript `syntax-only` fallback
+from `omitted` JS/JSX or oversized files. Omission concerns program and syntax
+passes only. Independent extractors may still emit facts. A requested semantic
+scan with uncovered files records gaps and cannot report `Succeeded`.
+Without any loaded project, build status remains `NotRun`.
+
 ### Invocation witnesses
 
 For supported CallExpression rows, join invocation and call-edge evidence within

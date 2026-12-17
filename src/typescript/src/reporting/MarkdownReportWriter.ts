@@ -8,6 +8,9 @@ export async function writeMarkdownReport(filePath: string, result: ScanResult):
   const factsByType = countBy(result.facts, (fact) => fact.factType);
   const factsByTier = countBy(result.facts, (fact) => fact.evidenceTier);
   const gaps = result.facts.filter((fact) => fact.factType === "AnalysisGap");
+  const sources = new Map(result.facts.filter(fact => fact.factType === FactTypes.CompilationMembership)
+    .map(fact => [fact.evidence.filePath, fact]));
+  const coverage = countBy([...sources.values()], fact => fact.properties.analysis);
   const lines = [
     "# TraceMap TypeScript Scan Report",
     "",
@@ -23,6 +26,12 @@ export async function writeMarkdownReport(filePath: string, result: ScanResult):
     result.manifest.analysisLevel === "Level1SemanticAnalysis"
       ? "Semantic analysis completed without known gaps."
       : "Analysis is reduced; no-evidence conclusions must be treated as reduced coverage.",
+    "",
+    "### TypeScript and JavaScript files",
+    "",
+    "Each inventoried source counts once across projects. Checker visits do not guarantee successful type checking or binding.",
+    "",
+    ...table(coverage),
     "",
     "## Fact Counts",
     "",

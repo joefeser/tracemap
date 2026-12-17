@@ -12,6 +12,7 @@ export interface LoadedProject {
   program: ts.Program;
   checker: ts.TypeChecker;
   sourceFiles: ts.SourceFile[];
+  configFailed: boolean;
   diagnostics: ts.Diagnostic[];
   skippedFiles: Set<string>;
 }
@@ -109,6 +110,7 @@ function loadProjectRecursive(
       program,
       checker: program.getTypeChecker(),
       sourceFiles: [],
+      configFailed: true,
       diagnostics: [config.error],
       skippedFiles: new Set()
     });
@@ -150,23 +152,30 @@ function loadProjectRecursive(
     },
     capturedFileContents);
   const program = ts.createProgram(parsed.fileNames, parsed.options, host);
-  const diagnostics = [
+  const configDiagnostics = [
     ...parsed.errors,
     ...program.getConfigFileParsingDiagnostics(),
-    ...program.getOptionsDiagnostics(),
+    ...program.getOptionsDiagnostics()
+  ];
+  const diagnostics = [
+    ...configDiagnostics,
     ...program.getSyntacticDiagnostics(),
     ...program.getSemanticDiagnostics()
   ];
-  const sourceFiles = program
-    .getSourceFiles()
-    .filter((sourceFile) => parsed.fileNames.includes(sourceFile.fileName))
-    .filter((sourceFile) => sourceFile.fileName.startsWith(repoPath));
+  // tsconfig excludes apply to root discovery. Imports can still bring a
+  // source into the program, but scanner-level exclusions always win.
+  const roots = new Set(parsed.fileNames.map(file => path.resolve(file)));
+  const sourceFiles = program.getSourceFiles().filter(source => {
+    const file = path.resolve(source.fileName);
+    return selectedPaths.has(file) && (roots.has(file) || /\.[tj]sx?$/.test(file));
+  });
   loaded.push({
     projectPath: repoRelative(repoPath, normalizedProjectPath),
     parsed,
     program,
     checker: program.getTypeChecker(),
     sourceFiles,
+    configFailed: configDiagnostics.some(d => d.category === ts.DiagnosticCategory.Error),
     diagnostics,
     skippedFiles
   });
