@@ -460,13 +460,13 @@ public static partial class VisualBasicSemanticExtractor
                 compilation,
                 facts,
                 gaps,
-                inputs.Analyzed,
+                analyzedFiles,
                 sourceMetadataCandidates,
                 canonicalEvidencePath,
-                cancellationToken);
+                cancellationToken,
+                inputs.Analyzed);
         }
 
-        analyzedFiles.UnionWith(inputs.Analyzed);
         if (unavailableCompilationInputObserved)
         {
             gaps.Add(CreateGap(
@@ -510,7 +510,8 @@ public static partial class VisualBasicSemanticExtractor
         HashSet<string> analyzedFiles,
         List<SourceMetadataIdentityCandidate>? sourceMetadataCandidates,
         string? canonicalEvidencePath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ISet<string>? projectAnalyzed = null)
     {
         if (!document.SupportsSyntaxTree || IsCompilerGeneratedDocument(document.FilePath))
         {
@@ -553,12 +554,14 @@ public static partial class VisualBasicSemanticExtractor
 
         var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
         ExtractDocumentAtomically(filePath, projectPath, facts, gaps, sourceMetadataCandidates, analyzedFiles,
-            () => ExtractDocumentFacts(repoPath, projectPath, filePath, root, model, facts, gaps, sourceMetadataCandidates));
+            () => ExtractDocumentFacts(repoPath, projectPath, filePath, root, model, facts, gaps, sourceMetadataCandidates),
+            projectAnalyzed);
     }
 
     internal static void ExtractDocumentAtomically(string filePath, string? projectPath,
         List<SemanticFactCandidate> facts, List<SemanticFactCandidate> gaps,
-        List<SourceMetadataIdentityCandidate>? sourceMetadataCandidates, ISet<string> analyzedFiles, Action extract)
+        List<SourceMetadataIdentityCandidate>? sourceMetadataCandidates, ISet<string> analyzedFiles, Action extract,
+        ISet<string>? projectAnalyzed = null)
     {
         var factCount = facts.Count;
         var gapCount = gaps.Count;
@@ -567,6 +570,8 @@ public static partial class VisualBasicSemanticExtractor
         try
         {
             extract();
+            // Commit both coverage views before the next workspace lookup can fail.
+            projectAnalyzed?.Add(filePath);
         }
         catch (Exception ex) when (IsWorkspaceFailure(ex))
         {
