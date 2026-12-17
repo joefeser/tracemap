@@ -88,11 +88,13 @@ public final class ScanEngine {
         facts.addAll(KotlinSyntaxExtractor.extract(provisional, inventory));
 
         boolean semanticAttempted = options.semantic() && inventory.stream().anyMatch(file -> "Java".equals(file.kind()) && !file.skipped());
-        boolean semanticProduced = false;
-        if (semanticAttempted) {
-            List<CodeFact> semanticFacts = JavaSemanticExtractor.extract(provisional, repo, inventory, gaps);
-            semanticProduced = !semanticFacts.isEmpty();
-            facts.addAll(semanticFacts);
+        var semantic = semanticAttempted
+            ? JavaSemanticExtractor.analyze(provisional, repo, inventory, gaps)
+            : JavaSemanticExtractor.Result.EMPTY;
+        facts.addAll(semantic.facts());
+        facts.addAll(membershipFacts(provisional, inventory, options.semantic(), semantic.visitedFiles()));
+        if (inventory.stream().anyMatch(file -> "Java".equals(file.kind()))) {
+            gaps.add("JavaBuildMembershipUnknown: Maven and Gradle compile sets were not evaluated.");
         }
         boolean hasKotlin = inventory.stream().anyMatch(file -> ("Kotlin".equals(file.kind()) || "KotlinScript".equals(file.kind())) && !file.skipped());
         if (hasKotlin) {
@@ -101,15 +103,13 @@ public final class ScanEngine {
 
         String analysisLevel;
         String buildStatus;
-        if (!semanticAttempted || !semanticProduced) {
+        if (semantic.facts().isEmpty()) {
             analysisLevel = "Level3SyntaxAnalysis";
             buildStatus = "NotRun";
-        } else if (gaps.hasGaps()) {
+        } else {
+            // javac sees a scanner-selected file set, never a verified project build.
             analysisLevel = "Level1SemanticAnalysisReduced";
             buildStatus = "FailedOrPartial";
-        } else {
-            analysisLevel = "Level1SemanticAnalysis";
-            buildStatus = "Succeeded";
         }
 
         ScanManifest manifest = manifest(options, git, inventory, sourceSnapshotDigest, gaps.gaps(), analysisLevel, buildStatus);
@@ -335,6 +335,28 @@ public final class ScanEngine {
             manifest.buildStatus(),
             null,
             props("analysisLevel", manifest.analysisLevel(), "buildStatus", manifest.buildStatus()));
+    }
+
+    private static List<CodeFact> membershipFacts(ScanManifest manifest, List<FileInventoryItem> inventory,
+                                                   boolean semantic, Set<String> visited) {
+        List<CodeFact> facts = new ArrayList<>();
+        for (var item : inventory) {
+            boolean java = "Java".equals(item.kind());
+            if (!java && !"Kotlin".equals(item.kind()) && !"KotlinScript".equals(item.kind())) continue;
+            boolean analyzed = java && visited.contains(item.relativePath());
+            String analysis = item.skipped() ? "omitted" : analyzed ? "javac-visited" : "syntax-only";
+            String reason = item.skipped() ? "file-size-limit"
+                : !java ? "kotlin-semantic-unsupported"
+                : !semantic ? "semantic-disabled"
+                : analyzed ? "scanner-selected-input" : "javac-visit-unverified";
+            facts.add(FactFactory.create(manifest, FactTypes.COMPILATION_MEMBERSHIP,
+                RuleIds.COMPILATION_MEMBERSHIP, EvidenceTiers.TIER4_UNKNOWN,
+                FactFactory.evidence(item.relativePath(), 1, 1, "JvmProject", ScannerVersions.COMPILATION_MEMBERSHIP),
+                null, null, item.relativePath(), null,
+                props("kind", item.kind(), "membership", java ? "unknown" : "outside-scope",
+                    "analysis", analysis, "reason", reason)));
+        }
+        return facts;
     }
 
     private static List<CodeFact> fileFacts(ScanManifest manifest, List<FileInventoryItem> inventory) {

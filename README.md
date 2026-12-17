@@ -376,6 +376,8 @@ dotnet run --project src/dotnet/TraceMap.Cli -- reduce --index .tracemap-jvm/ind
 dotnet run --project src/dotnet/TraceMap.Cli -- combine --index .tracemap-jvm/index.sqlite --label jvm-sample --out .tracemap-jvm-combined.sqlite
 ```
 
+The [JVM coverage report](src/jvm/README.md) separates files visited by javac from project build membership. Even a clean standalone Java analysis has reduced coverage because Maven and Gradle compile sets remain unverified.
+
 The JVM scanner does not run Maven, Gradle, annotation processors, app code, or dependency restore during scan. Kotlin MVP support is syntax fallback only, so Kotlin-only scans are labeled syntax coverage.
 
 Python scanner:

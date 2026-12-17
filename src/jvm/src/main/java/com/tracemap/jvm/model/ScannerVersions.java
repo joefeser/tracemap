@@ -4,6 +4,7 @@ public final class ScannerVersions {
     private ScannerVersions() {
     }
 
+    public static final String COMPILATION_MEMBERSHIP = "jvm-project/0.1.0";
     public static final String TRACEMAP_JVM = "tracemap-jvm-mvp";
     public static final String REPO_MANIFEST = "jvm-repo-manifest/0.1.0";
     public static final String FILE_INVENTORY = "jvm-file-inventory/0.1.0";
