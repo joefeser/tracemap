@@ -89,6 +89,7 @@ export const FactTypes = {
   AnalysisGap: "AnalysisGap",
   FileInventoried: "FileInventoried",
   SolutionDeclared: "SolutionDeclared",
+  CompilationMembership: "CompilationMembership",
   ProjectDeclared: "ProjectDeclared",
   PackageReferenced: "PackageReferenced",
   TargetFrameworkDeclared: "TargetFrameworkDeclared",

@@ -5,6 +5,7 @@ import { createEvidence, createFact } from "../facts/FactFactory";
 import { RuleIds, ScannerVersions } from "../facts/RuleIds";
 import { collectFileInventory } from "./FileInventory";
 import { getGitMetadata } from "./GitMetadataProvider";
+import { projectMembership } from "./ProjectMembership";
 import { AnalysisGapCollector } from "./AnalysisGapCollector";
 import { aggregateDiagnostics } from "./DiagnosticAggregator";
 import { extractPackageFacts } from "../extractors/PackageJsonExtractor";
@@ -102,11 +103,11 @@ export async function scan(options: ScanOptions, testHooks: ScanTestHooks = {}):
 
   manifest.projects = projects.map((project) => project.projectPath).sort();
   manifest.targetFrameworks = [...new Set(projects.map((project) => String(project.parsed.options.target ? project.parsed.options.target : "default")))].sort();
-  if (options.semantic && projects.length === 0) {
-    gapCollector.add(manifest, "project-load", "No tsconfig.json was found; syntax fallback only.");
+  if (options.semantic && projects.length === 0 && !projectSet.loadErrorHash) {
+    gapCollector.add(manifest, "project-load", "No project was loaded. TypeScript syntax fallback only.");
   }
   for (const project of projects) {
-    facts.push(projectFact(manifest, project.projectPath));
+    facts.push(projectFact(manifest, project.projectPath, project.diagnostics.length, project.configFailed));
     for (const diagnostic of aggregateDiagnostics(project.diagnostics, repoPath)) {
       gapCollector.add(manifest, diagnostic.category, `TypeScript diagnostic ${diagnostic.code}`, diagnostic.filePath, diagnostic.startLine, {
         diagnosticCode: diagnostic.code,
@@ -119,6 +120,13 @@ export async function scan(options: ScanOptions, testHooks: ScanTestHooks = {}):
     }
   }
 
+  for (const row of projectMembership(manifest, inventory, projects, options.semantic, !!projectSet.loadErrorHash)) {
+    facts.push(row);
+    if (row.properties.membership !== "included" && options.semantic && row.properties.reason !== "file-size-limit") {
+      gapCollector.add(manifest, "SourceOutsideProgram", "Inventoried source lacked semantic analysis.",
+        row.evidence.filePath, 1, { reason: row.properties.reason, analysis: row.properties.analysis });
+    }
+  }
   facts.push(...await extractSyntaxFacts(manifest, inventory));
   facts.push(...await extractAngularTemplateFacts(manifest, inventory));
   if (options.semantic && projects.length > 0) {
@@ -337,14 +345,14 @@ function inventoryFacts(manifest: ScanManifest, inventory: readonly { relativePa
   );
 }
 
-function projectFact(manifest: ScanManifest, projectPath: string): CodeFact {
+function projectFact(manifest: ScanManifest, projectPath: string, diagnosticCount: number, configFailed: boolean): CodeFact {
   return createFact(
     manifest,
     FactTypes.ProjectDeclared,
     RuleIds.TypeScriptProject,
     EvidenceTiers.Tier2Structural,
     createEvidence(projectPath, 1, 1, "typescript-project", ScannerVersions.TypeScriptProjectExtractor),
-    { targetSymbol: projectPath, properties: { name: projectPath, projectPath, projectKind: "tsconfig" } }
+    { targetSymbol: projectPath, properties: { name: projectPath, projectPath, projectKind: "tsconfig", diagnosticCount, configFailed } }
   );
 }
 

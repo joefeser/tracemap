@@ -5937,8 +5937,19 @@ rules:
       - ProjectDeclared
       - AnalysisGap
     limitations:
-      - JavaScript, inferred config, and package-manager workspace discovery are follow-up work.
+      - JavaScript requires compiler inclusion. Inferred config and package-manager workspace discovery are unsupported.
       - Missing dependencies reduce semantic coverage but do not stop syntax fallback.
+
+  - id: typescript.project.membership.v1
+    name: TypeScript and JavaScript program coverage
+    description: Compares inventoried TS and JS sources with compiler programs and records project ownership, syntax fallback or omission with a reason.
+    evidenceTier: Tier2Structural or Tier4Unknown
+    emits:
+      - CompilationMembership
+    limitations:
+      - Inclusion records a checker visit, without guaranteeing successful type checking, binding or compilation.
+      - Absence applies across loaded programs in scan scope. Incomplete configuration can leave membership unknown.
+      - JavaScript has no independent syntax fallback. Oversized sources are omitted.
 
   - id: typescript.package.v1
     name: TypeScript package metadata
