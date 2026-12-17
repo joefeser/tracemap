@@ -5466,6 +5466,7 @@ rules:
       - HttpCallDetected
       - HttpClientCreated
     limitations:
+      - Visual Basic invocation occurrenceId identifies a source site independently of destination or runtime request count.
       - C# and VB Tier1 require exact framework declaring-type, signed assembly identity, resolved signature and bounded method-family recognition. Inherited framework members retain their framework target; user overrides and wrappers are not promoted to framework operations.
       - HttpClient request, convenience and HttpClientJsonExtensions outbound methods are recognized, including Send/SendAsync and JSON streaming/Patch methods. HttpContent ReadFromJsonAsync is a content read, not a semantic outbound call.
       - WebClient recognizes exact DownloadString/Data/File, UploadString/Data/File/Values and OpenRead/Write names with synchronous, Async and TaskAsync forms available in the resolved framework. WebRequest/HttpWebRequest GetResponse/GetResponseAsync/BeginGetResponse/EndGetResponse are bounded response evidence.
@@ -6149,6 +6150,7 @@ rules:
     emits:
       - HttpCallDetected
     limitations:
+      - HTTP invocation occurrenceId identifies a source site independently of destination or runtime request count.
       - Dynamic URL construction, interceptor behavior, and runtime client configuration are not resolved.
 
   - id: typescript.integration.route.v1
@@ -6232,6 +6234,7 @@ rules:
     emits:
       - HttpCallDetected
     limitations:
+      - HTTP invocation occurrenceId identifies a source site independently of destination or runtime request count.
       - Static extraction does not prove runtime interceptor rewrites, proxy configuration, deployment base paths, auth state, CORS behavior, or whether a call executes.
       - Environment base URL values are not stored raw; only hash evidence and cleartext relative path suffixes such as /api are stored for matching.
       - Variables, helper functions, destructured methods, indirect receivers, and complex URL expressions are marked dynamic and require review.
@@ -6492,6 +6495,7 @@ rules:
       - SqlTextUsed
       - QueryPatternDetected
     limitations:
+      - Single-line JDBC literal calls share occurrenceId across SQL text and shape witnesses. Count distinct sites separately from query hashes or executions.
       - SQL text hashes and SQL-shape hashes do not prove runtime execution, database schema existence, generated SQL, dialect validity, permissions, transaction behavior, or branch feasibility.
       - The v1 queryShapeHash follows Python normalized masked SQL text semantics, including comment-before-string masking and double-quoted-content caveats.
       - SQL-like WITH/CTE text may emit shape-hash-only QueryPatternDetected without operation/table/column metadata.
@@ -6690,6 +6694,7 @@ rules:
       - QueryPatternDetected
       - AnalysisGap
     limitations:
+      - Python AST SQL calls share occurrenceId across SQL text and shape witnesses. Count distinct sites separately from query hashes or executions.
       - SQL text is hashed and operation-shaped; raw SQL text and literal values are not stored by default.
       - Query-pattern extraction is best-effort for simple static SQL operation, table, and column shapes; full SQL parsing, dialect behavior, schema existence, generated SQL, and runtime execution are not proven.
       - The v1 queryShapeHash is the Python normalized masked SQL text reference; comment-before-string masking and double-quoted-content masking are known caveats.
@@ -6716,6 +6721,7 @@ rules:
     emits:
       - HttpCallDetected
     limitations:
+      - HTTP invocation occurrenceId identifies a source site independently of destination or runtime request count.
       - Runtime base URLs, sessions, auth, retries, proxies, redirects, and dynamically constructed URLs are not resolved.
 
   - id: python.boilerplate.v1
@@ -7967,6 +7973,7 @@ rules:
     emits:
       - HttpCallDetected
     limitations:
+      - Visual Basic invocation occurrenceId identifies a source site independently of destination or runtime request count.
       - Receiver type text and imports are syntax evidence only, not framework assembly or overload proof. Same-file type shadows are rejected; cross-file shadows and ambiguous imports remain unproven.
       - Inferred factory returns, variable aliases, late binding, With receivers and project-level imports may be omitted. A missing candidate never means unused.
       - No request destination, payload, credentials, runtime execution or success is inferred. Family remains unresolved and verb UNKNOWN.

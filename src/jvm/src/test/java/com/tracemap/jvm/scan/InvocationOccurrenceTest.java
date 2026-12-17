@@ -17,6 +17,27 @@ final class InvocationOccurrenceTest {
     @Test void javaSites() throws Exception { check(true); }
     @Test void kotlinSites() throws Exception { check(false); }
 
+    @Test void jdbcSitesKeepSharedTextAndSeparateOccurrenceIds() throws Exception {
+        Path repo = Files.createDirectory(temp.resolve("jdbc"));
+        String call = "db.execute(\"SELECT id FROM demo\");";
+        Files.writeString(repo.resolve("Check.java"), String.join("\r\n",
+            "class Check { void check(java.sql.Statement db) throws Exception {",
+            call + call, call, call, "// " + call, "}}"));
+        git(repo, "init");
+        git(repo, "add", ".");
+        git(repo, "-c", "user.name=TraceMap", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+        var rows = scan(repo, "out", false);
+        var sites = rows.stream().filter(f -> f.factType().equals("CallEdge") && "db.execute".equals(f.targetSymbol()))
+            .map(f -> f.properties().get("occurrenceId")).sorted().toList();
+        assertEquals(4, sites.stream().distinct().count());
+        for (String kind : List.of("SqlTextUsed", "QueryPatternDetected")) {
+            var sql = rows.stream().filter(f -> kind.equals(f.factType())).toList();
+            assertEquals(sites, sql.stream().map(f -> f.properties().get("occurrenceId")).sorted().toList());
+            assertEquals(1, sql.stream().map(f -> f.properties().get("textHash")).distinct().count());
+            assertFalse(sql.toString().contains("SELECT id FROM demo"));
+        }
+    }
+
     @Test void kotlinTemplatesAndNumericReceivers() throws Exception {
         Path repo = Files.createDirectory(temp.resolve("templates"));
         Files.writeString(repo.resolve("Example.kt"),

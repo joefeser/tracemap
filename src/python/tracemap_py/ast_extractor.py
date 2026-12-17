@@ -424,7 +424,7 @@ class AstVisitor(ast.NodeVisitor):
             url = _literal_arg(node, 1)
         else:
             url = _literal_arg(node, 0)
-        props = {"httpMethod": method, "methodName": parts[-1], "targetSymbol": name}
+        props = {**self._occurrence(node), "httpMethod": method, "methodName": parts[-1], "targetSymbol": name}
         if url:
             template, key = normalize_path_key(url)
             props.update({"urlHash": sha256_hex(url, 32), "normalizedPathTemplate": template, "normalizedPathKey": key, "urlPath": template})
@@ -464,17 +464,15 @@ class AstVisitor(ast.NodeVisitor):
             return
         source_kind = "orm-text" if call.endswith("text") else "dbapi-execute" if ".execute" in call else "literal-string"
         tier = EvidenceTiers.TIER2 if call.endswith("text") and "sqlalchemy" in self.ctx.imports else EvidenceTiers.TIER3
+        site = self._occurrence(node)
         span = self._span(node, "PythonAstExtractor", ScannerVersions.SQL)
-        self.facts.append(create_fact(self.manifest, FactTypes.SQL_TEXT_USED, RuleIds.SQL, tier, span, source_symbol=self.containing_symbol, target_symbol=self.containing_symbol or "sql-literal", properties={"textHash": text_hash(literal), "textLength": len(literal), "operationName": operation_name(literal), "sqlSourceKind": source_kind, "targetSymbol": self.containing_symbol or "sql-literal"}))
+        self.facts.append(create_fact(self.manifest, FactTypes.SQL_TEXT_USED, RuleIds.SQL, tier, span, source_symbol=self.containing_symbol, target_symbol=self.containing_symbol or "sql-literal", properties={**site, "textHash": text_hash(literal), "textLength": len(literal), "operationName": operation_name(literal), "sqlSourceKind": source_kind, "targetSymbol": self.containing_symbol or "sql-literal"}))
         pattern_props = query_shape_properties(literal, source_kind)
         if pattern_props.get("queryShapeHash"):
             target = pattern_props.get("tableName") or self.containing_symbol or "sql-literal"
-            self.facts.append(create_fact(self.manifest, FactTypes.QUERY_PATTERN_DETECTED, RuleIds.SQL, tier, span, source_symbol=self.containing_symbol, target_symbol=target, contract_element=target, properties={**pattern_props, "targetSymbol": target}))
+            self.facts.append(create_fact(self.manifest, FactTypes.QUERY_PATTERN_DETECTED, RuleIds.SQL, tier, span, source_symbol=self.containing_symbol, target_symbol=target, contract_element=target, properties={**site, **pattern_props, "targetSymbol": target}))
 
-    def _record_invocation(self, node: ast.Call) -> None:
-        name = self._call_name(node)
-        if not name:
-            return
+    def _occurrence(self, node: ast.expr) -> dict[str, object]:
         # CPython reports UTF-8 byte columns, even for decoded Unicode input.
         site: dict[str, object] = {}
         if node.end_lineno is not None and node.end_col_offset is not None:
@@ -484,6 +482,13 @@ class AstVisitor(ast.NodeVisitor):
                 "endByteColumn": node.end_col_offset,
                 "occurrenceId": "py1-" + sha256_hex(key, 32),
             }
+        return site
+
+    def _record_invocation(self, node: ast.Call) -> None:
+        name = self._call_name(node)
+        if not name:
+            return
+        site = self._occurrence(node)
         self.facts.append(create_fact(self.manifest, FactTypes.INVOCATION_NAME, RuleIds.PY_INVOCATION, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={**site, "methodName": name.split(".")[-1], "name": name.split(".")[-1], "targetSymbol": name, "expressionHash": _node_hash(node.func)}))
         self.facts.append(create_fact(self.manifest, FactTypes.CALL_EDGE, RuleIds.PY_CALLGRAPH, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={**site, "callKind": "Invocation", "methodName": name.split(".")[-1], "targetSymbol": name}))
 

@@ -28,6 +28,7 @@ public final class JavaSyntaxExtractor {
     private static final Pattern INVOCATION = Pattern.compile("(?<!new\\s)\\b([A-Za-z_][\\w.]*)\\s*\\(([^;{}]*)\\)");
     private static final Pattern NEW_OBJECT = Pattern.compile("\\bnew\\s+([A-Za-z_][\\w.]*)\\s*\\(([^)]*)\\)");
     private static final Pattern ANNOTATION = Pattern.compile("@([A-Za-z_][\\w.]*)\\s*(?:\\((.*)\\))?");
+    private static final Pattern JDBC_LITERAL = Pattern.compile("\\s*\\(\\s*\"((?:\\\\.|[^\"\\\\])*+)\"\\s*\\)");
     private static final Pattern STRING = Pattern.compile("\"((?:\\\\.|[^\"\\\\])*)\"");
     private static final int ROUTE_ANNOTATION_LOOKBACK_LINES = 24;
 
@@ -213,7 +214,7 @@ public final class JavaSyntaxExtractor {
             }
 
             emitMemberAndCallFacts(manifest, file, facts, currentSymbol, currentType == null ? "" : qualify(pkg, currentType), line, lineNo, source, sites.getOrDefault(lineNo, List.of()));
-            emitIntegrationFacts(manifest, file, facts, currentSymbol, currentType == null ? "" : qualify(pkg, currentType), line, lineNo);
+            emitIntegrationFacts(manifest, file, facts, currentSymbol, currentType == null ? "" : qualify(pkg, currentType), line, lineNo, source, sites.getOrDefault(lineNo, List.of()));
             emitLogicFacts(manifest, file, facts, currentSymbol, line, lineNo);
         }
     }
@@ -360,15 +361,25 @@ public final class JavaSyntaxExtractor {
         }
     }
 
-    private static void emitIntegrationFacts(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts, String currentSymbol, String containingType, String line, int lineNo) {
+    private static void emitIntegrationFacts(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts, String currentSymbol, String containingType, String line, int lineNo, String source, List<InvocationSites.Site> sites) {
         Matcher queryMatcher = Pattern.compile("@Query\\s*\\(\\s*\"((?:\\\\.|[^\"\\\\])*)\"").matcher(line);
         if (queryMatcher.find()) {
             String sql = queryMatcher.group(1);
-            facts.addAll(sqlFacts(manifest, file, currentSymbol, containingType, sql, lineNo, "JpaQuery"));
+            facts.addAll(sqlFacts(manifest, file, currentSymbol, containingType, sql, lineNo, "JpaQuery", null));
         }
-        Matcher jdbcMatcher = Pattern.compile("\\.(prepareStatement|execute|executeQuery|executeUpdate)\\s*\\(\\s*\"((?:\\\\.|[^\"\\\\])*)\"\\s*\\)").matcher(line);
-        if (jdbcMatcher.find()) {
-            facts.addAll(sqlFacts(manifest, file, currentSymbol, containingType, jdbcMatcher.group(2), lineNo, jdbcMatcher.group(1)));
+        // Use complete lexical sites so comments and quoted pseudo-calls cannot
+        // supply an extra JDBC match. Retain the single-line literal boundary.
+        for (var site : sites) {
+            if (site.endLine() != lineNo) continue;
+            int dot = site.callee().lastIndexOf('.');
+            if (dot < 0 && (site.start() == 0 || source.charAt(site.start() - 1) != '.')) continue;
+            String method = site.callee().substring(dot + 1);
+            if (!method.equals("prepareStatement") && !method.equals("execute") &&
+                !method.equals("executeQuery") && !method.equals("executeUpdate")) continue;
+            Matcher literal = JDBC_LITERAL.matcher(source).region(site.start() + site.callee().length(), site.end());
+            if (literal.matches()) {
+                facts.addAll(sqlFacts(manifest, file, currentSymbol, containingType, literal.group(1), lineNo, method, site));
+            }
         }
         Matcher valueMatcher = Pattern.compile("@Value\\s*\\(\\s*\"((?:\\\\.|[^\"\\\\])*)\"").matcher(line);
         if (valueMatcher.find()) {
@@ -394,9 +405,10 @@ public final class JavaSyntaxExtractor {
         }
     }
 
-    private static List<CodeFact> sqlFacts(ScanManifest manifest, FileInventoryItem file, String currentSymbol, String containingType, String sql, int lineNo, String methodName) {
+    private static List<CodeFact> sqlFacts(ScanManifest manifest, FileInventoryItem file, String currentSymbol, String containingType, String sql, int lineNo, String methodName, InvocationSites.Site site) {
         String sourceKind = "JpaQuery".equals(methodName) ? "orm-text" : "literal-string";
         Map<String, String> textProps = props("textHash", Hashes.sha256(sql, 32), "textLength", String.valueOf(sql.length()), "sqlSourceKind", sourceKind, "targetSymbol", safe(currentSymbol), "containingType", containingType, "methodName", methodName);
+        if (site != null) InvocationSites.attach(textProps, file.relativePath(), site.start(), site.end());
         String operation = SqlShapeExtractor.operationName(sql);
         if (!operation.isBlank()) {
             textProps.put("operationName", operation);
@@ -415,6 +427,7 @@ public final class JavaSyntaxExtractor {
             textProps));
         if (SqlShapeExtractor.isSqlLike(sql)) {
             Map<String, String> shapeProps = new LinkedHashMap<>(SqlShapeExtractor.queryShapeProperties(sql, sourceKind));
+            if (site != null) InvocationSites.attach(shapeProps, file.relativePath(), site.start(), site.end());
             shapeProps.put("containingType", containingType);
             shapeProps.put("methodName", methodName);
             String target = shapeProps.getOrDefault("tableName", safe(currentSymbol));

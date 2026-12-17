@@ -18,6 +18,9 @@ internal static class DotNetOccurrence
     public static IReadOnlyDictionary<string, string>? AttachVisualBasic(string type, string file,
         Microsoft.CodeAnalysis.SyntaxNode node, IReadOnlyDictionary<string, string>? properties)
     {
+        if (type == FactTypes.HttpCallDetected && node is Microsoft.CodeAnalysis.VisualBasic.Syntax.InvocationExpressionSyntax)
+            return Attach("vb1-", file, node, properties);
+
         // A bound VB call may be a parenthesis-free expression. Constructors and
         // getter projections also emit edges, but are not method invocation sites.
         if (type == FactTypes.MethodInvoked ||

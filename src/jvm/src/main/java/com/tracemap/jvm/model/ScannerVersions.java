@@ -13,5 +13,5 @@ public final class ScannerVersions {
     public static final String JAVA_SYNTAX = "jvm-java-syntax/0.2.0";
     public static final String JAVA_SEMANTIC = "jvm-java-semantic/0.2.0";
     public static final String KOTLIN_SYNTAX = "jvm-kotlin-syntax/0.2.0";
-    public static final String INTEGRATION = "jvm-integration/0.1.0";
+    public static final String INTEGRATION = "jvm-integration/0.2.0";
 }

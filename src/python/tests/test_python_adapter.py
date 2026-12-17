@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from tracemap_py.ast_extractor import _normalize_include_prefixes, extract_python_files
-from tracemap_py.engine import make_options, scan
+from tracemap_py.engine import _dedupe_facts, make_options, scan
 from tracemap_py.fact_factory import create_fact
 from tracemap_py.config_extractor import extract_config_files
 from tracemap_py.git_metadata import read_git_metadata
@@ -666,3 +666,27 @@ def test_call_occurrences_use_utf8_byte_columns(tmp_path: Path, newline: str) ->
             f.fact_id for f in facts if f.fact_type == "CallEdge"
         }
     assert [json.loads(line) for line in (out / "facts.ndjson").read_text().splitlines()] == [f.to_json() for f in facts]
+
+
+def test_repeated_sql_and_http_sites(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    lines = ["import requests", "def check(db):"]
+    for call in ('db.execute("SELECT id FROM demo")', 'requests.get("https://example.invalid/test")'):
+        lines.extend([f"    {call}; {call}", f"    {call}", f"    {call}"])
+    (repo / "calls.py").write_text("\n".join(lines), encoding="utf-8")
+    _git(repo, "init")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=TraceMap", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    for family in ("SqlTextUsed", "QueryPatternDetected", "HttpCallDetected"):
+        rows = [f for f in facts if f.fact_type == family]
+        http = family == "HttpCallDetected"
+        sites = {f.properties["occurrenceId"] for f in facts
+                 if f.fact_type == "CallEdge" and (f.evidence.start_line >= 6) == http}
+        assert len(rows) == len(sites) == 4
+        assert _dedupe_facts(rows + rows) == rows
+        assert {f.properties["occurrenceId"] for f in rows} == sites
+        assert len({f.properties["urlHash" if http else "textHash"] for f in rows}) == 1
+        assert "SELECT id FROM demo" not in str(rows)
+        assert "example.invalid" not in str(rows)
