@@ -733,6 +733,20 @@ public static class CombinedDependencyReporter
 
     internal static IReadOnlyList<CombinedEndpointFinding> MatchEndpoints(IReadOnlyList<CombinedReportSource> sources, IReadOnlyList<CombinedFactRow> facts)
     {
+        return EnumerateEndpoints(sources, facts, expandAmbiguity: false)
+            .OrderBy(finding => ClassificationPriority(finding.Classification))
+            .ThenBy(finding => finding.HttpMethod, StringComparer.Ordinal)
+            .ThenBy(finding => finding.NormalizedPathKey, StringComparer.Ordinal)
+            .ThenBy(finding => finding.ClientSourceLabel, StringComparer.Ordinal)
+            .ThenBy(finding => finding.ServerSourceLabel, StringComparer.Ordinal)
+            .ThenBy(finding => finding.ClientFilePath ?? finding.ServerFilePath, StringComparer.Ordinal)
+            .ThenBy(finding => finding.ClientStartLine ?? finding.ServerStartLine ?? 0)
+            .ToArray();
+    }
+
+    internal static IEnumerable<CombinedEndpointFinding> EnumerateEndpoints(
+        IReadOnlyList<CombinedReportSource> sources, IReadOnlyList<CombinedFactRow> facts, bool expandAmbiguity)
+    {
         var sourceById = sources.ToDictionary(source => source.SourceIndexId, StringComparer.Ordinal);
         var candidates = CombinedDependencyPathReporter.FactsOfTypes(facts, FactTypes.HttpCallDetected, FactTypes.HttpRouteBinding)
             .Select(ToEndpointCandidate)
@@ -740,7 +754,6 @@ public static class CombinedDependencyReporter
             .ToArray();
         var clients = candidates.Where(candidate => candidate.IsClient).ToArray();
         var servers = candidates.Where(candidate => candidate.IsServer).ToArray();
-        var findings = new List<CombinedEndpointFinding>();
         var comparedClientIds = new HashSet<string>(StringComparer.Ordinal);
         var comparedServerIds = new HashSet<string>(StringComparer.Ordinal);
         var serverSources = servers.Select(server => server.Fact.SourceIndexId).Distinct(StringComparer.Ordinal).ToArray();
@@ -749,13 +762,13 @@ public static class CombinedDependencyReporter
         {
             if (client.IsDynamic || string.IsNullOrWhiteSpace(client.NormalizedPathKey))
             {
-                findings.Add(CreateEndpointFinding(
+                yield return CreateEndpointFinding(
                     CombinedEndpointClassifications.DynamicClientUrlNeedsReview,
                     client,
                     null,
                     "Low",
                     false,
-                    [SanitizedDynamicReason(client)]));
+                    [SanitizedDynamicReason(client)]);
                 continue;
             }
 
@@ -777,13 +790,13 @@ public static class CombinedDependencyReporter
                     comparedClientIds.Add(client.Fact.CombinedFactId);
                     comparedServerIds.Add(server.Fact.CombinedFactId);
                     var optional = server.NormalizedPathKey != client.NormalizedPathKey;
-                    findings.Add(CreateEndpointFinding(
+                    yield return CreateEndpointFinding(
                         optional ? CombinedEndpointClassifications.OptionalSegmentMatch : CombinedEndpointClassifications.MatchedEndpoint,
                         client,
                         server,
                         optional ? "Medium" : "High",
                         client.Fact.SourceIndexId == server.Fact.SourceIndexId,
-                        optional ? ["Matched through a server optional route segment."] : []));
+                        optional ? ["Matched through a server optional route segment."] : []);
                     continue;
                 }
 
@@ -794,13 +807,20 @@ public static class CombinedDependencyReporter
                         comparedServerIds.Add(server.Fact.CombinedFactId);
                     }
                     comparedClientIds.Add(client.Fact.CombinedFactId);
-                    findings.Add(CreateEndpointFinding(
-                        CombinedEndpointClassifications.AmbiguousMatch,
-                        client,
-                        methodMatches.OrderBy(server => server.Fact.FilePath, StringComparer.Ordinal).ThenBy(server => server.Fact.StartLine).First(),
-                        "Medium",
-                        client.Fact.SourceIndexId == serverSourceId,
-                        [$"More than one server endpoint matched {client.Method} {client.NormalizedPathKey}."]));
+                    // The report summarizes ambiguity once. Traversal must see every
+                    // candidate because each route can lead to different evidence.
+                    foreach (var server in methodMatches.OrderBy(s => s.Fact.FilePath, StringComparer.Ordinal)
+                        .ThenBy(s => s.Fact.StartLine).ThenBy(s => s.Fact.CombinedFactId, StringComparer.Ordinal))
+                    {
+                        yield return CreateEndpointFinding(
+                            CombinedEndpointClassifications.AmbiguousMatch,
+                            client,
+                            server,
+                            "Medium",
+                            client.Fact.SourceIndexId == serverSourceId,
+                            [$"More than one server endpoint matched {client.Method} {client.NormalizedPathKey}."]);
+                        if (!expandAmbiguity) break;
+                    }
                     continue;
                 }
 
@@ -812,37 +832,37 @@ public static class CombinedDependencyReporter
                     }
                     comparedClientIds.Add(client.Fact.CombinedFactId);
                     var first = pathMatches.OrderBy(server => server.Method, StringComparer.Ordinal).ThenBy(server => server.Fact.FilePath, StringComparer.Ordinal).First();
-                    findings.Add(CreateEndpointFinding(
+                    yield return CreateEndpointFinding(
                         CombinedEndpointClassifications.MethodMismatch,
                         client,
                         first,
                         "Medium",
                         client.Fact.SourceIndexId == serverSourceId,
-                        [$"Client method {client.Method} did not match server method(s): {string.Join(", ", pathMatches.Select(server => server.Method).Distinct(StringComparer.Ordinal).OrderBy(value => value, StringComparer.Ordinal))}."]));
+                        [$"Client method {client.Method} did not match server method(s): {string.Join(", ", pathMatches.Select(server => server.Method).Distinct(StringComparer.Ordinal).OrderBy(value => value, StringComparer.Ordinal))}."]);
                 }
             }
         }
 
         foreach (var client in clients.Where(client => !client.IsDynamic && !string.IsNullOrWhiteSpace(client.NormalizedPathKey) && !comparedClientIds.Contains(client.Fact.CombinedFactId)))
         {
-            findings.Add(CreateEndpointFinding(
+            yield return CreateEndpointFinding(
                 CombinedEndpointClassifications.ClientCallNoServerEndpoint,
                 client,
                 null,
                 "Medium",
                 false,
-                ["Coverage-relative finding only: this is not proof of a broken client call."]));
+                ["Coverage-relative finding only: this is not proof of a broken client call."]);
         }
 
         foreach (var server in servers.Where(server => !comparedServerIds.Contains(server.Fact.CombinedFactId)))
         {
-            findings.Add(CreateEndpointFinding(
+            yield return CreateEndpointFinding(
                 CombinedEndpointClassifications.ServerEndpointNoClientMatch,
                 null,
                 server,
                 "Medium",
                 false,
-                ["Coverage-relative finding only: this is not proof of dead code or an unused endpoint."]));
+                ["Coverage-relative finding only: this is not proof of dead code or an unused endpoint."]);
         }
 
         foreach (var source in sources.Where(source => SourceHasCredibilityGap(source)))
@@ -854,25 +874,16 @@ public static class CombinedDependencyReporter
                 .FirstOrDefault();
             if (gap is not null)
             {
-                findings.Add(CreateEndpointFinding(
+                yield return CreateEndpointFinding(
                     CombinedEndpointClassifications.UnknownAnalysisGap,
                     ToEndpointCandidate(gap),
                     null,
                     "Low",
                     false,
-                    [$"{source.Label} has analysis gaps; endpoint conclusions are coverage-relative."]));
+                    [$"{source.Label} has analysis gaps; endpoint conclusions are coverage-relative."]);
             }
         }
 
-        return findings
-            .OrderBy(finding => ClassificationPriority(finding.Classification))
-            .ThenBy(finding => finding.HttpMethod, StringComparer.Ordinal)
-            .ThenBy(finding => finding.NormalizedPathKey, StringComparer.Ordinal)
-            .ThenBy(finding => finding.ClientSourceLabel, StringComparer.Ordinal)
-            .ThenBy(finding => finding.ServerSourceLabel, StringComparer.Ordinal)
-            .ThenBy(finding => finding.ClientFilePath ?? finding.ServerFilePath, StringComparer.Ordinal)
-            .ThenBy(finding => finding.ClientStartLine ?? finding.ServerStartLine ?? 0)
-            .ToArray();
     }
 
     private static EndpointCandidate ToEndpointCandidate(CombinedFactRow fact)

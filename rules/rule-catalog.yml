@@ -4040,6 +4040,7 @@ rules:
     emits:
       - endpoint-match path edge
     limitations:
+      - Ambiguous matches retain every method-compatible route candidate for graph traversal within graph limits. The dependency summary displays one representative. No candidate is a confirmed route.
       - Endpoint matches are static method/path evidence and do not prove runtime traffic, auth behavior, proxy behavior, deployment base paths, CORS behavior, or reachability.
       - Optional segment, ambiguous, method-mismatch, and dynamic URL cases are review evidence and cannot produce strong static paths.
 
