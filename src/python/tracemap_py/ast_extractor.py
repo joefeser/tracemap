@@ -60,7 +60,7 @@ def extract_python_files(repo: Path, manifest: ScanManifest, files: list[Path], 
     parsed: list[ParsedPythonFile] = []
     for path in sorted(files):
         rel = str(path.resolve().relative_to(repo.resolve())).replace("\\", "/")
-        if path.suffix == ".pyi":
+        if path.suffix.lower() == ".pyi":
             gaps.append(f"PythonStubSkipped: {rel}")
             facts.append(_gap(manifest, rel, "python-stub", "pyi stubs are out of MVP scope"))
             continue

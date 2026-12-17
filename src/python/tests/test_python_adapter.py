@@ -723,6 +723,7 @@ def test_import_resolution_is_outside_coverage(tmp_path: Path, project: bool) ->
     )
     (repo / "broken.py").write_text("import never_seen\ninvalid (")
     (repo / "stub.pyi").write_text("import stub_only")
+    (repo / "other.PYI").write_text("import upper_stub_only")
     (repo / "large.py").write_text("import hidden\n" * 100)
     _git(repo, "init")
     _git(repo, "add", ".")

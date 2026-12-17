@@ -388,6 +388,8 @@ dotnet run --project src/dotnet/TraceMap.Cli -- reduce --index .tracemap-py/inde
 dotnet run --project src/dotnet/TraceMap.Cli -- combine --index .tracemap-py/index.sqlite --label python-sample --out .tracemap-py-combined.sqlite
 ```
 
+The [Python coverage report](src/python/README.md) counts parsed files against inventoried Python source files and records each static import statement as unassessed. An import gap leaves dependency availability unknown.
+
 The Python scanner does not import user code, execute setup.py, run a type checker, or install project dependencies during scan. MVP coverage is reduced AST/package/config/SQL evidence, so no-match reducer outcomes are coverage-relative.
 
 Swift scanner:
