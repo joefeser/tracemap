@@ -124,6 +124,65 @@ def scalar_strings(value: Any) -> Iterable[str]:
             yield from scalar_strings(item)
 
 
+ROUTE_FIELDS = ("routeTemplate", "normalizedPathTemplate", "normalizedPathKey")
+# A path embedded inside a route can evade the normal start/whitespace boundary.
+EMBEDDED_PATH = re.compile(r"(?i)(?:[a-z]:[\\/]|\\\\|/(?:users|home|opt|var|srv|app|mnt|private|tmp)/)")
+
+
+def verified_user_route(fact: dict[str, Any], props: dict[str, Any]) -> bool:
+    """Disambiguate only known structural Python routes with corroborating fields."""
+    evidence = fact["evidence"]
+    target = fact.get("targetSymbol")
+    method = props.get("methodName")
+    if not (fact.get("factType") == "HttpRouteBinding"
+            and fact.get("evidenceTier") == "Tier2Structural"
+            and evidence.get("extractorId") == "PythonAstExtractor"
+            and isinstance(method, str) and method.isidentifier()
+            and isinstance(target, str) and target.endswith("." + method)
+            and target == props.get("targetSymbol")
+            and props.get("httpMethod") in ("GET", "POST", "PUT", "PATCH", "DELETE")
+            and all(isinstance(props.get(k), str) for k in ROUTE_FIELDS)):
+        return False
+
+    raw, template, key = (props[k] for k in ROUTE_FIELDS)
+    if fact.get("ruleId") == "python.integration.flask.v1":
+        match = re.fullmatch(r"/users/<int:([a-zA-Z_]\w*)>(/(?:following|followers))?", raw, re.ASCII)
+        if not match:
+            return False
+        expected = "/users/{" + match[1] + "}" + (match[2] or "")
+    elif fact.get("ruleId") == "python.integration.fastapi.v1":
+        # A separately observed suffix and the handler module corroborate the prefix.
+        if target.startswith("private.") and raw == "/users/":
+            expected = "/private/users"
+        elif target.startswith("users.") and re.fullmatch(r"/(?:me(?:/password)?|signup|\{[a-zA-Z_]\w*\})", raw, re.ASCII):
+            expected = "/users" + raw
+        else:
+            return False
+    else:
+        return False
+    return template == expected and key == re.sub(r"\{\w+\}", "{}", expected)
+
+
+def property_categories(fact: dict[str, Any]) -> Iterable[str]:
+    props = fact.get("properties", {})
+    if not isinstance(props, dict):
+        for value in scalar_strings(props):
+            if category := unsafe_category(value):
+                yield category
+        return
+    verified = verified_user_route(fact, props)
+    for name, item in props.items():
+        if category := unsafe_category(name):
+            yield category
+        if verified and name in ROUTE_FIELDS:
+            continue  # Only exact scalar values matched by the bounded grammar above.
+        for value in scalar_strings(item):
+            if category := unsafe_category(value):
+                yield category
+            elif name in ROUTE_FIELDS and EMBEDDED_PATH.search(value):
+                yield "local-absolute-path"
+
+
 def rule_ids() -> set[str]:
     catalog = (repo_root() / "rules/rule-catalog.yml").read_text(encoding="utf-8")
     return set(re.findall(r"(?m)^\s*- id:\s*([^\s#]+)\s*$", catalog))
@@ -296,10 +355,8 @@ def validate_output(output: Path) -> list[str]:
         file_path = evidence.get("filePath")
         if isinstance(file_path, str) and not safe_relative_path(file_path):
             errors.append(f"{label}.evidence.filePath must be repo-relative")
-        for value in scalar_strings(fact.get("properties", {})):
-            category = unsafe_category(value)
-            if category:
-                errors.append(f"{label}.properties contains {category}")
+        for category in property_categories(fact):
+            errors.append(f"{label}.properties contains {category}")
 
     validate_redaction_corpus(errors)
     if not errors:
