@@ -4,6 +4,7 @@ public final class RuleIds {
     private RuleIds() {
     }
 
+    public static final String COMPILATION_MEMBERSHIP = "jvm.project.membership.v1";
     public static final String REPO_MANIFEST = "repo.manifest.v1";
     public static final String FILE_INVENTORY = "jvm.file.inventory.v1";
     public static final String BUILD_FILE = "jvm.buildfile.v1";

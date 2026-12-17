@@ -28,10 +28,12 @@ import com.tracemap.jvm.util.PathsUtil;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
@@ -49,17 +51,25 @@ public final class JavaSemanticExtractor {
     private JavaSemanticExtractor() {
     }
 
+    public record Result(List<CodeFact> facts, Set<String> visitedFiles) {
+        public static final Result EMPTY = new Result(List.of(), Set.of());
+    }
+
     public static List<CodeFact> extract(ScanManifest manifest, Path repoPath, List<FileInventoryItem> files, AnalysisGapCollector gaps) {
+        return analyze(manifest, repoPath, files, gaps).facts();
+    }
+
+    public static Result analyze(ScanManifest manifest, Path repoPath, List<FileInventoryItem> files, AnalysisGapCollector gaps) {
         List<FileInventoryItem> javaFiles = files.stream()
             .filter(file -> "Java".equals(file.kind()) && !file.skipped())
             .toList();
         if (javaFiles.isEmpty()) {
-            return List.of();
+            return Result.EMPTY;
         }
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) {
             gaps.add("JavaSemanticUnavailable: JDK compiler not available");
-            return List.of();
+            return Result.EMPTY;
         }
         DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
         try (StandardJavaFileManager fileManager = compiler.getStandardFileManager(diagnostics, Locale.ROOT, null)) {
@@ -71,14 +81,17 @@ public final class JavaSemanticExtractor {
             recordDiagnostics(diagnostics, gaps);
             Trees trees = Trees.instance(task);
             List<CodeFact> facts = new ArrayList<>();
+            Set<String> visited = new HashSet<>();
             for (CompilationUnitTree unit : parsed) {
-                new Scanner(manifest, repoPath, trees, unit, facts).scan(unit, null);
+                var scanner = new Scanner(manifest, repoPath, trees, unit, facts);
+                scanner.scan(unit, null);
+                visited.add(scanner.relativePath());
             }
-            return facts;
+            return new Result(facts, Set.copyOf(visited));
         } catch (Exception exception) {
             gaps.add("JavaSemanticFailed: " + exception.getClass().getSimpleName());
             recordDiagnostics(diagnostics, gaps);
-            return List.of();
+            return Result.EMPTY;
         }
     }
 

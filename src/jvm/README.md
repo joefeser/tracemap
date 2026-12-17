@@ -98,3 +98,23 @@ It is still a candidate detector. Declarations and annotations may match.
 Bare trailing lambdas, escaped identifiers, generics, Unicode escapes, trivia
 between name and parentheses, and malformed code can limit discovery. Kotlin
 has no compiler binding here. Argument-flow extraction retains its own rules.
+
+## JVM compilation coverage
+
+The denominator is every Java, Kotlin and Kotlin script file in the selected
+inventory after scan filters, including size skips. Each contributes one
+`CompilationMembership` row under `jvm.project.membership.v1`. The report
+groups these rows by kind, build membership, analysis and reason.
+
+- Java membership is `unknown` with or without build metadata. TraceMap asks
+  javac to analyze eligible inventory files together. A `javac-visited` unit
+  can have compiler diagnostics. This establishes neither a successful build
+  nor inclusion in a Maven or Gradle compile set.
+- Kotlin and Kotlin scripts (including inventoried Gradle Kotlin scripts)
+  have `outside-scope` semantic membership. They receive syntax analysis only.
+- Oversized files are `omitted`. Disabled or unverified Java semantic analysis
+  leaves eligible files with syntax analysis only.
+
+With semantic facts the scan reports reduced coverage and `FailedOrPartial`.
+Without semantic facts it reports syntax coverage and `NotRun`. Check the
+membership rows for actual visits, including empty compilation units.

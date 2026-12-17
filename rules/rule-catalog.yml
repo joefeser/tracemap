@@ -6296,6 +6296,16 @@ rules:
       - File presence is structural evidence only and does not prove build or runtime usage.
       - Generated output, build output, dependency caches, and TraceMap output directories are excluded by default.
 
+  - id: jvm.project.membership.v1
+    name: JVM build membership coverage
+    description: Records one unknown build membership assessment per inventoried Java, Kotlin or Kotlin script file, including size skips.
+    evidenceTier: Tier4Unknown
+    emits:
+      - CompilationMembership
+    limitations:
+      - A javac visit records scanner-selected inputs even when diagnostics are present. Maven and Gradle compile sets remain unknown.
+      - Kotlin compiler membership is outside adapter scope. Syntax evidence does not establish build participation.
+
   - id: jvm.buildfile.v1
     name: JVM build file metadata
     description: Extracts local Maven and literal Gradle module/dependency metadata plus bounded offline gradle.lockfile resolved versions without running build tools.

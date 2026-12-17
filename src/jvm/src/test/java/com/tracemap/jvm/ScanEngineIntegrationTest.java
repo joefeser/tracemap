@@ -24,6 +24,51 @@ final class ScanEngineIntegrationTest {
     Path temp;
 
     @Test
+    void standaloneJavacVisitsAreNotVerifiedProjectInputs() throws Exception {
+        Path repo = Files.createDirectory(temp.resolve("standalone"));
+        Files.writeString(repo.resolve("C.java"), "class C { void work() { work(); } }");
+        initGit(repo);
+        Path out = temp.resolve("out");
+        for (boolean semantic : List.of(true, false)) {
+            ScanResult result = new ScanEngine().scan(new ScanOptions(repo, out, List.of(), List.of(), List.of(), 1024, semantic, "all"));
+            assertEquals(semantic ? "FailedOrPartial" : "NotRun", result.manifest().buildStatus());
+            var coverage = result.facts().stream().filter(f -> FactTypes.COMPILATION_MEMBERSHIP.equals(f.factType())).toList();
+            assertEquals(1, coverage.size());
+            assertEquals("unknown", coverage.getFirst().properties().get("membership"));
+            assertEquals(EvidenceTiers.TIER4_UNKNOWN, coverage.getFirst().evidenceTier());
+            assertTrue(result.manifest().knownGaps().stream().anyMatch(g -> g.startsWith("JavaBuildMembershipUnknown")));
+            String report = Files.readString(out.resolve("report.md"));
+            assertTrue(report.contains(semantic
+                ? "Java | unknown | javac-visited | scanner-selected-input | 1"
+                : "Java | unknown | syntax-only | semantic-disabled | 1"));
+        }
+    }
+
+    @Test
+    void gradleMetadataDoesNotVerifyMixedInputsOrSuppressValidSiblingEvidence() throws Exception {
+        Path repo = Files.createDirectory(temp.resolve("project"));
+        Files.writeString(repo.resolve("build.gradle"), "plugins { id 'java' }");
+        Files.writeString(repo.resolve("C.java"), "class C { void work() { work(); } }");
+        Files.writeString(repo.resolve("Missing.java"), "class Missing extends NotAvailable {}");
+        Files.writeString(repo.resolve("Big.java"), " ".repeat(1025));
+        Files.writeString(repo.resolve("App.kt"), "fun app() { work() }");
+        Files.writeString(repo.resolve("Task.kts"), "work()");
+        initGit(repo);
+        Path out = temp.resolve("out");
+        ScanResult result = new ScanEngine().scan(new ScanOptions(repo, out, List.of(), List.of(), List.of(), 1024, true, "all"));
+        assertEquals("FailedOrPartial", result.manifest().buildStatus());
+        assertTrue(result.manifest().knownGaps().stream().anyMatch(g -> g.startsWith("JavaCompilerDiagnostic")));
+        assertTrue(result.facts().stream().anyMatch(f -> f.evidence().filePath().equals("C.java")
+            && f.evidenceTier().equals(EvidenceTiers.TIER3_SYNTAX_OR_TEXTUAL) && f.factType().equals(FactTypes.INVOCATION_NAME)));
+        String report = Files.readString(out.resolve("report.md"));
+        assertTrue(report.contains("Inventoried source files including size skips: 5"));
+        assertTrue(report.contains("Java | unknown | javac-visited | scanner-selected-input | 2"));
+        assertTrue(report.contains("Java | unknown | omitted | file-size-limit | 1"));
+        assertTrue(report.contains("Kotlin | outside-scope | syntax-only | kotlin-semantic-unsupported | 1"));
+        assertTrue(report.contains("KotlinScript | outside-scope | syntax-only | kotlin-semantic-unsupported | 1"));
+    }
+
+    @Test
     void scansJavaSampleAndReducerClassifiesSemanticPropertyImpact() throws Exception {
         Path repo = temp.resolve("repo");
         copyDirectory(repoRoot().resolve("samples/jvm-modern-sample"), repo);

@@ -34,6 +34,18 @@ public final class MarkdownReportWriter {
         builder.append("| Analysis level | `").append(manifest.analysisLevel()).append("` |\n");
         builder.append("| Build status | `").append(manifest.buildStatus()).append("` |\n");
         builder.append("| Scanner | `").append(manifest.scannerVersion()).append("` |\n\n");
+        var coverage = facts.stream().filter(f -> FactTypes.COMPILATION_MEMBERSHIP.equals(f.factType()))
+            .collect(Collectors.groupingBy(f -> String.join(" | ", f.properties().get("kind"),
+                f.properties().get("membership"), f.properties().get("analysis"), f.properties().get("reason")),
+                TreeMap::new, Collectors.counting()));
+        if (!coverage.isEmpty()) {
+            builder.append("## JVM compilation coverage\n\n")
+                .append("Inventoried source files including size skips: ").append(coverage.values().stream().mapToLong(Long::longValue).sum())
+                .append(". No Maven or Gradle compile sets verified. A javac visit can include diagnostics.\n\n")
+                .append("| Kind | Build membership | Analysis | Reason | Files |\n| --- | --- | --- | --- | ---: |\n");
+            coverage.forEach((row, count) -> builder.append("| ").append(row).append(" | ").append(count).append(" |\n"));
+            builder.append('\n');
+        }
         builder.append("## Fact Counts\n\n| Fact type | Count |\n| --- | ---: |\n");
         byType.forEach((type, count) -> builder.append("| `").append(type).append("` | ").append(count).append(" |\n"));
         builder.append("\n## Evidence Tiers\n\n| Tier | Count |\n| --- | ---: |\n");
