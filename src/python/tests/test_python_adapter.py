@@ -709,3 +709,45 @@ def test_repeated_sql_and_http_sites(tmp_path: Path) -> None:
         assert len({f.properties["urlHash" if http else "textHash"] for f in rows}) == 1
         assert "SELECT id FROM demo" not in str(rows)
         assert "example.invalid" not in str(rows)
+
+
+@pytest.mark.parametrize("project", [False, True])
+def test_import_resolution_is_outside_coverage(tmp_path: Path, project: bool) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    if project:
+        (repo / "pyproject.toml").write_text('[project]\nname="demo"\nversion="0.1"\ndependencies=["unavailable-demo"]\n')
+    (repo / "valid.py").write_text(
+        "import sys, unavailable_demo; import sys\nfrom . import local\n"
+        "from unavailable_demo import (\n    work,\n)\nwork()\n"
+    )
+    (repo / "broken.py").write_text("import never_seen\ninvalid (")
+    (repo / "stub.pyi").write_text("import stub_only")
+    (repo / "other.PYI").write_text("import upper_stub_only")
+    (repo / "large.py").write_text("import hidden\n" * 100)
+    _git(repo, "init")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=TraceMap", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+    out = tmp_path / "out"
+    manifest, facts = scan(make_options(str(repo), str(out), max_file_byte_size=512))
+    assert manifest.build_status == "FailedOrPartial"
+    assert any(f.fact_type == "CallEdge" and f.evidence.file_path == "valid.py" for f in facts)
+    assert any(f.properties.get("gapKind") == "parse-error" for f in facts)
+    imports = [f for f in facts if f.rule_id == "python.ast.import-resolution.v1"]
+    assert len(imports) == 4
+    assert sorted((f.evidence.start_line, f.evidence.end_line) for f in imports) == [(1, 1), (1, 1), (2, 2), (3, 5)]
+    for f in imports:
+        assert f.fact_type == "AnalysisGap" and f.evidence_tier == "Tier4Unknown"
+        assert f.evidence.file_path == "valid.py"
+        assert f.properties["resolutionState"] == "not-attempted"
+        assert f.properties["gapKind"] == "PythonImportResolutionNotAttempted"
+        assert "unavailable_demo" not in str(f.properties)
+    report = (out / "report.md").read_text()
+    assert "Parsed Python sources: 1/3" in report
+    assert "Import resolution not attempted for 4 static import statements" in report
+    assert "Compile-set membership is outside adapter scope" in report
+    assert "PythonImportResolutionNotAttempted" in manifest.known_gaps
+    with sqlite3.connect(out / "index.sqlite") as db:
+        assert {r[0] for r in db.execute("select fact_id from facts where rule_id = ?", (imports[0].rule_id,))} == {
+            f.fact_id for f in imports
+        }
