@@ -56,11 +56,11 @@ node scripts/archify-proof/tracemap-to-archify.mjs \
 
 ```bash
 # Offline unit, determinism, epistemic, privacy, and tamper tests (zero external deps)
-node --test scripts/archify-proof/test/proof1.test.mjs scripts/archify-proof/test/proof2.test.mjs
+node --test scripts/archify-proof/test/proof1.test.mjs scripts/archify-proof/test/proof2.test.mjs scripts/archify-proof/test/proof3.test.mjs
 
-# Include live Archify v3.3.5 showcase validate + finalize integration tests
+# Include live Archify v3.3.5 showcase validate + finalize (+ Explainer --browser-check) tests
 ARCHIFY_BIN=<path-to-archify-v3.3.5>/archify/bin/archify.mjs \
-  node --test scripts/archify-proof/test/proof1.test.mjs scripts/archify-proof/test/proof2.test.mjs
+  node --test scripts/archify-proof/test/proof1.test.mjs scripts/archify-proof/test/proof2.test.mjs scripts/archify-proof/test/proof3.test.mjs
 ```
 
 ## Proof #2: SQL Data Flow v1 (`tracemap-sql-to-archify.mjs`)
@@ -92,4 +92,24 @@ node scripts/archify-proof/tracemap-sql-to-archify.mjs \
   --verify-bundle <output-dir>
 ```
 
-See [ARCHIFY_PROOF_1.md](../../docs/validation/ARCHIFY_PROOF_1.md) and [ARCHIFY_PROOF_2.md](../../docs/validation/ARCHIFY_PROOF_2.md) for the complete validation readouts, acceptance evidence, and open human-review gate status.
+## Proof #3: Web Forms Data Flow v1 + Explainer v1 (`tracemap-webforms-to-archify.mjs`)
+
+Bounded local-only Web Forms modernization evaluation tracked under `joefeser/tracemap#1003` (coordinated alongside `#998`, `#996`, `#710`, and `#960`).
+
+- **Input:** Consumes a local-only TraceMap `webforms-modernization-packet.v1` (`webforms-modernization.json`) and enforces `claimLevel === "local-only"` fail-closed.
+- **Complementary outputs from one canonical IR:** Emits a compact 3-stage Data Flow v1 IR (`slice-dataflow.json`) separating client surfaces/behaviors (`[T2]`/`[T3]`), server handlers/composition (`[T1]`/`[T2]`/`[T4] Handler Unavail`), and server control-state mutations / explicit `Tier4Unknown` gaps, paired with an Explainer v1 operator briefing (`slice-explainer.archify.md`) that embeds `slice-dataflow.json` via relative `@diagram dataflow source=slice-dataflow.json`, guided `@steps`, a Client vs. Server evidence table, gap counts/non-claims, and an `ownerQuestions` checklist preserving `ownerNamingRequired=true`.
+- **Offline verification:** When `--render` is passed with pinned Archify `v3.3.5`, validates and finalizes both Data Flow v1 and Explainer v1 (explicitly requesting `--browser-check`), refuses input mutation or `"async batch"` defaults, and records local-only execution metadata separately in `render/run-record.json`.
+
+```bash
+# 1. Generate deterministic local-only Data Flow + Explainer bundle & evidence ledger
+node scripts/archify-proof/tracemap-webforms-to-archify.mjs \
+  --packet-json <webforms-modernization.json> \
+  --out-dir <fresh-output-dir> \
+  [--render --archify-bin <path-to-archify-v3.3.5>/archify/bin/archify.mjs]
+
+# 2. Verify bundle/ledger integrity (fail-closed on tamper or non-local visibility)
+node scripts/archify-proof/tracemap-webforms-to-archify.mjs \
+  --verify-bundle <output-dir>
+```
+
+See [ARCHIFY_PROOF_1.md](../../docs/validation/ARCHIFY_PROOF_1.md), [ARCHIFY_PROOF_2.md](../../docs/validation/ARCHIFY_PROOF_2.md), and [ARCHIFY_PROOF_3.md](../../docs/validation/ARCHIFY_PROOF_3.md) for the complete validation readouts, acceptance evidence, and open human-review gate status.
