@@ -38,18 +38,26 @@ function runArchifyCli(archifyBinPath, args, cwd) {
 }
 
 /**
- * Materializes the closed Archify Architecture IR from a verified provenance bundle,
- * runs offline validate + finalize (with ARCHIFY_UPDATE_CHECK_DISABLED=1 on the parent),
- * verifies input IR bytes were not mutated (rejecting citation auto-repair), and writes
- * a separate run-record.json outside the deterministic ledger/bundle.
+ * Materializes a closed Archify IR (architecture or dataflow) from a verified provenance
+ * bundle, runs offline validate + finalize (with ARCHIFY_UPDATE_CHECK_DISABLED=1 on the
+ * parent), verifies input IR bytes were not mutated (rejecting citation auto-repair), and
+ * writes a separate run-record.json outside the deterministic ledger/bundle.
  */
-export function renderWithArchify({
+export function renderDiagramWithArchify({
   outDir,
   provenanceBundle,
-  architectureIrText,
+  diagramType,
+  irText,
+  irShaField,
+  irFilename,
+  htmlFilename,
   archifyBinPath,
   qualityProfile = 'showcase',
+  forbiddenHtmlSubstrings = [],
 }) {
+  if (diagramType !== 'architecture' && diagramType !== 'dataflow') {
+    throw new Error(`Unsupported Archify diagramType "${diagramType}".`);
+  }
   if (!archifyBinPath || !fs.existsSync(archifyBinPath)) {
     throw new Error(`Archify CLI not found at "${archifyBinPath}".`);
   }
@@ -61,31 +69,34 @@ export function renderWithArchify({
 
   const archifyVersion = readArchifyVersion(archifyBinPath);
   const archifyCliSha256 = sha256Hex(fs.readFileSync(archifyBinPath));
-  const irPath = path.join(renderDir, 'architecture.json');
-  const htmlPath = path.join(renderDir, 'call-neighborhood.html');
+  const irPath = path.join(renderDir, irFilename);
+  const htmlPath = path.join(renderDir, htmlFilename);
 
   // Verify bundle provenance fields and IR payload hash before writing
   const expectedGeneratorSha = provenanceBundle.generatorSha256;
   const expectedBoundedInputSha = provenanceBundle.boundedInputSha256;
   const expectedLedgerSha = provenanceBundle.evidenceLedgerSha256;
-  const expectedIrSha = provenanceBundle.architectureIrSha256;
+  const expectedIrSha = provenanceBundle[irShaField];
   if (!expectedGeneratorSha || !/^[0-9a-f]{64}$/.test(expectedGeneratorSha)) {
     throw new Error('Bundle is missing a valid 64-char hex generatorSha256.');
   }
   if (!expectedBoundedInputSha || !/^[0-9a-f]{64}$/.test(expectedBoundedInputSha)) {
     throw new Error('Bundle is missing a valid 64-char hex boundedInputSha256.');
   }
-  const actualIrShaBefore = sha256Hex(architectureIrText);
+  if (!expectedIrSha || !/^[0-9a-f]{64}$/.test(expectedIrSha)) {
+    throw new Error(`Bundle is missing a valid 64-char hex ${irShaField}.`);
+  }
+  const actualIrShaBefore = sha256Hex(irText);
   if (actualIrShaBefore !== expectedIrSha) {
     throw new Error(`Bundle IR digest mismatch before render: expected ${expectedIrSha}, got ${actualIrShaBefore}.`);
   }
 
-  fs.writeFileSync(irPath, architectureIrText, 'utf8');
+  fs.writeFileSync(irPath, irText, 'utf8');
 
   // 1. Validate with layout
   const validateResult = runArchifyCli(
     archifyBinPath,
-    ['validate', 'architecture', irPath, '--json', '--with-layout', '--quality', qualityProfile],
+    ['validate', diagramType, irPath, '--json', '--with-layout', '--quality', qualityProfile],
     renderDir,
   );
   const validateReceipt = validateResult.stdout.trim()
@@ -102,7 +113,7 @@ export function renderWithArchify({
     archifyBinPath,
     [
       'finalize',
-      'architecture',
+      diagramType,
       irPath,
       htmlPath,
       '--quality',
@@ -138,15 +149,22 @@ export function renderWithArchify({
   }
 
   if (!fs.existsSync(htmlPath)) {
-    throw new Error('Archify finalize exited 0 but did not produce call-neighborhood.html.');
+    throw new Error(`Archify finalize exited 0 but did not produce ${htmlFilename}.`);
   }
 
   const htmlBytes = fs.readFileSync(htmlPath);
+  const htmlText = htmlBytes.toString('utf8');
+  for (const forbidden of forbiddenHtmlSubstrings) {
+    if (htmlText.includes(forbidden)) {
+      throw new Error(`Refused: delivered HTML contains forbidden misleading label "${forbidden}".`);
+    }
+  }
   const htmlSha256 = sha256Hex(htmlBytes);
 
   const runRecord = {
     schemaVersion: 'tracemap-archify-run-record/1',
     note: 'Execution metadata and rendered HTML digests are kept separate from deterministic IR and evidence-ledger artifacts.',
+    diagramType,
     generatorSha256: expectedGeneratorSha,
     boundedInputSha256: expectedBoundedInputSha,
     evidenceLedgerSha256: expectedLedgerSha,
@@ -165,7 +183,7 @@ export function renderWithArchify({
     finalizeStatus: finalizeReceipt?.status || 'ok',
     finalizeGates: finalizeReceipt?.gates || null,
     deliveredHtml: {
-      relativePath: 'render/call-neighborhood.html',
+      relativePath: `render/${htmlFilename}`,
       sha256: htmlSha256,
       bytes: htmlBytes.byteLength,
     },
@@ -183,4 +201,27 @@ export function renderWithArchify({
     validateReceipt,
     finalizeReceipt,
   };
+}
+
+/**
+ * Backward-compatible Architecture v1 wrapper used by Proof #1.
+ */
+export function renderWithArchify({
+  outDir,
+  provenanceBundle,
+  architectureIrText,
+  archifyBinPath,
+  qualityProfile = 'showcase',
+}) {
+  return renderDiagramWithArchify({
+    outDir,
+    provenanceBundle,
+    diagramType: 'architecture',
+    irText: architectureIrText,
+    irShaField: 'architectureIrSha256',
+    irFilename: 'architecture.json',
+    htmlFilename: 'call-neighborhood.html',
+    archifyBinPath,
+    qualityProfile,
+  });
 }
