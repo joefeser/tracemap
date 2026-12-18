@@ -224,6 +224,30 @@ export function projectNativeSqlScan(evidence, options = {}) {
     (a, b) => b.candidates.length - a.candidates.length || ordinalCompare(a.key, b.key),
   );
 
+  // Precompute ambiguity guards for method-level dynamic-SQL fallback so a gap
+  // never attaches across multiple dynamic groups in one method or across two
+  // same-named methods/overloads in the same file.
+  const dynamicOpGroupsByMethodKey = new Map();
+  const dynamicCallersByMethodKey = new Map();
+  for (const group of allOpGroups) {
+    if (group.cmdAvail !== 'dynamic') continue;
+    for (const c of group.candidates) {
+      const callerMethod = simpleMethodNameOnly(c.properties.sourceSymbolDisplayName);
+      if (!callerMethod) continue;
+      const methodKey = `${c.evidence.filePath || ''}|${callerMethod}`;
+      if (!dynamicOpGroupsByMethodKey.has(methodKey)) {
+        dynamicOpGroupsByMethodKey.set(methodKey, new Set());
+      }
+      dynamicOpGroupsByMethodKey.get(methodKey).add(group.key);
+      if (!dynamicCallersByMethodKey.has(methodKey)) {
+        dynamicCallersByMethodKey.set(methodKey, new Set());
+      }
+      dynamicCallersByMethodKey
+        .get(methodKey)
+        .add(c.properties.sourceSymbolDisplayName || methodKey);
+    }
+  }
+
   // Budget remaining nodes across Stage 1 (operations) and Stage 0 (sources/callers).
   // Archify dataflow v1 enforces row indices 0..4 (max 5 nodes per stage).
   const reservedStage2 = stage2Nodes.length;
@@ -450,10 +474,23 @@ export function projectNativeSqlScan(evidence, options = {}) {
     for (const group of selectedOpGroups) {
       const opNodeId = opNodeIdByKey.get(group.key);
       const pairedTargetGaps = [];
+      const seenTargetGapIds = new Set();
       for (const c of group.candidates) {
         const key = `${c.evidence.filePath || ''}:${c.evidence.startLine ?? 0}`;
         const matches = targetGapBySite.get(key) || [];
-        pairedTargetGaps.push(...matches);
+        for (const g of matches) {
+          if (
+            g.properties.methodName &&
+            c.properties.methodName &&
+            g.properties.methodName !== c.properties.methodName
+          ) {
+            continue;
+          }
+          if (!seenTargetGapIds.has(g.factId)) {
+            seenTargetGapIds.add(g.factId);
+            pairedTargetGaps.push(g);
+          }
+        }
       }
       if (hasTargetUnavailableNode && pairedTargetGaps.length > 0) {
         if (flows.length >= maxFlows) {
@@ -496,8 +533,10 @@ export function projectNativeSqlScan(evidence, options = {}) {
         }
       }
       if (hasDynamicBoundaryNode && group.cmdAvail === 'dynamic') {
-        // Match dynamic-sql-boundary gaps by exact (filePath, startLine) or by
-        // (filePath, targetSymbol === caller simple method name), never whole-file.
+        // Match dynamic-sql-boundary gaps strictly by exact (filePath, startLine),
+        // falling back to (filePath, targetSymbol === callerMethod) ONLY when that
+        // (filePath, callerMethod) has a single unique caller symbol and a single
+        // dynamic operation group (never guessing across overloads or sibling ops).
         const matchedDynamicGaps = [];
         const seenGapIds = new Set();
         for (const c of group.candidates) {
@@ -511,10 +550,14 @@ export function projectNativeSqlScan(evidence, options = {}) {
           const callerMethod = simpleMethodNameOnly(c.properties.sourceSymbolDisplayName);
           if (callerMethod) {
             const methodKey = `${c.evidence.filePath || ''}|${callerMethod}`;
-            for (const g of dynamicGapByMethod.get(methodKey) || []) {
-              if (!seenGapIds.has(g.factId)) {
-                seenGapIds.add(g.factId);
-                matchedDynamicGaps.push(g);
+            const uniqueOpGroup = (dynamicOpGroupsByMethodKey.get(methodKey)?.size ?? 0) === 1;
+            const uniqueCaller = (dynamicCallersByMethodKey.get(methodKey)?.size ?? 0) === 1;
+            if (uniqueOpGroup && uniqueCaller) {
+              for (const g of dynamicGapByMethod.get(methodKey) || []) {
+                if (!seenGapIds.has(g.factId)) {
+                  seenGapIds.add(g.factId);
+                  matchedDynamicGaps.push(g);
+                }
               }
             }
           }

@@ -52,7 +52,7 @@ Bounded follow-up experiment to [ARCHIFY_PROOF_1.md](ARCHIFY_PROOF_1.md) (`#996`
 
 ## Automated Verification
 
-- Offline tests (`node --test scripts/archify-proof/test/proof1.test.mjs scripts/archify-proof/test/proof2.test.mjs`): **17 pass, 2 skipped (live Archify), 0 fail**.
-- Live Archify `v3.3.5` tests (`ARCHIFY_BIN=.../archify/bin/archify.mjs`): **19 pass, 0 fail**.
+- Offline tests (`node --test scripts/archify-proof/test/proof1.test.mjs scripts/archify-proof/test/proof2.test.mjs`): **18 pass, 2 skipped (live Archify), 0 fail**.
+- Live Archify `v3.3.5` tests (`ARCHIFY_BIN=.../archify/bin/archify.mjs`): **20 pass, 0 fail**.
 - Private-path check (`bash scripts/check-private-paths.sh`): **passed**.
 - **Scope boundary:** Proof #2 establishes technical and epistemic feasibility for SQL Data Flow v1 views; packaging, standalone repository creation, community registration, and downstream integrations remain **HOLD** pending human-review evaluation (Proof #1 Gate 5 + Proof #2 reviewer sign-off).

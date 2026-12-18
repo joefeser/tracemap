@@ -30,7 +30,7 @@
   - Synthetic compiled control `samples/dnn-sql-validation/csharp/Contracts.csproj` (`527` facts, `Level1SemanticAnalysis`)
 - Verified byte-identical `evidence-ledger.json` and `provenance-bundle.json` across fresh repeat directories for all three fixtures.
 - Verified Archify `v3.3.5` `validate`, `finalize --quality showcase`, `visual-check --require-provenance`, and Chrome `1440px` / `390px` visual inspection.
-- Verified `proof1.test.mjs` + `proof2.test.mjs`: 17/17 offline (+2 skipped), 19/19 with live `ARCHIFY_BIN`.
+- Verified `proof1.test.mjs` + `proof2.test.mjs`: 18/18 offline (+2 skipped), 20/20 with live `ARCHIFY_BIN`.
 
 ## Follow-Up / Hold Items
 

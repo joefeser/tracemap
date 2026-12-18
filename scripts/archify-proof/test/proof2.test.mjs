@@ -876,6 +876,150 @@ test('caps Stage 4 SQL table references at 5 rows and records omitted table refe
   assert.equal(ledger.omissions.omittedTableRefCount, 2);
 });
 
+test('refuses ambiguous method-fallback dynamic gaps across multiple op groups or same-named methods, and filters target gaps by methodName', () => {
+  const tmp = makeTempDir('tracemap-proof2-ambig-gaps-');
+  const scanId = 'scan-ambig-test';
+  const commitSha = 'c'.repeat(40);
+  const manifest = {
+    scanId,
+    commitSha,
+    analysisLevel: 'Level1SemanticAnalysis',
+    buildStatus: 'Succeeded',
+    remoteUrl: null,
+  };
+  const facts = [
+    {
+      factId: 'fact-repo',
+      scanId,
+      commitSha,
+      factType: 'RepoScanned',
+      evidenceTier: 'Tier2Structural',
+      ruleId: 'repo.manifest.v1',
+      evidence: { filePath: null, startLine: 0, endLine: 0, extractorId: 'm', extractorVersion: '1' },
+      properties: { fileCount: '1' },
+    },
+    // Case 1: Single method Run() with TWO distinct dynamic operation groups on L20 & L25
+    {
+      factId: 'fact-run-reader',
+      scanId,
+      commitSha,
+      factType: 'DatabaseOperationCandidate',
+      evidenceTier: 'Tier1Semantic',
+      ruleId: 'database.operation.call-pattern.v1',
+      evidence: { filePath: 'csharp/Ambig.cs', startLine: 20, endLine: 20, extractorId: 'db', extractorVersion: '1' },
+      properties: {
+        sourceSymbolDisplayName: 'void Worker.Run(string sql)',
+        methodName: 'ExecuteReader',
+        operationKind: 'select-candidate',
+        commandTypeEvidence: 'Text',
+        commandTextAvailability: 'dynamic',
+        targetIdentityStatus: 'unavailable',
+      },
+    },
+    {
+      factId: 'fact-run-scalar',
+      scanId,
+      commitSha,
+      factType: 'DatabaseOperationCandidate',
+      evidenceTier: 'Tier1Semantic',
+      ruleId: 'database.operation.call-pattern.v1',
+      evidence: { filePath: 'csharp/Ambig.cs', startLine: 20, endLine: 20, extractorId: 'db', extractorVersion: '1' },
+      properties: {
+        sourceSymbolDisplayName: 'void Worker.Run(string sql)',
+        methodName: 'ExecuteScalar',
+        operationKind: 'scalar-candidate',
+        commandTypeEvidence: 'StoredProcedure',
+        commandTextAvailability: 'dynamic',
+        targetIdentityStatus: 'unavailable',
+      },
+    },
+    // Same-line target gap explicitly names ExecuteReader -> must attach ONLY to ExecuteReader, not ExecuteScalar
+    {
+      factId: 'fact-target-reader-only',
+      scanId,
+      commitSha,
+      factType: 'AnalysisGap',
+      evidenceTier: 'Tier4Unknown',
+      ruleId: 'database.operation.call-pattern.v1',
+      evidence: { filePath: 'csharp/Ambig.cs', startLine: 20, endLine: 20, extractorId: 'db', extractorVersion: '1' },
+      properties: { classification: 'DatabaseOperationTargetUnavailable', methodName: 'ExecuteReader' },
+    },
+    // Dynamic gap at L18 with targetSymbol=Run must NOT attach via method fallback because Run has 2 dynamic op groups
+    {
+      factId: 'fact-dyn-run-ambig',
+      scanId,
+      commitSha,
+      factType: 'AnalysisGap',
+      evidenceTier: 'Tier4Unknown',
+      ruleId: 'database.sql.text.v1',
+      evidence: { filePath: 'csharp/Ambig.cs', startLine: 18, endLine: 18, extractorId: 'sql', extractorVersion: '1' },
+      properties: { gapKind: 'dynamic-sql-boundary', targetSymbol: 'Run' },
+    },
+    // Case 2: Two different types with same method name Exec in the same file
+    {
+      factId: 'fact-typea-exec',
+      scanId,
+      commitSha,
+      factType: 'DatabaseOperationCandidate',
+      evidenceTier: 'Tier1Semantic',
+      ruleId: 'database.operation.call-pattern.v1',
+      evidence: { filePath: 'csharp/Ambig.cs', startLine: 50, endLine: 50, extractorId: 'db', extractorVersion: '1' },
+      properties: {
+        sourceSymbolDisplayName: 'int TypeA.Exec(string sql)',
+        methodName: 'ExecuteNonQuery',
+        operationKind: 'execute-candidate',
+        commandTypeEvidence: 'Text',
+        commandTextAvailability: 'dynamic',
+        targetIdentityStatus: 'unavailable',
+      },
+    },
+    {
+      factId: 'fact-typeb-exec',
+      scanId,
+      commitSha,
+      factType: 'DatabaseOperationCandidate',
+      evidenceTier: 'Tier1Semantic',
+      ruleId: 'database.operation.call-pattern.v1',
+      evidence: { filePath: 'csharp/Ambig.cs', startLine: 70, endLine: 70, extractorId: 'db', extractorVersion: '1' },
+      properties: {
+        sourceSymbolDisplayName: 'int TypeB.Exec(string sql)',
+        methodName: 'ExecuteNonQuery',
+        operationKind: 'execute-candidate',
+        commandTypeEvidence: 'Text',
+        commandTextAvailability: 'dynamic',
+        targetIdentityStatus: 'unavailable',
+      },
+    },
+    {
+      factId: 'fact-dyn-exec-ambig',
+      scanId,
+      commitSha,
+      factType: 'AnalysisGap',
+      evidenceTier: 'Tier4Unknown',
+      ruleId: 'database.sql.text.v1',
+      evidence: { filePath: 'csharp/Ambig.cs', startLine: 48, endLine: 48, extractorId: 'sql', extractorVersion: '1' },
+      properties: { gapKind: 'dynamic-sql-boundary', targetSymbol: 'Exec' },
+    },
+  ];
+
+  const { scanDir } = writeNativeScanFixture(path.join(tmp, 'scan'), { manifest, facts });
+  const outDir = path.join(tmp, 'out');
+  generateSqlProofArtifacts({ mode: 'native-scan', scanDir, outDir });
+
+  const ledger = JSON.parse(fs.readFileSync(path.join(outDir, 'evidence-ledger.json'), 'utf8'));
+  // Ambiguous dynamic gaps stay at scope level; zero false per-operation dynamic edges
+  const dynEdges = ledger.edges.filter((e) => e.relationship === 'dynamic-sql-boundary-gap');
+  assert.equal(dynEdges.length, 0);
+  assert.equal(ledger.scopeGaps.dynamicSqlBoundaryCount, 2);
+  // Same-line target gap attaches ONLY to ExecuteReader (1 edge, not 2)
+  const targetEdges = ledger.edges.filter((e) => e.relationship === 'paired-target-unavailable-gap');
+  assert.equal(targetEdges.length, 1);
+  assert.deepEqual(
+    targetEdges[0].sites.map((s) => s.factId),
+    ['fact-target-reader-only'],
+  );
+});
+
 test(
   'live Archify v3.3.5 showcase validate + finalize passes for both native-scan and source-binding without async batch',
   { skip: !ARCHIFY_BIN },
