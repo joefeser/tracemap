@@ -32,6 +32,7 @@ const RETAINED_SQL_FACT_TYPES = new Set([
   'RepoScanned',
   'FileInventoried',
   'MethodDeclared',
+  'PropertyDeclared',
   'DatabaseOperationCandidate',
   'SqlCommandDetected',
   'SqlTextUsed',

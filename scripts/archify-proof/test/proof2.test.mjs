@@ -842,12 +842,12 @@ test('records flow-cap omissions and isolates dynamic-sql-boundary gaps by call-
     ['fact-gap-dyn-a'],
   );
 
-  // Flow cap truncation must record omitted flows explicitly
+  // Flow cap truncation must record omitted flows explicitly (src->op_2 + op_1->dyn + op_2->dyn = 3 omitted)
   const outCapped = path.join(tmp, 'out-capped');
   generateSqlProofArtifacts({ mode: 'native-scan', scanDir, outDir: outCapped, maxFlows: 1 });
   const ledgerCapped = JSON.parse(fs.readFileSync(path.join(outCapped, 'evidence-ledger.json'), 'utf8'));
   assert.equal(ledgerCapped.dataflowIr.flowCount, 1);
-  assert.equal(ledgerCapped.omissions.omittedFlowCount, 2);
+  assert.equal(ledgerCapped.omissions.omittedFlowCount, 3);
 });
 
 test('caps Stage 4 SQL table references at 5 rows and records omitted table references', () => {
@@ -1042,9 +1042,15 @@ test('refuses ambiguous method-fallback dynamic gaps across multiple op groups o
   generateSqlProofArtifacts({ mode: 'native-scan', scanDir, outDir });
 
   const ledger = JSON.parse(fs.readFileSync(path.join(outDir, 'evidence-ledger.json'), 'utf8'));
-  // Ambiguous dynamic gaps stay at scope level; zero false per-operation dynamic edges
-  const dynEdges = ledger.edges.filter((e) => e.relationship === 'dynamic-sql-boundary-gap');
-  assert.equal(dynEdges.length, 0);
+  // Ambiguous dynamic-sql-boundary gaps stay at scope level (never cross-attached to another overload/op);
+  // dynamic operations without a unique span match still get dynamic-command-text-unjoined backed ONLY by their own candidate factId.
+  const dynBoundaryEdges = ledger.edges.filter((e) => e.relationship === 'dynamic-sql-boundary-gap');
+  assert.equal(dynBoundaryEdges.length, 0);
+  const dynFallbackEdges = ledger.edges.filter((e) => e.relationship === 'dynamic-command-text-unjoined');
+  assert.equal(dynFallbackEdges.length, 3);
+  for (const edge of dynFallbackEdges) {
+    assert.ok(edge.sites.every((s) => s.factId !== 'fact-dyn-run-ambig' && s.factId !== 'fact-dyn-overload-int-only'));
+  }
   assert.equal(ledger.scopeGaps.dynamicSqlBoundaryCount, 2);
   // Same-line target gap attaches ONLY to ExecuteReader (1 edge, not 2)
   const targetEdges = ledger.edges.filter((e) => e.relationship === 'paired-target-unavailable-gap');
@@ -1052,6 +1058,116 @@ test('refuses ambiguous method-fallback dynamic gaps across multiple op groups o
   assert.deepEqual(
     targetEdges[0].sites.map((s) => s.factId),
     ['fact-target-reader-only'],
+  );
+});
+
+test('supports constructor-scoped dynamic SQL (own witness) and PropertyDeclared enclosing-span dynamic gaps', () => {
+  const tmp = makeTempDir('tracemap-proof2-ctor-prop-');
+  const scanId = 'scan-ctor-prop';
+  const commitSha = 'd'.repeat(40);
+  const manifest = {
+    scanId,
+    commitSha,
+    analysisLevel: 'Level1SemanticAnalysis',
+    buildStatus: 'Succeeded',
+    remoteUrl: null,
+  };
+  const facts = [
+    {
+      factId: 'fact-repo',
+      scanId,
+      commitSha,
+      factType: 'RepoScanned',
+      evidenceTier: 'Tier2Structural',
+      ruleId: 'repo.manifest.v1',
+      evidence: { filePath: null, startLine: 0, endLine: 0, extractorId: 'm', extractorVersion: '1' },
+      properties: { fileCount: '1' },
+    },
+    // Constructor has NO MethodDeclared fact; gap on L10, candidate on L12 -> gets dynamic-command-text-unjoined (not dropped!)
+    {
+      factId: 'fact-ctor-op',
+      scanId,
+      commitSha,
+      factType: 'DatabaseOperationCandidate',
+      evidenceTier: 'Tier1Semantic',
+      ruleId: 'database.operation.call-pattern.v1',
+      evidence: { filePath: 'csharp/Members.cs', startLine: 12, endLine: 12, extractorId: 'db', extractorVersion: '1' },
+      properties: {
+        sourceSymbolDisplayName: 'Members.Members(string sql)',
+        methodName: 'ExecuteNonQuery',
+        operationKind: 'execute-candidate',
+        commandTypeEvidence: 'Text',
+        commandTextAvailability: 'dynamic',
+        targetIdentityStatus: 'unavailable',
+      },
+    },
+    {
+      factId: 'fact-ctor-gap',
+      scanId,
+      commitSha,
+      factType: 'AnalysisGap',
+      evidenceTier: 'Tier4Unknown',
+      ruleId: 'database.sql.text.v1',
+      evidence: { filePath: 'csharp/Members.cs', startLine: 10, endLine: 10, extractorId: 'sql', extractorVersion: '1' },
+      properties: { gapKind: 'dynamic-sql-boundary', targetSymbol: '.ctor' },
+    },
+    // Property has PropertyDeclared L20..L28 -> gap on L22 matches candidate on L25 cleanly!
+    {
+      factId: 'fact-prop-decl',
+      scanId,
+      commitSha,
+      factType: 'PropertyDeclared',
+      evidenceTier: 'Tier3SyntaxOrTextual',
+      ruleId: 'csharp.syntax.declarations.v1',
+      evidence: { filePath: 'csharp/Members.cs', startLine: 20, endLine: 28, extractorId: 'syn', extractorVersion: '1' },
+      properties: { name: 'DynamicCount' },
+    },
+    {
+      factId: 'fact-prop-op',
+      scanId,
+      commitSha,
+      factType: 'DatabaseOperationCandidate',
+      evidenceTier: 'Tier1Semantic',
+      ruleId: 'database.operation.call-pattern.v1',
+      evidence: { filePath: 'csharp/Members.cs', startLine: 25, endLine: 25, extractorId: 'db', extractorVersion: '1' },
+      properties: {
+        sourceSymbolDisplayName: 'int Members.DynamicCount',
+        methodName: 'ExecuteScalar',
+        operationKind: 'scalar-candidate',
+        commandTypeEvidence: 'StoredProcedure',
+        commandTextAvailability: 'dynamic',
+        targetIdentityStatus: 'unavailable',
+      },
+    },
+    {
+      factId: 'fact-prop-gap',
+      scanId,
+      commitSha,
+      factType: 'AnalysisGap',
+      evidenceTier: 'Tier4Unknown',
+      ruleId: 'database.sql.text.v1',
+      evidence: { filePath: 'csharp/Members.cs', startLine: 22, endLine: 22, extractorId: 'sql', extractorVersion: '1' },
+      properties: { gapKind: 'dynamic-sql-boundary', targetSymbol: 'DynamicCount' },
+    },
+  ];
+
+  const { scanDir } = writeNativeScanFixture(path.join(tmp, 'scan'), { manifest, facts });
+  const outDir = path.join(tmp, 'out');
+  generateSqlProofArtifacts({ mode: 'native-scan', scanDir, outDir });
+  const ledger = JSON.parse(fs.readFileSync(path.join(outDir, 'evidence-ledger.json'), 'utf8'));
+
+  const propEdge = ledger.edges.find((e) => e.relationship === 'dynamic-sql-boundary-gap');
+  assert.ok(propEdge, 'PropertyDeclared enclosing span should match fact-prop-gap');
+  assert.deepEqual(
+    propEdge.sites.map((s) => s.factId),
+    ['fact-prop-gap'],
+  );
+
+  const ctorEdge = ledger.edges.find((e) => e.relationship === 'dynamic-command-text-unjoined');
+  assert.ok(ctorEdge, 'Constructor dynamic op should retain gap_dynamic_sql edge backed by its own candidate witness');
+  assert.deepEqual(
+    ctorEdge.sites.map((s) => s.factId),
+    ['fact-ctor-op'],
   );
 });
 

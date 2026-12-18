@@ -91,23 +91,23 @@ export function projectNativeSqlScan(evidence, options = {}) {
     );
 
   const allGaps = evidence.facts.filter((f) => f.factType === 'AnalysisGap');
-  const methodDeclarations = evidence.facts.filter(
+  const memberDeclarations = evidence.facts.filter(
     (f) =>
-      f.factType === 'MethodDeclared' &&
+      (f.factType === 'MethodDeclared' || f.factType === 'PropertyDeclared') &&
       f.evidence.filePath &&
       f.evidence.startLine != null &&
       f.evidence.endLine != null &&
       f.evidence.endLine >= f.evidence.startLine,
   );
-  const methodDeclsByFile = new Map();
-  for (const m of methodDeclarations) {
+  const memberDeclsByFile = new Map();
+  for (const m of memberDeclarations) {
     const fp = m.evidence.filePath;
-    if (!methodDeclsByFile.has(fp)) methodDeclsByFile.set(fp, []);
-    methodDeclsByFile.get(fp).push(m);
+    if (!memberDeclsByFile.has(fp)) memberDeclsByFile.set(fp, []);
+    memberDeclsByFile.get(fp).push(m);
   }
-  function findUniqueEnclosingMethodSpan(filePath, line, expectedName) {
+  function findUniqueEnclosingMemberSpan(filePath, line, expectedName) {
     if (!filePath || line == null) return null;
-    const candidates = (methodDeclsByFile.get(filePath) || []).filter((m) => {
+    const candidates = (memberDeclsByFile.get(filePath) || []).filter((m) => {
       if (line < m.evidence.startLine || line > m.evidence.endLine) return false;
       if (expectedName && m.properties.name && m.properties.name !== expectedName) return false;
       return true;
@@ -155,7 +155,7 @@ export function projectNativeSqlScan(evidence, options = {}) {
     if (!dynamicGapBySite.has(siteKey)) dynamicGapBySite.set(siteKey, []);
     dynamicGapBySite.get(siteKey).push(g);
     if (g.properties.targetSymbol && g.evidence.filePath && g.evidence.startLine != null) {
-      const spanKey = findUniqueEnclosingMethodSpan(
+      const spanKey = findUniqueEnclosingMemberSpan(
         g.evidence.filePath,
         g.evidence.startLine,
         g.properties.targetSymbol,
@@ -181,6 +181,9 @@ export function projectNativeSqlScan(evidence, options = {}) {
   let hasTargetUnavailableNode = false;
   let hasDynamicBoundaryNode = false;
 
+  const hasDynamicCandidates = dbCandidates.some(
+    (c) => c.properties.commandTextAvailability === 'dynamic',
+  );
   if (hasSemanticOps) {
     if (targetUnavailableGaps.length > 0) {
       hasTargetUnavailableNode = true;
@@ -195,16 +198,20 @@ export function projectNativeSqlScan(evidence, options = {}) {
         evidenceFactIds: targetUnavailableGaps.map((g) => g.factId).sort(ordinalCompare),
       });
     }
-    if (dynamicSqlGaps.length > 0) {
+    if (dynamicSqlGaps.length > 0 || hasDynamicCandidates) {
       hasDynamicBoundaryNode = true;
+      const dynGapLabel =
+        dynamicSqlGaps.length > 0
+          ? `${dynamicSqlGaps.length} non-literal SQL gap${dynamicSqlGaps.length === 1 ? '' : 's'}`
+          : 'dynamic commandText op';
       stage2Nodes.push({
         id: 'gap_dynamic_sql',
         stage: 2,
         type: 'security',
         label: clampText('[T4] Dynamic SQL Gap', 24),
-        sublabel: clampText(`${dynamicSqlGaps.length} non-literal SQL gaps`, 36),
+        sublabel: clampText(dynGapLabel, 36),
         explanation:
-          'TraceMap emitted dynamic-sql-boundary (Tier4Unknown, database.sql.text.v1) for non-literal SQL arguments passed through wrappers.',
+          'Dynamic SQL boundary (Tier4Unknown): backed by span-matched dynamic-sql-boundary gaps when uniquely joinable, or directly by DatabaseOperationCandidate commandTextAvailability="dynamic" for constructors/ambiguous spans.',
         evidenceFactIds: dynamicSqlGaps.map((g) => g.factId).sort(ordinalCompare),
       });
     }
@@ -278,7 +285,7 @@ export function projectNativeSqlScan(evidence, options = {}) {
     for (const c of group.candidates) {
       const callerMethod = simpleMethodNameOnly(c.properties.sourceSymbolDisplayName);
       if (!callerMethod) continue;
-      const spanKey = findUniqueEnclosingMethodSpan(
+      const spanKey = findUniqueEnclosingMemberSpan(
         c.evidence.filePath,
         c.evidence.startLine,
         callerMethod,
@@ -592,7 +599,7 @@ export function projectNativeSqlScan(evidence, options = {}) {
           }
           const callerMethod = simpleMethodNameOnly(c.properties.sourceSymbolDisplayName);
           if (callerMethod) {
-            const spanKey = findUniqueEnclosingMethodSpan(
+            const spanKey = findUniqueEnclosingMemberSpan(
               c.evidence.filePath,
               c.evidence.startLine,
               callerMethod,
@@ -647,6 +654,49 @@ export function projectNativeSqlScan(evidence, options = {}) {
                 endLine: g.evidence.endLine,
                 gapKind: g.properties.gapKind || null,
                 dynamicReason: g.properties.dynamicReason || null,
+              })),
+            });
+          }
+        } else {
+          // For constructors or ambiguous member spans where no dynamic-sql-boundary
+          // AnalysisGap can be unambiguously joined, emit the dynamic-SQL boundary edge
+          // backed strictly by the candidate's own commandTextAvailability="dynamic"
+          // witness (never borrowing an unjoined gap from another overload or sibling).
+          if (flows.length >= maxFlows) {
+            omittedFlows.push({
+              from: opNodeId,
+              to: 'gap_dynamic_sql',
+              tier: 'Tier4Unknown',
+              relationship: 'dynamic-command-text-unjoined',
+              reason: 'max-flows-cap',
+              factIds: group.candidates.map((c) => c.factId).sort(ordinalCompare),
+            });
+          } else {
+            edgeSeq += 1;
+            const edgeKey = `E${edgeSeq}`;
+            flows.push({
+              id: `flow_${edgeKey.toLowerCase()}`,
+              from: opNodeId,
+              to: 'gap_dynamic_sql',
+              label: `[T4] ${edgeKey}`,
+              classification: 'dynamic cmdText',
+              variant: 'security',
+            });
+            ledgerEdges.push({
+              edgeKey,
+              flowId: `flow_${edgeKey.toLowerCase()}`,
+              from: opNodeId,
+              to: 'gap_dynamic_sql',
+              tier: 'Tier4Unknown',
+              relationship: 'dynamic-command-text-unjoined',
+              sites: group.candidates.map((c) => ({
+                factId: c.factId,
+                ruleId: c.ruleId,
+                evidenceTier: c.evidenceTier,
+                filePath: c.evidence.filePath,
+                startLine: c.evidence.startLine,
+                endLine: c.evidence.endLine,
+                commandTextAvailability: c.properties.commandTextAvailability || 'dynamic',
               })),
             });
           }
