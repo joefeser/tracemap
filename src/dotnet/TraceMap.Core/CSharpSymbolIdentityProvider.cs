@@ -73,9 +73,9 @@ public static class CSharpSymbolIdentityProvider
 
     private static string CreateMethodId(IMethodSymbol method)
     {
-        // Identify the declaration even for constructed calls and reduced extensions.
+        // Normalize method arguments but retain type substitutions on the receiver.
         // Every method gets the marker: an old by-ref key also named its value overload.
-        method = method.OriginalDefinition;
+        method = method.ConstructedFrom;
         var containingTypeId = method.ContainingType is null ? string.Empty : CreateNamedTypeId(method.ContainingType);
         var parameterTypes = string.Join(",", method.Parameters.Select(parameter => $"{parameter.RefKind}:{TypeKey(parameter.Type)}"));
         var returnType = method.ReturnsVoid ? "void" : TypeKey(method.ReturnType);

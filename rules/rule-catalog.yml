@@ -4676,7 +4676,7 @@ rules:
     emits:
       - CallEdge
     limitations:
-      - Milestone 17 uses v2 C# declaration IDs with method arity and parameter passing modes. Rescan historical inputs before comparing identities. Constructed calls share their declaration key.
+      - Milestone 17 uses v2 C# declaration IDs with method arity and parameter passing modes. Rescan historical inputs before comparing identities. Method type arguments normalize on the selected receiver.
       - Invocation occurrence IDs identify UTF-16 spans within a source snapshot. They are not stable across edits or evidence of runtime execution.
       - Requires project load and enough references to resolve method symbols.
       - Does not model runtime polymorphism, delegate invocation targets, event subscribers, reflection, or async continuation flow.

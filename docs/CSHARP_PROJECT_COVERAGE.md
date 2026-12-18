@@ -136,7 +136,9 @@ counted separately. Workspace diagnostics can still reduce scan coverage.
 The Roslyn provider now writes `csharp method v2` IDs. The declaration key
 includes the assembly-qualified containing type, metadata name, method arity,
 ordered passing modes and parameter types, and return type. Reduced extensions
-and constructed calls use the original declaration. A call to `Pick<int>(T)`
+and generic calls use the method definition on the selected receiver type.
+Receiver substitutions such as `Nested<int>.Take(int)` remain distinct from
+`Nested<string>.Take(string)`. A call to `Pick<int>(T)`
 and one to `Pick<string>(T)` can therefore have the same declaration ID.
 Keep the call-site span and occurrence ID for each use. This key neither
 identifies a runtime dispatch target nor promises stability across assembly
