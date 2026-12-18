@@ -34,13 +34,13 @@ All three public synthetic TraceMap Web Forms fixtures were scanned cleanly in i
 
 ### Verified Replay Digests
 
-`generatorSha256` (all three runs): `9abf53a35e669f72072be08d76ab3ad9f7449920fdb4d82f660546dbae6e46bb`
+`generatorSha256` (all three runs): `d97767d0446daf73054705b48d17219c0125221938454e1ad667d655eca31229`
 
 | Fixture | `fixtureDigest` | `boundedInputSha256` | `dataflowIrSha256` | `explainerMarkdownSha256` |
 | --- | --- | --- | --- | --- |
-| `webforms-reading-room` | `4e769c84540c…` | `0ae489c9e12b…` | `d8d2fca189d3…` | `5fca0de56b1c…` |
-| `vb-webforms-sample` | `66ce8592e427…` | `534f0bd8debf…` | `fb2cfdfd4014…` | `0c8a76b481cc…` |
-| `webforms-service-post` | `2e7403adc01b…` | `5e32beaaa230…` | `3766077b9f48…` | `bfecca68bdf4…` |
+| `webforms-reading-room` | `4e769c84540c…` | `01cd976087f6…` | `0324c027c6bf…` | `5fca0de56b1c…` |
+| `vb-webforms-sample` | `66ce8592e427…` | `f11749f7e6a2…` | `e5e674aa6582…` | `cecef8ded879…` |
+| `webforms-service-post` | `2e7403adc01b…` | `b50e1c755844…` | `3766077b9f48…` | `bfecca68bdf4…` |
 
 All three runs verified:
 - Zero input byte mutation on both `render/slice-dataflow.json` and `render/slice-explainer.archify.md` (`autoRepair` refused).
@@ -78,8 +78,8 @@ During initial live `--browser-check` validation on `webforms-reading-room`, a 5
 
 Run locally on pinned Node `v24.22.1`:
 
-- **Offline suite (`proof1.test.mjs` + `proof2.test.mjs` + `proof3.test.mjs`):** `26/26` passing (`3` live Archify tests skipped cleanly when `ARCHIFY_BIN` is unset).
-- **Live Archify `v3.3.5` suite (`ARCHIFY_BIN=.../archify.mjs`):** `29/29` passing (`0` failed, `0` skipped), including live Proof #3 Data Flow v1 + Explainer v1 (`--browser-check`), input immutability, zero `"async batch"` string check, and tamper detection.
+- **Offline suite (`proof1.test.mjs` + `proof2.test.mjs` + `proof3.test.mjs`):** `28/28` passing (`3` live Archify tests skipped cleanly when `ARCHIFY_BIN` is unset).
+- **Live Archify `v3.3.5` suite (`ARCHIFY_BIN=.../archify.mjs`):** `31/31` passing (`0` failed, `0` skipped), including live Proof #3 Data Flow v1 + Explainer v1 (`--browser-check`), input immutability, zero `"async batch"` string check, and tamper detection.
 
 ## 7. Next Gate (Still On Hold)
 

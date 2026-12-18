@@ -96,7 +96,7 @@ function makeReadingRoomLikePacket(overrides = {}) {
         chainId: 'chain-preview-order',
         repo: 'webforms-reading-room',
         surfaceId: 'webforms-surface:webforms-reading-room:Shelves.aspx',
-        eventSourceId: 'webforms-surface:webforms-reading-room:Shelves.aspx',
+        eventSourceId: 'webforms-client-http:preview-order',
         handlerId:
           'visualbasic method visualbasic%20type%20ReadingRoom%25400.0.0.0%20ReadingRoom.PreviewOrder ProcessRequest(unknown%3AHttpContext)->void',
         classification: 'client-http-to-ashx-handler',
@@ -110,6 +110,7 @@ function makeReadingRoomLikePacket(overrides = {}) {
         ],
         evidenceTiers: ['Tier1Semantic', 'Tier3SyntaxOrTextual'],
         evidence: [
+          makeEv('fact-cb-1', 'legacy.webforms.inline-client-http-request.v1', 'Tier3SyntaxOrTextual', 'Shelves.aspx', 32, 35),
           makeEv('fact-handler-1', 'legacy.webforms.client-http-handler-resolution.v1', 'Tier1Semantic', 'PreviewOrder.vb', 7, 18),
         ],
         callEvidence: [
@@ -675,15 +676,265 @@ test('Proof 3 fails closed on non-local-only claimLevel, duplicate JSON keys, mi
     /digest mismatch/i,
   );
 
-  // 5. Machine-local filePath in surface evidence
+  // 5. Machine-local/absolute filePath in surface evidence
   const leaky = makeReadingRoomLikePacket();
-  leaky.surfaces[0].evidence.filePath = '/Users/someone/secret/Shelves.aspx';
+  leaky.surfaces[0].evidence.filePath = '/opt/private/Shelves.aspx';
   const pLeaky = path.join(dir, 'leaky.json');
   fs.writeFileSync(pLeaky, JSON.stringify(leaky), 'utf8');
   assert.throws(
     () => generateWebFormsProofArtifacts({ packetJsonPath: pLeaky, outDir: path.join(dir, 'o5') }),
     /absolute path refused/i,
   );
+
+  // 6. Non-boolean summary.truncated (e.g. string "false") fails closed instead of coercing to true
+  const badTrunc = makeReadingRoomLikePacket();
+  badTrunc.summary.truncated = 'false';
+  const pBadTrunc = path.join(dir, 'bad-trunc.json');
+  fs.writeFileSync(pBadTrunc, JSON.stringify(badTrunc), 'utf8');
+  assert.throws(
+    () => generateWebFormsProofArtifacts({ packetJsonPath: pBadTrunc, outDir: path.join(dir, 'o6') }),
+    /summary\.truncated: expected JSON boolean/i,
+  );
+
+  // 7. Absent summary.truncated stays legacy-compatible as unknown (not coerced to false or true)
+  const absentTrunc = makeReadingRoomLikePacket();
+  delete absentTrunc.summary.truncated;
+  const pAbsentTrunc = path.join(dir, 'absent-trunc.json');
+  fs.writeFileSync(pAbsentTrunc, JSON.stringify(absentTrunc), 'utf8');
+  const outAbsent = path.join(dir, 'o7');
+  generateWebFormsProofArtifacts({ packetJsonPath: pAbsentTrunc, outDir: outAbsent });
+  const bundleAbsent = JSON.parse(fs.readFileSync(path.join(outAbsent, 'provenance-bundle.json'), 'utf8'));
+  assert.ok(bundleAbsent.explainerMarkdown.includes('| Truncated | `unknown (omitted in packet)` |'));
+});
+
+test('Proof 3 matches HTTP behaviors strictly by evidence factId, scopes mutations by surface, and resolves unresolved chains per source', () => {
+  const dir = makeTempDir();
+
+  // A) Mixed surface with 2 HTTP requests + 1 Page_Load + 1 unmatched HTTP chain
+  const mixed = makeReadingRoomLikePacket();
+  mixed.surfaces[0].compositionTargetIds = [];
+  mixed.clientBehaviorInventory.push({
+    clientBehaviorId: 'cb-http-2',
+    repo: 'webforms-reading-room',
+    surfaceId: 'webforms-surface:webforms-reading-room:Shelves.aspx',
+    behaviorKind: 'client-http-request',
+    targetResolution: 'unique-repository-handler-file',
+    safeMetadata: {
+      httpMethod: 'POST',
+      endpointDeclarationFile: 'SaveOrder.ashx',
+      clientEventName: 'not-applicable',
+    },
+    evidence: makeEv('fact-cb-http-2', 'legacy.webforms.inline-client-http-request.v1', 'Tier3SyntaxOrTextual', 'Shelves.aspx', 38, 39),
+  });
+  mixed.eventChains.push(
+    {
+      chainId: 'chain-save-order',
+      repo: 'webforms-reading-room',
+      surfaceId: 'webforms-surface:webforms-reading-room:Shelves.aspx',
+      eventSourceId: 'webforms-client-http:save-order',
+      handlerId:
+        'visualbasic method visualbasic%20type%20ReadingRoom%25400.0.0.0%20ReadingRoom.SaveOrder ProcessSave(unknown%3AHttpContext)->void',
+      classification: 'client-http-to-ashx-handler',
+      traversalObservation: { stopState: 'no-observed-downstream-edge' },
+      ruleIds: ['legacy.webforms.inline-client-http-request.v1', 'legacy.webforms.client-http-handler-resolution.v1'],
+      evidenceTiers: ['Tier1Semantic', 'Tier3SyntaxOrTextual'],
+      evidence: [
+        makeEv('fact-cb-http-2', 'legacy.webforms.inline-client-http-request.v1', 'Tier3SyntaxOrTextual', 'Shelves.aspx', 38, 39),
+        makeEv('fact-handler-save', 'legacy.webforms.client-http-handler-resolution.v1', 'Tier1Semantic', 'SaveOrder.vb', 5, 12),
+      ],
+      callEvidence: [],
+    },
+    {
+      chainId: 'chain-page-load',
+      repo: 'webforms-reading-room',
+      surfaceId: 'webforms-surface:webforms-reading-room:Shelves.aspx',
+      eventSourceId: 'webforms-surface:webforms-reading-room:Shelves.aspx',
+      handlerId:
+        'visualbasic method visualbasic%20type%20ReadingRoom%25400.0.0.0%20ReadingRoom.Shelves Page_Load(unknown%3AObject)->void',
+      classification: 'server-lifecycle-handler',
+      traversalObservation: { stopState: 'no-observed-downstream-edge' },
+      ruleIds: ['legacy.webforms.handler-resolution.v1'],
+      evidenceTiers: ['Tier1Semantic'],
+      evidence: [
+        makeEv('fact-handler-load', 'legacy.webforms.handler-resolution.v1', 'Tier1Semantic', 'Shelves.aspx.vb', 12, 16),
+      ],
+      callEvidence: [],
+    },
+    {
+      chainId: 'chain-unmatched-http',
+      repo: 'webforms-reading-room',
+      surfaceId: 'webforms-surface:webforms-reading-room:Shelves.aspx',
+      eventSourceId: 'webforms-client-http:unlinked',
+      handlerId:
+        'visualbasic method visualbasic%20type%20ReadingRoom%25400.0.0.0%20ReadingRoom.Other RunUnlinked(unknown%3AHttpContext)->void',
+      classification: 'client-http-to-ashx-handler',
+      traversalObservation: { stopState: 'no-observed-downstream-edge' },
+      ruleIds: ['legacy.webforms.client-http-handler-resolution.v1'],
+      evidenceTiers: ['Tier1Semantic'],
+      evidence: [
+        makeEv('fact-handler-unlinked', 'legacy.webforms.client-http-handler-resolution.v1', 'Tier1Semantic', 'Other.vb', 3, 9),
+      ],
+      callEvidence: [],
+    },
+  );
+  mixed.summary.clientBehaviorCount = 3;
+  mixed.summary.eventChainCount = 4;
+
+  const pMixed = path.join(dir, 'mixed.json');
+  fs.writeFileSync(pMixed, JSON.stringify(mixed), 'utf8');
+  const outMixed = path.join(dir, 'out-mixed');
+  generateWebFormsProofArtifacts({ packetJsonPath: pMixed, outDir: outMixed, maxNodes: 15 });
+  const mixedLedger = JSON.parse(fs.readFileSync(path.join(outMixed, 'evidence-ledger.json'), 'utf8'));
+
+  const nodeByLabel = (lbl) => mixedLedger.nodes.find((n) => n.label === lbl);
+  const previewClient = nodeByLabel('[T3] POST PreviewOrder');
+  const saveClient = nodeByLabel('[T3] POST SaveOrder.ashx') || nodeByLabel('[T3] POST SaveOrder');
+  const surfaceNode = nodeByLabel('[T2] Shelves.aspx');
+  const processHandler = nodeByLabel('[T1] ProcessRequest');
+  const saveHandler = nodeByLabel('[T1] ProcessSave');
+  const loadHandler = nodeByLabel('[T1] Page_Load');
+  const unlinkedHandler = nodeByLabel('[T1] RunUnlinked');
+
+  assert.ok(mixedLedger.edges.some((e) => e.from === previewClient.id && e.to === processHandler.id));
+  assert.ok(mixedLedger.edges.some((e) => e.from === saveClient.id && e.to === saveHandler.id));
+  // Page_Load must attach to the Page surface, NEVER to POST PreviewOrder
+  assert.ok(mixedLedger.edges.some((e) => e.from === surfaceNode.id && e.to === loadHandler.id));
+  assert.ok(!mixedLedger.edges.some((e) => e.from === previewClient.id && e.to === loadHandler.id));
+  // Unmatched HTTP chain must NOT be attached to an unrelated request or surface
+  assert.ok(!mixedLedger.edges.some((e) => e.to === unlinkedHandler.id));
+
+  // B) Two pages with identically named Page_Load handlers -> mutations stay surface-scoped
+  const twoPages = makeVbServerOnlyPacket();
+  twoPages.surfaces.push({
+    surfaceId: 'webforms-surface:vb-sample:Other.aspx',
+    repo: 'vb-sample',
+    filePath: 'Other.aspx',
+    startLine: 1,
+    endLine: 20,
+    surfaceKind: 'Page',
+    codeBehindPath: 'Other.aspx.vb',
+    compositionTargetIds: [],
+    controls: [],
+    evidence: makeEv('fact-surf-other', 'legacy.webforms.surface.v1', 'Tier2Structural', 'Other.aspx', 1, 20),
+  });
+  twoPages.eventChains.push({
+    chainId: 'chain-other-load',
+    repo: 'vb-sample',
+    surfaceId: 'webforms-surface:vb-sample:Other.aspx',
+    eventSourceId: 'webforms-surface:vb-sample:Other.aspx',
+    handlerId:
+      'visualbasic method visualbasic%20type%20Sample%25400.0.0.0%20Sample.Other Page_Load(unknown%3AObject)->void',
+    classification: 'server-lifecycle-handler',
+    traversalObservation: { stopState: 'no-observed-downstream-edge' },
+    ruleIds: ['legacy.webforms.handler-resolution.v1'],
+    evidenceTiers: ['Tier1Semantic'],
+    evidence: [
+      makeEv('fact-other-load', 'legacy.webforms.handler-resolution.v1', 'Tier1Semantic', 'Other.aspx.vb', 10, 15),
+    ],
+    callEvidence: [],
+  });
+  twoPages.summary.surfaceCount = 2;
+  twoPages.summary.eventChainCount = 3;
+
+  const pTwoPages = path.join(dir, 'two-pages.json');
+  fs.writeFileSync(pTwoPages, JSON.stringify(twoPages), 'utf8');
+  const outTwoPages = path.join(dir, 'out-two-pages');
+  generateWebFormsProofArtifacts({ packetJsonPath: pTwoPages, outDir: outTwoPages });
+  const twoPagesLedger = JSON.parse(fs.readFileSync(path.join(outTwoPages, 'evidence-ledger.json'), 'utf8'));
+
+  const defaultLoadNode = twoPagesLedger.nodes.find(
+    (n) => n.side === 'server-handler' && n.surfaceId === 'webforms-surface:vb-sample:Default.aspx' && n.label === '[T1] Page_Load',
+  );
+  const otherLoadNode = twoPagesLedger.nodes.find(
+    (n) => n.side === 'server-handler' && n.surfaceId === 'webforms-surface:vb-sample:Other.aspx' && n.label === '[T1] Page_Load',
+  );
+  const statusMutNode = twoPagesLedger.nodes.find((n) => n.label === '[T3] StatusLabel.text');
+  assert.ok(defaultLoadNode && otherLoadNode && statusMutNode);
+  assert.ok(twoPagesLedger.edges.some((e) => e.from === defaultLoadNode.id && e.to === statusMutNode.id));
+  assert.ok(!twoPagesLedger.edges.some((e) => e.from === otherLoadNode.id && e.to === statusMutNode.id));
+
+  // C) Two distinct unresolved HTTP requests -> separate per-source unresolved edges
+  const multiUnavail = makeUnresolvedServicePostPacket();
+  multiUnavail.clientBehaviorInventory[1].safeMetadata.endpointDeclarationFile = 'Api/Delete.ashx';
+  multiUnavail.clientBehaviorInventory[1].evidence = makeEv(
+    'fact-ng-2',
+    'legacy.webforms.angularjs-service-http.v1',
+    'Tier3SyntaxOrTextual',
+    'Scripts/services.js',
+    12,
+    15,
+  );
+  const pMultiUnavail = path.join(dir, 'multi-unavail.json');
+  fs.writeFileSync(pMultiUnavail, JSON.stringify(multiUnavail), 'utf8');
+  const outMultiUnavail = path.join(dir, 'out-multi-unavail');
+  generateWebFormsProofArtifacts({ packetJsonPath: pMultiUnavail, outDir: outMultiUnavail });
+  const unavailLedger = JSON.parse(fs.readFileSync(path.join(outMultiUnavail, 'evidence-ledger.json'), 'utf8'));
+  const unavailEdges = unavailLedger.edges.filter((e) => e.to === 'handler_unavailable');
+  assert.equal(unavailEdges.length, 2);
+  assert.deepEqual(unavailEdges[0].provenance.chainIds, ['chain-unavail-1']);
+  assert.deepEqual(unavailEdges[1].provenance.chainIds, ['chain-unavail-2']);
+});
+
+test('Proof 3 enforces shared maxNodes budget, preserves callEvidenceTruncated, and serializes full >16-row inventory in evidence-ledger.json', () => {
+  const dir = makeTempDir();
+
+  // 1. maxNodes < 2 fails closed; maxNodes = 3 strictly caps total emitted nodes <= 3
+  const basePacket = makeReadingRoomLikePacket();
+  const pBase = path.join(dir, 'base.json');
+  fs.writeFileSync(pBase, JSON.stringify(basePacket), 'utf8');
+  assert.throws(
+    () => generateWebFormsProofArtifacts({ packetJsonPath: pBase, outDir: path.join(dir, 'o-too-small'), maxNodes: 1 }),
+    /maxNodes must be >= 2/i,
+  );
+  const outTight = path.join(dir, 'out-tight');
+  generateWebFormsProofArtifacts({ packetJsonPath: pBase, outDir: outTight, maxNodes: 3 });
+  const tightBundle = JSON.parse(fs.readFileSync(path.join(outTight, 'provenance-bundle.json'), 'utf8'));
+  assert.ok(tightBundle.dataflowIr.nodes.length <= 3);
+
+  // 2a. callEvidenceTruncated + callEvidenceTotalCount surfaced in diagram, Explainer, and ledger
+  const truncCalls = makeReadingRoomLikePacket();
+  truncCalls.eventChains[0].callEvidenceTruncated = true;
+  truncCalls.eventChains[0].callEvidenceTotalCount = 300;
+  const pTrunc = path.join(dir, 'trunc.json');
+  fs.writeFileSync(pTrunc, JSON.stringify(truncCalls), 'utf8');
+  const outTrunc = path.join(dir, 'out-trunc');
+  generateWebFormsProofArtifacts({ packetJsonPath: pTrunc, outDir: outTrunc });
+
+  const truncBundle = JSON.parse(fs.readFileSync(path.join(outTrunc, 'provenance-bundle.json'), 'utf8'));
+  const handlerNode = truncBundle.dataflowIr.nodes.find((n) => n.id.startsWith('handler_'));
+  assert.ok(handlerNode.sublabel.includes('2/300 (trunc)'));
+  assert.ok(truncBundle.explainerMarkdown.includes('| Truncated | `true (chain call evidence capped)` |'));
+  assert.ok(truncBundle.explainerMarkdown.includes('2 of 300 call facts (truncated)'));
+
+  // 2b. >16 client/server rows: Explainer caps display at 16 and evidence-ledger.json serializes the complete list
+  const manyRows = makeReadingRoomLikePacket();
+  for (let i = 0; i < 18; i += 1) {
+    manyRows.clientBehaviorInventory.push({
+      clientBehaviorId: `cb-extra-${i + 1}`,
+      repo: 'webforms-reading-room',
+      surfaceId: 'webforms-surface:webforms-reading-room:Shelves.aspx',
+      behaviorKind: 'widget-event-binding',
+      targetResolution: 'no-static-target-declared',
+      safeMetadata: {
+        httpMethod: 'not-applicable',
+        endpointDeclarationFile: 'not-applicable',
+        clientEventName: `evt_${i + 1}`,
+      },
+      evidence: makeEv(`fact-extra-${i + 1}`, 'legacy.webforms.inline-client-behavior.v1', 'Tier3SyntaxOrTextual', 'Shelves.aspx', 40 + i),
+    });
+  }
+  manyRows.summary.clientBehaviorCount = manyRows.clientBehaviorInventory.length;
+  const pManyRows = path.join(dir, 'many-rows.json');
+  fs.writeFileSync(pManyRows, JSON.stringify(manyRows), 'utf8');
+  const outManyRows = path.join(dir, 'out-many-rows');
+  generateWebFormsProofArtifacts({ packetJsonPath: pManyRows, outDir: outManyRows });
+
+  const manyBundle = JSON.parse(fs.readFileSync(path.join(outManyRows, 'provenance-bundle.json'), 'utf8'));
+  const manyLedger = JSON.parse(fs.readFileSync(path.join(outManyRows, 'evidence-ledger.json'), 'utf8'));
+  assert.ok(manyBundle.explainerMarkdown.includes('additional rows omitted from table'));
+  assert.ok(Array.isArray(manyLedger.clientServerInventory));
+  assert.ok(manyLedger.clientServerInventory.length > 16);
+  assert.ok(manyLedger.clientServerInventory.some((r) => r.behavior.includes('evt_18')));
 });
 
 test('Proof 3 records explicit stage-row and flow-cap omissions and detects bundle tampering', () => {

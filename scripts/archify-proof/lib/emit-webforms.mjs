@@ -42,6 +42,22 @@ function buildLegendForWebForms(projection) {
   };
 }
 
+function formatTruncatedStatus(sum) {
+  if (sum.truncated === true && sum.anyCallEvidenceTruncated) {
+    return 'true (packet and call evidence capped)';
+  }
+  if (sum.truncated === true) {
+    return 'true';
+  }
+  if (sum.anyCallEvidenceTruncated) {
+    return 'true (chain call evidence capped)';
+  }
+  if (sum.truncated === null) {
+    return 'unknown (omitted in packet)';
+  }
+  return 'false';
+}
+
 function buildCardsForWebForms(projection) {
   const ctx = projection.packetContext;
   const src = ctx.sources[0];
@@ -52,6 +68,7 @@ function buildCardsForWebForms(projection) {
     om.omittedClientItemCount +
     om.omittedChainCount +
     om.omittedServerItemCount +
+    (om.omittedGapCount || 0) +
     om.omittedFlowCount;
 
   return [
@@ -71,7 +88,7 @@ function buildCardsForWebForms(projection) {
         `Surfaces: ${sum.surfaceCount} · Client behaviors: ${sum.clientBehaviorCount} · Server behaviors: ${sum.serverBehaviorCount}`,
         `Event chains: ${sum.eventChainCount} · Downstream boundaries: ${sum.downstreamBoundaryCount}`,
         totalOmitted > 0
-          ? `Diagram omissions by cap: ${totalOmitted} items (full inventory in ledger and Explainer)`
+          ? `Diagram omissions by cap: ${totalOmitted} items (full inventory in evidence-ledger.json)`
           : 'Diagram omissions by cap: 0 (all retained slice elements represented)',
       ],
     },
@@ -80,7 +97,7 @@ function buildCardsForWebForms(projection) {
       title: `Explicit Gaps (${sum.gapCount})`,
       items: [
         `Gap classifications: ${projection.gapSummary.length} (${projection.gapSummary.slice(0, 2).map((g) => `${g.classification}: ${g.count}`).join('; ') || 'none'})`,
-        `Packet truncated: ${sum.truncated ? 'true' : 'false'} · Reduction reasons: ${sum.coverageReductionReasons.length}`,
+        `Packet truncated: ${formatTruncatedStatus(sum)} · Reduction reasons: ${sum.coverageReductionReasons.length}`,
         'Absence of a backend terminal is not proof that the slice has no backend behavior',
       ],
     },
@@ -211,7 +228,7 @@ function buildExplainerMarkdown(projection, { embeddedDiagramFilename, qualityPr
   lines.push(`| Packet ID | \`${ctx.packetId}\` |`);
   lines.push(`| Visibility | \`${ctx.claimLevel}\` (local operator use only) |`);
   lines.push(`| Coverage | \`${ctx.coverage}\` |`);
-  lines.push(`| Truncated | \`${sum.truncated ? 'true' : 'false'}\` |`);
+  lines.push(`| Truncated | \`${formatTruncatedStatus(sum)}\` |`);
   lines.push(`| Downstream boundaries | \`${sum.downstreamBoundaryCount}\` retained |`);
   lines.push(`| Identity / batch items | \`${sum.identityStateCount}\` identity · \`${sum.batchDataMovementCount}\` batch |`);
   lines.push('');
@@ -366,6 +383,7 @@ export function emitWebFormsArtifacts(projection, options) {
       panelCount: 4,
     },
     packetContext: projection.packetContext,
+    clientServerInventory: projection.clientServerRows,
     gapSummary: projection.gapSummary,
     ownerQuestions: projection.ownerQuestions,
     limitations: projection.limitations,

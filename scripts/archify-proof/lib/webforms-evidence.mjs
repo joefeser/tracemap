@@ -42,6 +42,14 @@ function assertAllowedTier(value, label) {
   return value;
 }
 
+function assertOptionalBoolean(value, label, defaultValue) {
+  if (value === undefined) return defaultValue;
+  if (typeof value !== 'boolean') {
+    throw new Error(`${label}: expected JSON boolean, got ${value === null ? 'null' : typeof value}.`);
+  }
+  return value;
+}
+
 function validateEvidenceRecord(raw, label) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error(`${label}: expected evidence object.`);
@@ -190,7 +198,7 @@ export function loadWebFormsPacketEvidence(packetJsonPath, options = {}) {
     gapCount: assertSafeNonNegativeInt(raw.summary.gapCount, 'summary.gapCount'),
     clientBehaviorCount: assertSafeNonNegativeInt(raw.summary.clientBehaviorCount, 'summary.clientBehaviorCount'),
     serverBehaviorCount: assertSafeNonNegativeInt(raw.summary.serverBehaviorCount, 'summary.serverBehaviorCount'),
-    truncated: Boolean(raw.summary.truncated),
+    truncated: assertOptionalBoolean(raw.summary.truncated, 'summary.truncated', null),
     truncationReasons: assertArray(raw.summary.truncationReasons, 'summary.truncationReasons').map(String),
     coverageReductionReasons: assertArray(
       raw.summary.coverageReductionReasons,
@@ -283,7 +291,15 @@ export function loadWebFormsPacketEvidence(packetJsonPath, options = {}) {
         ? c.evidenceTiers.map((t, j) => assertAllowedTier(t, `${label}.evidenceTiers[${j}]`))
         : [],
       stopState: c.traversalObservation?.stopState || null,
-      callEvidenceTruncated: Boolean(c.callEvidenceTruncated),
+      callEvidenceTruncated: assertOptionalBoolean(
+        c.callEvidenceTruncated,
+        `${label}.callEvidenceTruncated`,
+        false,
+      ),
+      callEvidenceTotalCount:
+        c.callEvidenceTotalCount !== undefined
+          ? assertSafeNonNegativeInt(c.callEvidenceTotalCount, `${label}.callEvidenceTotalCount`)
+          : callEvidence.length,
       evidence: evList,
       callEvidence,
       limitations: Array.isArray(c.limitations) ? c.limitations.map(String) : [],
@@ -324,7 +340,11 @@ export function loadWebFormsPacketEvidence(packetJsonPath, options = {}) {
     const label = `structuralSliceCandidates[${i}]`;
     return {
       candidateId: assertNonEmptyString(cand.candidateId || cand.sliceId || `slice-${i + 1}`, `${label}.candidateId`),
-      ownerNamingRequired: cand.ownerNamingRequired !== false,
+      ownerNamingRequired: assertOptionalBoolean(
+        cand.ownerNamingRequired,
+        `${label}.ownerNamingRequired`,
+        true,
+      ),
       surfaceIds: Array.isArray(cand.surfaceIds) ? cand.surfaceIds.map(String).sort(ordinalCompare) : [],
       surfaceCount:
         typeof cand.surfaceCount === 'number'

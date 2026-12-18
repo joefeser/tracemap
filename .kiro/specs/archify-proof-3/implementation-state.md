@@ -1,8 +1,8 @@
 # Archify Proof #3 Implementation State
 
 - **Tracking Issue:** `joefeser/tracemap#1003`
-- **Branch:** `feat/archify-proof-3` (worktree `/Users/josephfeser/src/worktrees/tracemap-archify-proof3`, based on `origin/dev` at `97e509a29ab6412172e0d0405ba7fd07507185e7`)
-- **Status:** Implemented, replayed on 3 public synthetic Web Forms packets, visually inspected (1440px & 390px), and tested (`29/29` live Archify / `26/26` offline). Ready for PR + `pr-review-loop`.
+- **Branch:** `feat/archify-proof-3` (isolated Proof #3 worktree based on `origin/dev` at `97e509a29ab6412172e0d0405ba7fd07507185e7`)
+- **Status:** Implemented, replayed on 3 public synthetic Web Forms packets, visually inspected (1440px & 390px), PR review findings addressed, and tested (`31/31` live Archify / `28/28` offline).
 
 ## Scope Decisions
 
@@ -27,5 +27,6 @@
   - `samples/webforms-reading-room`
   - `samples/vb-webforms-sample`
   - `samples/webforms-service-post` (`--webforms-iis-mount '/Portal/Desk=.'`)
-- `node --test scripts/archify-proof/test/proof1.test.mjs scripts/archify-proof/test/proof2.test.mjs scripts/archify-proof/test/proof3.test.mjs`: `26/26` offline (`3` skipped), `29/29` with `ARCHIFY_BIN` (`v3.3.5`).
-- Pending before PR: `bash scripts/check-private-paths.sh` and `.NET` WebForms lane sanity test.
+- `node --test scripts/archify-proof/test/proof1.test.mjs scripts/archify-proof/test/proof2.test.mjs scripts/archify-proof/test/proof3.test.mjs`: `28/28` offline (`3` skipped), `31/31` with `ARCHIFY_BIN` (`v3.3.5`).
+- `bash scripts/check-private-paths.sh`: passed.
+- `dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj -c Debug -warnaserror --filter FullyQualifiedName~WebFormsModernizationPacket`: passed.
