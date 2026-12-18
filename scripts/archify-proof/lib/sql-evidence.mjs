@@ -542,20 +542,39 @@ export function loadSourceBindingEvidence(bindingJsonPath, options = {}) {
   }
   const observations = raw.observations.map((obs, idx) => {
     const label = `binding.local.json.observations[${idx}]`;
+    const role = assertNonEmptyString(obs.role, `${label}.role`);
+    const status = assertNonEmptyString(obs.status, `${label}.status`);
+    const obsRuleId = assertNonEmptyString(obs.ruleId, `${label}.ruleId`);
+    const obsTier = assertAllowedTier(obs.tier, `${label}.tier`);
+    const typeName = assertNonEmptyString(obs.typeName, `${label}.typeName`);
+    const methodName = assertNonEmptyString(obs.methodName, `${label}.methodName`);
+    const sourceFileSha256 = assertHex64(obs.sourceFileSha256, `${label}.sourceFileSha256`);
+    const allowPartialNulls = obsTier === 'Tier4Unknown' && status !== 'profile-shape-supported';
+    const methodSyntaxSha256 =
+      obs.methodSyntaxSha256 == null && allowPartialNulls
+        ? null
+        : assertHex64(obs.methodSyntaxSha256, `${label}.methodSyntaxSha256`);
+    const span =
+      obs.span == null && allowPartialNulls
+        ? null
+        : validateSpan(obs.span, `${label}.span`);
     return {
-      role: assertNonEmptyString(obs.role, `${label}.role`),
-      status: assertNonEmptyString(obs.status, `${label}.status`),
-      ruleId: assertNonEmptyString(obs.ruleId, `${label}.ruleId`),
-      tier: assertAllowedTier(obs.tier, `${label}.tier`),
-      typeName: assertNonEmptyString(obs.typeName, `${label}.typeName`),
-      methodName: assertNonEmptyString(obs.methodName, `${label}.methodName`),
-      sourceFileSha256: assertHex64(obs.sourceFileSha256, `${label}.sourceFileSha256`),
-      methodSyntaxSha256: assertHex64(obs.methodSyntaxSha256, `${label}.methodSyntaxSha256`),
-      span: validateSpan(obs.span, `${label}.span`),
+      role,
+      status,
+      ruleId: obsRuleId,
+      tier: obsTier,
+      typeName,
+      methodName,
+      sourceFileSha256,
+      methodSyntaxSha256,
+      span,
     };
   });
 
-  const parameters = (Array.isArray(raw.parameters) ? raw.parameters : []).map((param, idx) => {
+  if (!Array.isArray(raw.parameters)) {
+    throw new Error('binding.local.json.parameters: expected array.');
+  }
+  const parameters = raw.parameters.map((param, idx) => {
     const label = `binding.local.json.parameters[${idx}]`;
     return {
       status: assertNonEmptyString(param.status, `${label}.status`),
@@ -573,7 +592,10 @@ export function loadSourceBindingEvidence(bindingJsonPath, options = {}) {
     };
   });
 
-  const sqlObjects = (Array.isArray(sqlEvidence.objects) ? sqlEvidence.objects : []).map((obj, idx) => {
+  if (!Array.isArray(sqlEvidence.objects)) {
+    throw new Error('binding.local.json.sqlEvidence.objects: expected array.');
+  }
+  const sqlObjects = sqlEvidence.objects.map((obj, idx) => {
     const label = `binding.local.json.sqlEvidence.objects[${idx}]`;
     return {
       id: assertNonEmptyString(obj.id, `${label}.id`),
@@ -590,7 +612,10 @@ export function loadSourceBindingEvidence(bindingJsonPath, options = {}) {
     };
   });
 
-  const sqlDependencies = (Array.isArray(sqlEvidence.dependencies) ? sqlEvidence.dependencies : []).map(
+  if (!Array.isArray(sqlEvidence.dependencies)) {
+    throw new Error('binding.local.json.sqlEvidence.dependencies: expected array.');
+  }
+  const sqlDependencies = sqlEvidence.dependencies.map(
     (dep, idx) => {
       const label = `binding.local.json.sqlEvidence.dependencies[${idx}]`;
       return {
@@ -607,7 +632,10 @@ export function loadSourceBindingEvidence(bindingJsonPath, options = {}) {
     },
   );
 
-  const sourceGaps = (Array.isArray(raw.gaps) ? raw.gaps : []).map((gap, idx) => {
+  if (!Array.isArray(raw.gaps)) {
+    throw new Error('binding.local.json.gaps: expected array.');
+  }
+  const sourceGaps = raw.gaps.map((gap, idx) => {
     const label = `binding.local.json.gaps[${idx}]`;
     return {
       scope: 'source-binding',
@@ -619,7 +647,10 @@ export function loadSourceBindingEvidence(bindingJsonPath, options = {}) {
     };
   });
 
-  const sqlGaps = (Array.isArray(sqlEvidence.gaps) ? sqlEvidence.gaps : []).map((gap, idx) => {
+  if (!Array.isArray(sqlEvidence.gaps)) {
+    throw new Error('binding.local.json.sqlEvidence.gaps: expected array.');
+  }
+  const sqlGaps = sqlEvidence.gaps.map((gap, idx) => {
     const label = `binding.local.json.sqlEvidence.gaps[${idx}]`;
     return {
       scope: 'sql-selection',

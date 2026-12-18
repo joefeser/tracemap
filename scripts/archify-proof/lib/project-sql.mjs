@@ -33,6 +33,18 @@ function shortMethodLabel(displayName, fallbackMethod) {
   return fallbackMethod || 'unknown';
 }
 
+function simpleMethodNameOnly(displayName) {
+  if (!displayName) return null;
+  const parenIdx = displayName.indexOf('(');
+  const head = parenIdx === -1 ? displayName : displayName.slice(0, parenIdx);
+  const spaceParts = head.trim().split(/\s+/);
+  const qualified = spaceParts[spaceParts.length - 1] || head;
+  const dotParts = splitTopLevel(qualified, '.');
+  return dotParts[dotParts.length - 1] || null;
+}
+
+const MAX_STAGE_ROWS = 5;
+
 function tierTag(tier) {
   if (tier === 'Tier1Semantic') return '[T1]';
   if (tier === 'Tier2Structural') return '[T2]';
@@ -98,11 +110,17 @@ export function projectNativeSqlScan(evidence, options = {}) {
     if (!targetGapBySite.has(key)) targetGapBySite.set(key, []);
     targetGapBySite.get(key).push(g);
   }
-  const dynamicGapByFile = new Map();
+  const dynamicGapBySite = new Map();
+  const dynamicGapByMethod = new Map();
   for (const g of dynamicSqlGaps) {
-    const key = g.evidence.filePath || '';
-    if (!dynamicGapByFile.has(key)) dynamicGapByFile.set(key, []);
-    dynamicGapByFile.get(key).push(g);
+    const siteKey = `${g.evidence.filePath || ''}:${g.evidence.startLine ?? 0}`;
+    if (!dynamicGapBySite.has(siteKey)) dynamicGapBySite.set(siteKey, []);
+    dynamicGapBySite.get(siteKey).push(g);
+    if (g.properties.targetSymbol) {
+      const methodKey = `${g.evidence.filePath || ''}|${g.properties.targetSymbol}`;
+      if (!dynamicGapByMethod.has(methodKey)) dynamicGapByMethod.set(methodKey, []);
+      dynamicGapByMethod.get(methodKey).push(g);
+    }
   }
 
   const hasSemanticOps = dbCandidates.some((c) => c.evidenceTier === 'Tier1Semantic');
@@ -111,6 +129,7 @@ export function projectNativeSqlScan(evidence, options = {}) {
   const ledgerEdges = [];
   const omittedSources = [];
   const omittedOperations = [];
+  const omittedFlows = [];
 
   // Stage 2 boundary nodes (unconnected when no paired TraceMap gap fact exists!)
   const stage2Nodes = [];
@@ -207,7 +226,6 @@ export function projectNativeSqlScan(evidence, options = {}) {
 
   // Budget remaining nodes across Stage 1 (operations) and Stage 0 (sources/callers).
   // Archify dataflow v1 enforces row indices 0..4 (max 5 nodes per stage).
-  const MAX_STAGE_ROWS = 5;
   const reservedStage2 = stage2Nodes.length;
   const remainingForStages01 = Math.max(2, maxNodes - reservedStage2);
   const maxOpNodes = Math.min(
@@ -357,11 +375,22 @@ export function projectNativeSqlScan(evidence, options = {}) {
     });
 
     for (const [opKey, cands] of [...src.candidatesByOp.entries()].sort(([a], [b]) => ordinalCompare(a, b))) {
-      if (flows.length >= maxFlows) break;
       const opNodeId = opNodeIdByKey.get(opKey);
+      const tier = cands[0].evidenceTier;
+      const relationship = tier === 'Tier1Semantic' ? 'compiled-ado-operation' : 'incidental-syntax-candidate';
+      if (flows.length >= maxFlows) {
+        omittedFlows.push({
+          from: id,
+          to: opNodeId,
+          tier,
+          relationship,
+          reason: 'max-flows-cap',
+          factIds: cands.map((c) => c.factId).sort(ordinalCompare),
+        });
+        continue;
+      }
       edgeSeq += 1;
       const edgeKey = `E${edgeSeq}`;
-      const tier = cands[0].evidenceTier;
       const hashes = [...new Set(cands.map((c) => c.properties.commandTextHash).filter(Boolean))].sort(
         ordinalCompare,
       );
@@ -386,7 +415,7 @@ export function projectNativeSqlScan(evidence, options = {}) {
         from: id,
         to: opNodeId,
         tier,
-        relationship: tier === 'Tier1Semantic' ? 'compiled-ado-operation' : 'incidental-syntax-candidate',
+        relationship,
         commandTextAvailability: cands[0].properties.commandTextAvailability || 'unavailable',
         commandTextHashes: hashes,
         sites: cands.map((c) => ({
@@ -426,79 +455,110 @@ export function projectNativeSqlScan(evidence, options = {}) {
         const matches = targetGapBySite.get(key) || [];
         pairedTargetGaps.push(...matches);
       }
-      if (hasTargetUnavailableNode && pairedTargetGaps.length > 0 && flows.length < maxFlows) {
-        edgeSeq += 1;
-        const edgeKey = `E${edgeSeq}`;
-        flows.push({
-          id: `flow_${edgeKey.toLowerCase()}`,
-          from: opNodeId,
-          to: 'gap_target_unavailable',
-          label: `[T4] ${edgeKey}`,
-          classification: `${pairedTargetGaps.length} gap${pairedTargetGaps.length === 1 ? '' : 's'}`,
-          variant: 'security',
-        });
-        ledgerEdges.push({
-          edgeKey,
-          flowId: `flow_${edgeKey.toLowerCase()}`,
-          from: opNodeId,
-          to: 'gap_target_unavailable',
-          tier: 'Tier4Unknown',
-          relationship: 'paired-target-unavailable-gap',
-          sites: pairedTargetGaps.map((g) => ({
-            factId: g.factId,
-            ruleId: g.ruleId,
-            evidenceTier: g.evidenceTier,
-            filePath: g.evidence.filePath,
-            startLine: g.evidence.startLine,
-            endLine: g.evidence.endLine,
-            classification: g.properties.classification || null,
-          })),
-        });
-      }
-      if (
-        hasDynamicBoundaryNode &&
-        group.cmdAvail === 'dynamic' &&
-        flows.length < maxFlows
-      ) {
-        const fileGaps = [];
-        const seenGapIds = new Set();
-        for (const c of group.candidates) {
-          for (const g of dynamicGapByFile.get(c.evidence.filePath || '') || []) {
-            if (!seenGapIds.has(g.factId)) {
-              seenGapIds.add(g.factId);
-              fileGaps.push(g);
-            }
-          }
-        }
-        if (fileGaps.length > 0) {
+      if (hasTargetUnavailableNode && pairedTargetGaps.length > 0) {
+        if (flows.length >= maxFlows) {
+          omittedFlows.push({
+            from: opNodeId,
+            to: 'gap_target_unavailable',
+            tier: 'Tier4Unknown',
+            relationship: 'paired-target-unavailable-gap',
+            reason: 'max-flows-cap',
+            factIds: pairedTargetGaps.map((g) => g.factId).sort(ordinalCompare),
+          });
+        } else {
           edgeSeq += 1;
           const edgeKey = `E${edgeSeq}`;
           flows.push({
             id: `flow_${edgeKey.toLowerCase()}`,
             from: opNodeId,
-            to: 'gap_dynamic_sql',
+            to: 'gap_target_unavailable',
             label: `[T4] ${edgeKey}`,
-            classification: 'dynamic SQL',
+            classification: `${pairedTargetGaps.length} gap${pairedTargetGaps.length === 1 ? '' : 's'}`,
             variant: 'security',
           });
           ledgerEdges.push({
             edgeKey,
             flowId: `flow_${edgeKey.toLowerCase()}`,
             from: opNodeId,
-            to: 'gap_dynamic_sql',
+            to: 'gap_target_unavailable',
             tier: 'Tier4Unknown',
-            relationship: 'dynamic-sql-boundary-gap',
-            sites: fileGaps.map((g) => ({
+            relationship: 'paired-target-unavailable-gap',
+            sites: pairedTargetGaps.map((g) => ({
               factId: g.factId,
               ruleId: g.ruleId,
               evidenceTier: g.evidenceTier,
               filePath: g.evidence.filePath,
               startLine: g.evidence.startLine,
               endLine: g.evidence.endLine,
-              gapKind: g.properties.gapKind || null,
-              dynamicReason: g.properties.dynamicReason || null,
+              classification: g.properties.classification || null,
             })),
           });
+        }
+      }
+      if (hasDynamicBoundaryNode && group.cmdAvail === 'dynamic') {
+        // Match dynamic-sql-boundary gaps by exact (filePath, startLine) or by
+        // (filePath, targetSymbol === caller simple method name), never whole-file.
+        const matchedDynamicGaps = [];
+        const seenGapIds = new Set();
+        for (const c of group.candidates) {
+          const siteKey = `${c.evidence.filePath || ''}:${c.evidence.startLine ?? 0}`;
+          for (const g of dynamicGapBySite.get(siteKey) || []) {
+            if (!seenGapIds.has(g.factId)) {
+              seenGapIds.add(g.factId);
+              matchedDynamicGaps.push(g);
+            }
+          }
+          const callerMethod = simpleMethodNameOnly(c.properties.sourceSymbolDisplayName);
+          if (callerMethod) {
+            const methodKey = `${c.evidence.filePath || ''}|${callerMethod}`;
+            for (const g of dynamicGapByMethod.get(methodKey) || []) {
+              if (!seenGapIds.has(g.factId)) {
+                seenGapIds.add(g.factId);
+                matchedDynamicGaps.push(g);
+              }
+            }
+          }
+        }
+        if (matchedDynamicGaps.length > 0) {
+          if (flows.length >= maxFlows) {
+            omittedFlows.push({
+              from: opNodeId,
+              to: 'gap_dynamic_sql',
+              tier: 'Tier4Unknown',
+              relationship: 'dynamic-sql-boundary-gap',
+              reason: 'max-flows-cap',
+              factIds: matchedDynamicGaps.map((g) => g.factId).sort(ordinalCompare),
+            });
+          } else {
+            edgeSeq += 1;
+            const edgeKey = `E${edgeSeq}`;
+            flows.push({
+              id: `flow_${edgeKey.toLowerCase()}`,
+              from: opNodeId,
+              to: 'gap_dynamic_sql',
+              label: `[T4] ${edgeKey}`,
+              classification: 'dynamic SQL',
+              variant: 'security',
+            });
+            ledgerEdges.push({
+              edgeKey,
+              flowId: `flow_${edgeKey.toLowerCase()}`,
+              from: opNodeId,
+              to: 'gap_dynamic_sql',
+              tier: 'Tier4Unknown',
+              relationship: 'dynamic-sql-boundary-gap',
+              sites: matchedDynamicGaps.map((g) => ({
+                factId: g.factId,
+                ruleId: g.ruleId,
+                evidenceTier: g.evidenceTier,
+                filePath: g.evidence.filePath,
+                startLine: g.evidence.startLine,
+                endLine: g.evidence.endLine,
+                gapKind: g.properties.gapKind || null,
+                dynamicReason: g.properties.dynamicReason || null,
+              })),
+            });
+          }
         }
       }
     }
@@ -565,12 +625,8 @@ export function projectNativeSqlScan(evidence, options = {}) {
       omittedSources,
       omittedOperationCount: omittedOperations.length,
       omittedOperations,
-    },
-    inputDigests: {
-      manifestSha256: evidence.manifestSha256,
-      factsSha256: evidence.factsSha256,
-      sliceReceiptSha256: evidence.sliceReceipt ? evidence.sliceReceipt.sha256 : null,
-      fixtureDigest: evidence.fixtureDigest,
+      omittedFlowCount: omittedFlows.length,
+      omittedFlows,
     },
   };
 }
@@ -606,30 +662,41 @@ export function projectSourceBinding(evidence, options = {}) {
   const sqlObjById = new Map(evidence.sqlObjects.map((o) => [o.id, o]));
   const targetProc = evidence.sqlObjectId ? sqlObjById.get(evidence.sqlObjectId) || null : null;
 
-  // 5 clean left-to-right stages (within Archify dataflow 2..5 stage ceiling)
-  const stages = [
-    { label: 'Entry & Provider [T3]' },
-    { label: 'Connection [T3]' },
-    { label: 'Helper [T3]' },
-    { label: 'Formatter & Proc' },
-    { label: 'SQL Table Ref [T2]' },
-  ];
-
   const entryObs = obsByRole.get('entry');
   const providerObs = obsByRole.get('provider');
   const connectionObs = obsByRole.get('connection');
   const helperObs = obsByRole.get('helper');
   const formatterObs = obsByRole.get('formatter');
 
+  const isSupported = (obs) => obs.status === 'profile-shape-supported';
+  const formatObsSpan = (obs) =>
+    obs.span ? `L${obs.span.startLine}-${obs.span.endLine}` : `${obs.status} · span unavail`;
+  const formatObsExplainLoc = (obs) =>
+    obs.span
+      ? `${obs.span.filePath}:${obs.span.startLine}-${obs.span.endLine}`
+      : 'span unavailable';
+  const obsNodeType = (obs) => (obs.tier === 'Tier4Unknown' || !isSupported(obs) ? 'security' : 'backend');
+
+  // 5 clean left-to-right stages (within Archify dataflow 2..5 stage ceiling).
+  // Stage 3 always exists because role_formatter is placed at stage 3; Stage 4 is
+  // included only when at least one SQL table reference is emitted.
+  const stages = [
+    { label: 'Entry & Provider [T3]' },
+    { label: 'Connection [T3]' },
+    { label: 'Helper [T3]' },
+    { label: targetProc ? 'Formatter & Proc' : 'Formatter [T3]' },
+    { label: 'SQL Table Ref [T2]' },
+  ];
+
   const nodes = [
     {
       id: 'role_entry',
       stage: 0,
       row: 0,
-      type: 'backend',
-      label: clampText(`[T3] ${entryObs.methodName}`, 23),
-      sublabel: clampText(`${shortTypeName(entryObs.typeName)} · L${entryObs.span.startLine}-${entryObs.span.endLine}`, 34),
-      explanation: `Bounded AST observation (${entryObs.status}, ${entryObs.tier}, ${entryObs.ruleId}) on ${entryObs.typeName}.${entryObs.methodName} in ${entryObs.span.filePath}:${entryObs.span.startLine}-${entryObs.span.endLine}.`,
+      type: obsNodeType(entryObs),
+      label: clampText(`${tierTag(entryObs.tier)} ${entryObs.methodName}`, 23),
+      sublabel: clampText(`${shortTypeName(entryObs.typeName)} · ${formatObsSpan(entryObs)}`, 34),
+      explanation: `Bounded AST observation (${entryObs.status}, ${entryObs.tier}, ${entryObs.ruleId}) on ${entryObs.typeName}.${entryObs.methodName} in ${formatObsExplainLoc(entryObs)}.`,
       role: 'entry',
       observation: entryObs,
     },
@@ -637,10 +704,10 @@ export function projectSourceBinding(evidence, options = {}) {
       id: 'role_provider',
       stage: 0,
       row: 1,
-      type: 'backend',
-      label: clampText(`[T3] ${shortTypeName(providerObs.typeName)}`, 23),
-      sublabel: clampText(`${providerObs.methodName} · L${providerObs.span.startLine}-${providerObs.span.endLine}`, 34),
-      explanation: `Bounded AST observation (${providerObs.status}, ${providerObs.tier}, ${providerObs.ruleId}) on ${providerObs.typeName}.${providerObs.methodName} in ${providerObs.span.filePath}:${providerObs.span.startLine}-${providerObs.span.endLine}. Owner/qualifier properties unverified.`,
+      type: obsNodeType(providerObs),
+      label: clampText(`${tierTag(providerObs.tier)} ${shortTypeName(providerObs.typeName)}`, 23),
+      sublabel: clampText(`${providerObs.methodName} · ${formatObsSpan(providerObs)}`, 34),
+      explanation: `Bounded AST observation (${providerObs.status}, ${providerObs.tier}, ${providerObs.ruleId}) on ${providerObs.typeName}.${providerObs.methodName} in ${formatObsExplainLoc(providerObs)}. Owner/qualifier properties unverified.`,
       role: 'provider',
       observation: providerObs,
     },
@@ -648,10 +715,10 @@ export function projectSourceBinding(evidence, options = {}) {
       id: 'role_connection',
       stage: 1,
       row: 0,
-      type: 'backend',
-      label: clampText(`[T3] ${connectionObs.methodName}`, 23),
-      sublabel: clampText(`SqlDbConnProv · L${connectionObs.span.startLine}-${connectionObs.span.endLine}`, 34),
-      explanation: `Bounded AST observation (${connectionObs.status}, ${connectionObs.tier}, ${connectionObs.ruleId}) on ${connectionObs.typeName}.${connectionObs.methodName} in ${connectionObs.span.filePath}:${connectionObs.span.startLine}-${connectionObs.span.endLine}. Configured dispatch unverified.`,
+      type: obsNodeType(connectionObs),
+      label: clampText(`${tierTag(connectionObs.tier)} ${connectionObs.methodName}`, 23),
+      sublabel: clampText(`SqlDbConnProv · ${formatObsSpan(connectionObs)}`, 34),
+      explanation: `Bounded AST observation (${connectionObs.status}, ${connectionObs.tier}, ${connectionObs.ruleId}) on ${connectionObs.typeName}.${connectionObs.methodName} in ${formatObsExplainLoc(connectionObs)}. Configured dispatch unverified.`,
       role: 'connection',
       observation: connectionObs,
     },
@@ -659,21 +726,21 @@ export function projectSourceBinding(evidence, options = {}) {
       id: 'role_helper',
       stage: 2,
       row: 0,
-      type: 'backend',
-      label: clampText(`[T3] ${shortTypeName(helperObs.typeName)}`, 23),
-      sublabel: clampText(`${helperObs.methodName} · L${helperObs.span.startLine}-${helperObs.span.endLine}`, 34),
-      explanation: `Bounded AST observation (${helperObs.status}, ${helperObs.tier}, ${helperObs.ruleId}) on ${helperObs.typeName}.${helperObs.methodName} in ${helperObs.span.filePath}:${helperObs.span.startLine}-${helperObs.span.endLine}. External PetaPoco transport unverified.`,
+      type: obsNodeType(helperObs),
+      label: clampText(`${tierTag(helperObs.tier)} ${shortTypeName(helperObs.typeName)}`, 23),
+      sublabel: clampText(`${helperObs.methodName} · ${formatObsSpan(helperObs)}`, 34),
+      explanation: `Bounded AST observation (${helperObs.status}, ${helperObs.tier}, ${helperObs.ruleId}) on ${helperObs.typeName}.${helperObs.methodName} in ${formatObsExplainLoc(helperObs)}. External PetaPoco transport unverified.`,
       role: 'helper',
       observation: helperObs,
     },
     {
       id: 'role_formatter',
       stage: 3,
-      row: 1,
-      type: 'backend',
-      label: clampText(`[T3] ${shortTypeName(formatterObs.typeName)}`, 23),
-      sublabel: clampText(`GenExecProcSql · L${formatterObs.span.startLine}-${formatterObs.span.endLine}`, 34),
-      explanation: `Bounded AST observation (${formatterObs.status}, ${formatterObs.tier}, ${formatterObs.ruleId}) on ${formatterObs.typeName}.${formatterObs.methodName} in ${formatterObs.span.filePath}:${formatterObs.span.startLine}-${formatterObs.span.endLine}. StoredProcedure intent becomes ;Exec text.`,
+      row: targetProc ? 1 : 0,
+      type: obsNodeType(formatterObs),
+      label: clampText(`${tierTag(formatterObs.tier)} ${shortTypeName(formatterObs.typeName)}`, 23),
+      sublabel: clampText(`GenExecProcSql · ${formatObsSpan(formatterObs)}`, 34),
+      explanation: `Bounded AST observation (${formatterObs.status}, ${formatterObs.tier}, ${formatterObs.ruleId}) on ${formatterObs.typeName}.${formatterObs.methodName} in ${formatObsExplainLoc(formatterObs)}. StoredProcedure intent becomes ;Exec text.`,
       role: 'formatter',
       observation: formatterObs,
     },
@@ -681,6 +748,7 @@ export function projectSourceBinding(evidence, options = {}) {
 
   const flows = [];
   const ledgerEdges = [];
+  const omittedUnsupportedEdges = [];
   let edgeSeq = 0;
 
   function addEdge({ from, to, tier, variant, label, classification = null, relationship, provenance }) {
@@ -709,7 +777,24 @@ export function projectSourceBinding(evidence, options = {}) {
     });
   }
 
-  addEdge({
+  function addGatedWrapperEdge(sourceObs, targetObs, edgeSpec) {
+    if (!isSupported(sourceObs) || !isSupported(targetObs)) {
+      omittedUnsupportedEdges.push({
+        from: edgeSpec.from,
+        to: edgeSpec.to,
+        relationship: edgeSpec.relationship,
+        sourceRole: sourceObs.role,
+        sourceStatus: sourceObs.status,
+        targetRole: targetObs.role,
+        targetStatus: targetObs.status,
+        reason: 'observation-profile-shape-not-supported',
+      });
+      return;
+    }
+    addEdge(edgeSpec);
+  }
+
+  addGatedWrapperEdge(entryObs, providerObs, {
     from: 'role_entry',
     to: 'role_provider',
     tier: entryObs.tier,
@@ -726,7 +811,7 @@ export function projectSourceBinding(evidence, options = {}) {
     },
   });
 
-  addEdge({
+  addGatedWrapperEdge(providerObs, connectionObs, {
     from: 'role_provider',
     to: 'role_connection',
     tier: providerObs.tier,
@@ -743,7 +828,7 @@ export function projectSourceBinding(evidence, options = {}) {
     },
   });
 
-  addEdge({
+  addGatedWrapperEdge(connectionObs, helperObs, {
     from: 'role_connection',
     to: 'role_helper',
     tier: connectionObs.tier,
@@ -760,7 +845,7 @@ export function projectSourceBinding(evidence, options = {}) {
     },
   });
 
-  addEdge({
+  addGatedWrapperEdge(helperObs, formatterObs, {
     from: 'role_helper',
     to: 'role_formatter',
     tier: helperObs.tier,
@@ -789,35 +874,66 @@ export function projectSourceBinding(evidence, options = {}) {
       sqlObject: targetProc,
     });
 
-    const firstParam = evidence.parameters[0] || null;
-    const paramText = firstParam
-      ? `${firstParam.sourceName}[${firstParam.sourceOrdinal}] -> ${firstParam.sqlName}`
-      : evidence.status;
-    addEdge({
-      from: 'role_helper',
-      to: 'sql_proc_target',
-      tier: evidence.tier,
-      variant: 'dashed',
-      label: '[T3] conditional',
-      classification: paramText,
-      relationship: evidence.status,
-      provenance: {
-        ruleId: evidence.ruleId,
-        status: evidence.status,
-        sqlObjectId: targetProc.id,
-        parameters: evidence.parameters,
-        transportGap: 'external-petapoco-parameter-and-command-transport-unverified',
-      },
-    });
+    if (evidence.status === 'conditional-profile-candidate' && isSupported(helperObs)) {
+      const firstParam = evidence.parameters[0] || null;
+      const paramText = firstParam
+        ? `${firstParam.sourceName}[${firstParam.sourceOrdinal}] -> ${firstParam.sqlName}`
+        : evidence.status;
+      addEdge({
+        from: 'role_helper',
+        to: 'sql_proc_target',
+        tier: evidence.tier,
+        variant: 'dashed',
+        label: '[T3] conditional',
+        classification: paramText,
+        relationship: evidence.status,
+        provenance: {
+          ruleId: evidence.ruleId,
+          status: evidence.status,
+          sqlObjectId: targetProc.id,
+          parameters: evidence.parameters,
+          transportGap: 'external-petapoco-parameter-and-command-transport-unverified',
+        },
+      });
+    } else {
+      omittedUnsupportedEdges.push({
+        from: 'role_helper',
+        to: 'sql_proc_target',
+        relationship: 'conditional-procedure-binding',
+        sourceRole: helperObs.role,
+        sourceStatus: helperObs.status,
+        bindingStatus: evidence.status,
+        reason: 'binding-or-helper-not-supported',
+      });
+    }
   }
 
-  // Only emit Stage 4 table nodes from actual admitted sqlEvidence.dependencies rows!
-  const referencedTargets = evidence.sqlDependencies
+  // Only emit Stage 4 table nodes from actual admitted sqlEvidence.dependencies rows,
+  // deduplicated by targetId and capped at MAX_STAGE_ROWS (rows 0..4) with omissions recorded.
+  const allReferencedDeps = evidence.sqlDependencies
     .filter((dep) => dep.sourceId === targetProc?.id && dep.targetId && sqlObjById.has(dep.targetId))
     .sort((a, b) => ordinalCompare(a.targetId, b.targetId) || a.span.startLine - b.span.startLine);
 
-  if (referencedTargets.length > 0) {
-    referencedTargets.forEach((dep, idx) => {
+  const uniqueReferencedTargets = [];
+  const seenTargetIds = new Set();
+  for (const dep of allReferencedDeps) {
+    if (seenTargetIds.has(dep.targetId)) continue;
+    seenTargetIds.add(dep.targetId);
+    uniqueReferencedTargets.push(dep);
+  }
+
+  const selectedReferencedTargets = uniqueReferencedTargets.slice(0, MAX_STAGE_ROWS);
+  const omittedTableRefs = uniqueReferencedTargets.slice(MAX_STAGE_ROWS).map((dep) => ({
+    targetId: dep.targetId,
+    schema: dep.schema,
+    name: dep.name,
+    resolution: dep.resolution,
+    span: dep.span,
+    reason: 'max-stage-rows-cap',
+  }));
+
+  if (selectedReferencedTargets.length > 0) {
+    selectedReferencedTargets.forEach((dep, idx) => {
       const tbl = sqlObjById.get(dep.targetId);
       const tblNodeId = `sql_table_${idx + 1}`;
       nodes.push({
@@ -848,7 +964,8 @@ export function projectSourceBinding(evidence, options = {}) {
     });
   }
 
-  const effectiveStages = referencedTargets.length > 0 ? stages : stages.slice(0, targetProc ? 4 : 3);
+  // Always retain stages 0..3 because role_formatter is placed at stage 3.
+  const effectiveStages = selectedReferencedTargets.length > 0 ? stages : stages.slice(0, 4);
 
   return {
     mode: 'source-binding',
@@ -891,13 +1008,12 @@ export function projectSourceBinding(evidence, options = {}) {
       sourceGaps: evidence.sourceGaps,
       sqlGaps: evidence.sqlGaps,
     },
-    limitations: evidence.limitations,
-    inputDigests: {
-      bindingSha256: evidence.bindingSha256,
-      upstreamGeneratorSha256: evidence.provenance.generatorSha256,
-      upstreamBoundedInputSha256: evidence.provenance.boundedInputSha256,
-      sqlEvidenceSha256: evidence.provenance.sqlEvidenceSha256,
-      fixtureDigest: evidence.fixtureDigest,
+    omissions: {
+      omittedTableRefCount: omittedTableRefs.length,
+      omittedTableRefs,
+      omittedUnsupportedEdgeCount: omittedUnsupportedEdges.length,
+      omittedUnsupportedEdges,
     },
+    limitations: evidence.limitations,
   };
 }

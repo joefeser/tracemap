@@ -62,9 +62,11 @@ function buildCardsForNativeScan(projection) {
     items: [
       `DatabaseOperationCandidate: ${sql.databaseOperationCandidateCount} · Admitted SQL joins: 0`,
       `SqlTextUsed: ${sql.sqlTextUsedCount} · SqlCommandDetected: ${sql.sqlCommandDetectedCount} · Dapper: ${sql.dapperCallDetectedCount}`,
-      omissions.omittedSourceCount > 0 || omissions.omittedOperationCount > 0
-        ? `Omitted by node cap: ${omissions.omittedSourceCount} callers, ${omissions.omittedOperationCount} op groups (see ledger)`
-        : 'Omitted by node cap: 0 (all observed operations shown)',
+      omissions.omittedSourceCount > 0 ||
+      omissions.omittedOperationCount > 0 ||
+      omissions.omittedFlowCount > 0
+        ? `Omitted by cap: ${omissions.omittedSourceCount} callers, ${omissions.omittedOperationCount} op groups, ${omissions.omittedFlowCount} flows (see ledger)`
+        : 'Omitted by cap: 0 (all observed operations and flows shown)',
     ],
   };
 
@@ -112,6 +114,7 @@ function buildCardsForSourceBinding(projection) {
     ],
   };
 
+  const omissions = projection.omissions || { omittedTableRefCount: 0, omittedUnsupportedEdgeCount: 0 };
   const conditionalCard = {
     dot: 'cyan',
     title: 'Conditional Profile Mapping',
@@ -120,7 +123,12 @@ function buildCardsForSourceBinding(projection) {
       `Template (${ctx.template.valuesOrigin}): ${ctx.template.databaseOwner}.${ctx.template.objectQualifier}${ctx.procedureName || ''}`,
       firstParam
         ? `Positional param [T3]: ${firstParam.sourceName}[${firstParam.sourceOrdinal}] (${firstParam.sourceType}) -> ${firstParam.sqlName} (${firstParam.declaredSqlType})`
-        : 'Positional parameter candidates: 0',
+        : omissions.omittedTableRefCount > 0
+          ? `Positional param candidates: 0 · Omitted SQL table refs: ${omissions.omittedTableRefCount} (see ledger)`
+          : 'Positional parameter candidates: 0',
+      ...(omissions.omittedTableRefCount > 0 && firstParam
+        ? [`Omitted SQL table refs (5-row cap): ${omissions.omittedTableRefCount} (see ledger)`]
+        : []),
     ],
   };
 
@@ -206,14 +214,37 @@ export function emitDataflowAndLedger(projection, options) {
   assertNoMachineLocalLeaks(dataflowIrText, 'dataflowIr');
   const dataflowIrSha256 = sha256Hex(dataflowIrText);
 
-  const boundedInputProjection = {
-    mode: projection.mode,
-    visibility: projection.visibility,
-    inputDigests: projection.inputDigests,
-    selectionParams: projection.selectionParams,
-    qualityProfile,
-    portableOutput: safePortableOutput,
-  };
+  // Hash ONLY the privacy-projected bounded input + selection parameters (never raw
+  // unprojected scan artifacts, preserving AGENTS.md shareable-artifact hashing rules).
+  const boundedInputProjection =
+    projection.mode === 'source-binding'
+      ? {
+          mode: projection.mode,
+          visibility: projection.visibility,
+          selectionParams: projection.selectionParams,
+          qualityProfile,
+          portableOutput: safePortableOutput,
+          bindingContext: projection.bindingContext,
+          parameters: projection.parameters,
+          gaps: projection.gaps,
+          omissions: projection.omissions,
+          nodes: projection.nodes,
+          edges: projection.ledgerEdges,
+        }
+      : {
+          mode: projection.mode,
+          visibility: projection.visibility,
+          selectionParams: projection.selectionParams,
+          qualityProfile,
+          portableOutput: safePortableOutput,
+          scanContext: projection.scanContext,
+          sqlSummary: projection.sqlSummary,
+          outsideNativeInventory: projection.outsideNativeInventory,
+          scopeGaps: projection.scopeGaps,
+          omissions: projection.omissions,
+          nodes: projection.nodes,
+          edges: projection.ledgerEdges,
+        };
   const boundedInputSha256 = sha256Hex(canonicalJson(boundedInputProjection));
 
   const evidenceLedger = {
@@ -228,7 +259,9 @@ export function emitDataflowAndLedger(projection, options) {
     boundedInput: {
       sha256: boundedInputSha256,
       trustedFixtureDigestVerified: Boolean(trustedFixtureDigestVerified),
-      projection: boundedInputProjection,
+      selectionParams: projection.selectionParams,
+      qualityProfile,
+      portableOutput: safePortableOutput,
     },
     dataflowIr: {
       schemaVersion: 1,
@@ -243,6 +276,7 @@ export function emitDataflowAndLedger(projection, options) {
           bindingContext: projection.bindingContext,
           parameters: projection.parameters,
           gaps: projection.gaps,
+          omissions: projection.omissions,
           limitations: projection.limitations,
         }
       : {

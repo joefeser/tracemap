@@ -628,6 +628,254 @@ test('compiled semantic SQL control enforces 5-row stage ceiling and attaches pa
 
 const ARCHIFY_BIN = process.env.ARCHIFY_BIN || null;
 
+test('boundedInputSha256 hashes privacy-projected evidence only and ignores discarded manifest metadata', () => {
+  const tmp = makeTempDir('tracemap-proof2-privacy-hash-');
+  const fixA = buildDnnLikeNativeFixture(path.join(tmp, 'scan-a'));
+  const fixB = buildDnnLikeNativeFixture(path.join(tmp, 'scan-b'));
+
+  // Inject an unprojected private metadata field into scan-b's raw scan-manifest.json
+  const manifestBPath = path.join(fixB.scanDir, 'scan-manifest.json');
+  const manifestB = JSON.parse(fs.readFileSync(manifestBPath, 'utf8'));
+  manifestB.localMachineNote = 'private-workstation-metadata-should-not-affect-shareable-hash';
+  fs.writeFileSync(manifestBPath, `${JSON.stringify(manifestB, null, 2)}\n`, 'utf8');
+
+  const outA = path.join(tmp, 'out-a');
+  const outB = path.join(tmp, 'out-b');
+  const resA = generateSqlProofArtifacts({
+    mode: 'native-scan',
+    scanDir: fixA.scanDir,
+    sliceReceiptPath: fixA.sliceReceiptPath,
+    outDir: outA,
+  });
+  const resB = generateSqlProofArtifacts({
+    mode: 'native-scan',
+    scanDir: fixB.scanDir,
+    sliceReceiptPath: fixB.sliceReceiptPath,
+    outDir: outB,
+  });
+
+  // Raw fixture digests differ because scan-b has extra raw bytes,
+  // but shareable boundedInputSha256 and ledger/bundle bytes stay identical!
+  assert.notEqual(resA.fixtureDigest, resB.fixtureDigest);
+  assert.equal(resA.boundedInputSha256, resB.boundedInputSha256);
+  assert.equal(
+    fs.readFileSync(path.join(outA, 'evidence-ledger.json'), 'utf8'),
+    fs.readFileSync(path.join(outB, 'evidence-ledger.json'), 'utf8'),
+  );
+  const ledgerText = fs.readFileSync(path.join(outA, 'evidence-ledger.json'), 'utf8');
+  assert.ok(!ledgerText.includes('manifestSha256'));
+  assert.ok(!ledgerText.includes('factsSha256'));
+});
+
+test('partial source-binding with null sqlObjectId, unsupported helper, and Tier4Unknown null span/hash stays valid', () => {
+  const tmp = makeTempDir('tracemap-proof2-partial-binding-');
+  const bindingPath = buildLocalSourceBindingFixture(path.join(tmp, 'in'));
+  const raw = JSON.parse(fs.readFileSync(bindingPath, 'utf8'));
+  raw.status = 'unknown';
+  raw.sqlObjectId = null;
+  raw.parameters = [];
+  // Mark connection as Tier4Unknown with null span & null methodSyntaxSha256 (valid partial producer output)
+  raw.observations[2].tier = 'Tier4Unknown';
+  raw.observations[2].status = 'method-unavailable';
+  raw.observations[2].methodSyntaxSha256 = null;
+  raw.observations[2].span = null;
+  // Mark helper as profile-shape-unsupported
+  raw.observations[3].status = 'profile-shape-unsupported';
+  fs.writeFileSync(bindingPath, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
+
+  const outDir = path.join(tmp, 'out');
+  const res = generateSqlProofArtifacts({
+    mode: 'source-binding',
+    bindingJsonPath: bindingPath,
+    outDir,
+    ...(ARCHIFY_BIN ? { render: true, archifyBin: ARCHIFY_BIN } : {}),
+  });
+
+  const bundle = JSON.parse(fs.readFileSync(path.join(outDir, 'provenance-bundle.json'), 'utf8'));
+  const ledger = JSON.parse(fs.readFileSync(path.join(outDir, 'evidence-ledger.json'), 'utf8'));
+  const ir = bundle.dataflowIr;
+
+  // Stage 3 must be retained for role_formatter even when targetProc is null
+  assert.equal(ir.stages.length, 4);
+  for (const node of ir.nodes) {
+    assert.ok(node.stage < ir.stages.length, `Node ${node.id} stage ${node.stage} out of bounds`);
+  }
+  // Only entry -> provider (both profile-shape-supported) should be emitted
+  assert.equal(ir.flows.length, 1);
+  assert.equal(ir.flows[0].from, 'role_entry');
+  assert.equal(ir.flows[0].to, 'role_provider');
+  assert.equal(ledger.omissions.omittedUnsupportedEdgeCount, 3);
+  if (ARCHIFY_BIN) {
+    assert.equal(res.renderResult.runRecord.finalizeStatus, 'pass');
+  }
+});
+
+test('refuses missing or non-array gap containers in binding.local.json', () => {
+  const tmp = makeTempDir('tracemap-proof2-missing-gaps-');
+  const bindingPath = buildLocalSourceBindingFixture(path.join(tmp, 'in'));
+  const raw = JSON.parse(fs.readFileSync(bindingPath, 'utf8'));
+  delete raw.gaps;
+  fs.writeFileSync(bindingPath, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
+  assert.throws(
+    () => generateSqlProofArtifacts({ mode: 'source-binding', bindingJsonPath: bindingPath, outDir: path.join(tmp, 'out1') }),
+    /binding\.local\.json\.gaps: expected array/,
+  );
+
+  const bindingPath2 = buildLocalSourceBindingFixture(path.join(tmp, 'in2'));
+  const raw2 = JSON.parse(fs.readFileSync(bindingPath2, 'utf8'));
+  raw2.sqlEvidence.gaps = null;
+  fs.writeFileSync(bindingPath2, `${JSON.stringify(raw2, null, 2)}\n`, 'utf8');
+  assert.throws(
+    () => generateSqlProofArtifacts({ mode: 'source-binding', bindingJsonPath: bindingPath2, outDir: path.join(tmp, 'out2') }),
+    /binding\.local\.json\.sqlEvidence\.gaps: expected array/,
+  );
+});
+
+test('records flow-cap omissions and isolates dynamic-sql-boundary gaps by call-site/method instead of whole file', () => {
+  const tmp = makeTempDir('tracemap-proof2-flowcap-dyn-');
+  const scanId = 'scan-dyn-test';
+  const commitSha = 'b'.repeat(40);
+  const manifest = {
+    scanId,
+    commitSha,
+    analysisLevel: 'Level1SemanticAnalysis',
+    buildStatus: 'Succeeded',
+    remoteUrl: null,
+  };
+  const facts = [
+    {
+      factId: 'fact-repo',
+      scanId,
+      commitSha,
+      factType: 'RepoScanned',
+      evidenceTier: 'Tier2Structural',
+      ruleId: 'repo.manifest.v1',
+      evidence: { filePath: null, startLine: 0, endLine: 0, extractorId: 'm', extractorVersion: '1' },
+      properties: { fileCount: '1' },
+    },
+    {
+      factId: 'fact-op-a',
+      scanId,
+      commitSha,
+      factType: 'DatabaseOperationCandidate',
+      evidenceTier: 'Tier1Semantic',
+      ruleId: 'database.operation.call-pattern.v1',
+      evidence: { filePath: 'csharp/Multi.cs', startLine: 20, endLine: 20, extractorId: 'db', extractorVersion: '1' },
+      properties: {
+        sourceSymbolDisplayName: 'object Multi.ExecA(string sql)',
+        methodName: 'ExecuteScalar',
+        operationKind: 'scalar-candidate',
+        commandTypeEvidence: 'StoredProcedure',
+        commandTextAvailability: 'dynamic',
+        targetIdentityStatus: 'unavailable',
+      },
+    },
+    {
+      factId: 'fact-op-b',
+      scanId,
+      commitSha,
+      factType: 'DatabaseOperationCandidate',
+      evidenceTier: 'Tier1Semantic',
+      ruleId: 'database.operation.call-pattern.v1',
+      evidence: { filePath: 'csharp/Multi.cs', startLine: 40, endLine: 40, extractorId: 'db', extractorVersion: '1' },
+      properties: {
+        sourceSymbolDisplayName: 'int Multi.ExecB(string sql)',
+        methodName: 'ExecuteNonQuery',
+        operationKind: 'execute-candidate',
+        commandTypeEvidence: 'Text',
+        commandTextAvailability: 'dynamic',
+        targetIdentityStatus: 'unavailable',
+      },
+    },
+    // Dynamic gap belongs ONLY to ExecA, NOT ExecB
+    {
+      factId: 'fact-gap-dyn-a',
+      scanId,
+      commitSha,
+      factType: 'AnalysisGap',
+      evidenceTier: 'Tier4Unknown',
+      ruleId: 'database.sql.text.v1',
+      evidence: { filePath: 'csharp/Multi.cs', startLine: 18, endLine: 18, extractorId: 'sql', extractorVersion: '1' },
+      properties: { gapKind: 'dynamic-sql-boundary', dynamicReason: 'non-literal-sql-argument', targetSymbol: 'ExecA' },
+    },
+    // Unrelated dynamic gap in Wrapper should NOT be attached to ExecA or ExecB
+    {
+      factId: 'fact-gap-dyn-wrapper',
+      scanId,
+      commitSha,
+      factType: 'AnalysisGap',
+      evidenceTier: 'Tier4Unknown',
+      ruleId: 'database.sql.text.v1',
+      evidence: { filePath: 'csharp/Multi.cs', startLine: 10, endLine: 10, extractorId: 'sql', extractorVersion: '1' },
+      properties: { gapKind: 'dynamic-sql-boundary', dynamicReason: 'non-literal-sql-argument', targetSymbol: 'Wrapper' },
+    },
+  ];
+
+  const { scanDir } = writeNativeScanFixture(path.join(tmp, 'scan'), { manifest, facts });
+  const outFull = path.join(tmp, 'out-full');
+  generateSqlProofArtifacts({ mode: 'native-scan', scanDir, outDir: outFull });
+  const ledgerFull = JSON.parse(fs.readFileSync(path.join(outFull, 'evidence-ledger.json'), 'utf8'));
+  const dynEdges = ledgerFull.edges.filter((e) => e.relationship === 'dynamic-sql-boundary-gap');
+  assert.equal(dynEdges.length, 1);
+  assert.deepEqual(
+    dynEdges[0].sites.map((s) => s.factId),
+    ['fact-gap-dyn-a'],
+  );
+
+  // Flow cap truncation must record omitted flows explicitly
+  const outCapped = path.join(tmp, 'out-capped');
+  generateSqlProofArtifacts({ mode: 'native-scan', scanDir, outDir: outCapped, maxFlows: 1 });
+  const ledgerCapped = JSON.parse(fs.readFileSync(path.join(outCapped, 'evidence-ledger.json'), 'utf8'));
+  assert.equal(ledgerCapped.dataflowIr.flowCount, 1);
+  assert.equal(ledgerCapped.omissions.omittedFlowCount, 2);
+});
+
+test('caps Stage 4 SQL table references at 5 rows and records omitted table references', () => {
+  const tmp = makeTempDir('tracemap-proof2-table-cap-');
+  const bindingPath = buildLocalSourceBindingFixture(path.join(tmp, 'in'));
+  const raw = JSON.parse(fs.readFileSync(bindingPath, 'utf8'));
+  raw.sqlEvidence.objects = [raw.sqlEvidence.objects.find((o) => o.id === 'sql-proc-1')];
+  raw.sqlEvidence.dependencies = [];
+  for (let i = 1; i <= 7; i += 1) {
+    const id = `sql-tbl-${i}`;
+    raw.sqlEvidence.objects.push({
+      id,
+      kind: 'table',
+      schema: 'dbo',
+      name: `DnnTrial_Table${i}`,
+      ruleId: 'database.sqlserver.local-definitions.v1',
+      tier: 'Tier2Structural',
+      span: { filePath: 'DotNetNuke.Schema.SqlDataProvider', startLine: 100 + i * 10, endLine: 105 + i * 10 },
+      parameters: [],
+      table: { columns: [{ name: 'Id' }] },
+      resultShape: null,
+    });
+    raw.sqlEvidence.dependencies.push({
+      sourceId: 'sql-proc-1',
+      targetId: id,
+      kind: 'relation',
+      schema: 'dbo',
+      name: `DnnTrial_Table${i}`,
+      resolution: 'declared-definition-only',
+      ruleId: 'database.sqlserver.local-definition-reference.v1',
+      tier: 'Tier2Structural',
+      span: { filePath: 'DotNetNuke.Schema.SqlDataProvider', startLine: 19155, endLine: 19155 },
+    });
+  }
+  fs.writeFileSync(bindingPath, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
+
+  const outDir = path.join(tmp, 'out');
+  generateSqlProofArtifacts({ mode: 'source-binding', bindingJsonPath: bindingPath, outDir });
+  const bundle = JSON.parse(fs.readFileSync(path.join(outDir, 'provenance-bundle.json'), 'utf8'));
+  const ledger = JSON.parse(fs.readFileSync(path.join(outDir, 'evidence-ledger.json'), 'utf8'));
+  const stage4Nodes = bundle.dataflowIr.nodes.filter((n) => n.stage === 4);
+  assert.equal(stage4Nodes.length, 5);
+  for (const n of stage4Nodes) {
+    assert.ok(n.row >= 0 && n.row <= 4);
+  }
+  assert.equal(ledger.omissions.omittedTableRefCount, 2);
+});
+
 test(
   'live Archify v3.3.5 showcase validate + finalize passes for both native-scan and source-binding without async batch',
   { skip: !ARCHIFY_BIN },
