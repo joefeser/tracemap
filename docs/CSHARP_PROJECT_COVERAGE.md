@@ -130,3 +130,32 @@ project reference. Only selected projects receive their own extraction pass.
 Check each VisualBasicProjectObserved row and its project-scoped gaps.
 sourceErrorDiagnosticCount excludes injected My-template errors, which are
 counted separately. Workspace diagnostics can still reduce scan coverage.
+
+## C# method identity in milestone 17
+
+The Roslyn provider now writes `csharp method v2` IDs. The declaration key
+includes the assembly-qualified containing type, metadata name, method arity,
+ordered passing modes and parameter types, and return type. Reduced extensions
+and constructed calls use the original declaration. A call to `Pick<int>(T)`
+and one to `Pick<string>(T)` can therefore have the same declaration ID.
+Keep the call-site span and occurrence ID for each use. This key neither
+identifies a runtime dispatch target nor promises stability across assembly
+versions, type parameter renames or source edits.
+
+All method keys change, even for by-value methods. A legacy key could have
+identified both a value overload and its by-reference sibling. There is no
+automatic alias or safe one-to-one migration. Existing facts remain historical
+evidence. A query of an old index can still combine distinct overloads.
+Do not carry old IDs into a new scan. Rescan both revisions, regenerate
+combined indexes, exports, saved selectors and downstream caches, and reselect
+seeds from the new declarations. This includes method-owned parameter, local
+and type parameter keys, fact hashes that include them, and reconciliation
+records. CLR metadata signature encoding is unchanged.
+
+The semantic, property mapping, framework migration and source reconciliation
+producers carry new versions. JSON and SQLite layouts are unchanged. Combined
+edge and path comparisons refuse paired milestone scanners across the v2
+boundary, including when source mismatch is allowed. Source-only comparison
+remains available. Other readers and exports, and inputs with unknown scanner
+provenance, require the caller to verify matching profiles. A missing match
+across schemes cannot establish removal.

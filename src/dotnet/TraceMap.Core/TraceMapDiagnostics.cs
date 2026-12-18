@@ -29,7 +29,7 @@ public static class TraceMapDiagnosticPhases
 public static class TraceMapDiagnostics
 {
     public const string ProviderName = "TraceMap";
-    public const string ToolVersion = "tracemap-milestone16";
+    public const string ToolVersion = "tracemap-milestone17";
 
     private static readonly HashSet<string> Commands = new(StringComparer.Ordinal)
     {
