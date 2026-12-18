@@ -56,11 +56,40 @@ node scripts/archify-proof/tracemap-to-archify.mjs \
 
 ```bash
 # Offline unit, determinism, epistemic, privacy, and tamper tests (zero external deps)
-node --test scripts/archify-proof/test/proof1.test.mjs
+node --test scripts/archify-proof/test/proof1.test.mjs scripts/archify-proof/test/proof2.test.mjs
 
-# Include live Archify v3.3.5 showcase validate + finalize integration test
+# Include live Archify v3.3.5 showcase validate + finalize integration tests
 ARCHIFY_BIN=<path-to-archify-v3.3.5>/archify/bin/archify.mjs \
-  node --test scripts/archify-proof/test/proof1.test.mjs
+  node --test scripts/archify-proof/test/proof1.test.mjs scripts/archify-proof/test/proof2.test.mjs
 ```
 
-See [ARCHIFY_PROOF_1.md](../../docs/validation/ARCHIFY_PROOF_1.md) for the complete Proof #1 validation readout, acceptance gate evidence, baseline comparison against Mermaid and the Static HTML Evidence Explorer, and open human-review gate status.
+## Proof #2: SQL Data Flow v1 (`tracemap-sql-to-archify.mjs`)
+
+Bounded SQL evidence follow-up tracked under `joefeser/tracemap#998` (coordinated alongside `#996`, `#908`, `#710`, and `#960`).
+
+- **Mode 1 (`--mode native-scan`):** Consumes `scan-manifest.json` + `facts.ndjson` (plus optional independent `public-slice.json` admission receipt). Keeps absent SQL joins absent (zero fabricated SQL target edges or per-file `AnalysisGap` facts), shows incidental `Tier3` candidates honestly, and separates compiled `Tier1Semantic` ADO.NET operations from paired `Tier4Unknown` gaps (`DatabaseOperationTargetUnavailable`, `dynamic-sql-boundary`).
+- **Mode 2 (`--mode source-binding`):** Consumes a separately admitted local-only `sqlserver-source-binding/1` report (`binding.local.json`), enforces `visibility: "local-only"` fail-closed, keeps the 5 AST wrapper steps and conditional positional parameter at `Tier3SyntaxOrTextual`, keeps declared SQL definitions/references at `Tier2Structural`, and preserves all explicit `Tier4Unknown` gaps.
+- **Legend safety:** Explicitly overrides `meta.legend.entries` for every active `dataflow` variant so Archify's default `dashed` label (`"async batch"`) never appears, and fails closed if delivered HTML contains `"async batch"`.
+
+```bash
+# 1. Native scan (absent SQL join stays absent; optional independent slice receipt)
+node scripts/archify-proof/tracemap-sql-to-archify.mjs \
+  --mode native-scan \
+  --scan-dir <scan-output-dir> \
+  --slice-receipt <public-slice.json> \
+  --out-dir <fresh-output-dir> \
+  [--render --archify-bin <path-to-archify-v3.3.5>/archify/bin/archify.mjs]
+
+# 2. Separately admitted local-only conditional source-to-SQL binding
+node scripts/archify-proof/tracemap-sql-to-archify.mjs \
+  --mode source-binding \
+  --binding-json <binding.local.json> \
+  --out-dir <fresh-output-dir> \
+  [--render --archify-bin <path-to-archify-v3.3.5>/archify/bin/archify.mjs]
+
+# 3. Verify bundle/ledger integrity (fail-closed on tamper)
+node scripts/archify-proof/tracemap-sql-to-archify.mjs \
+  --verify-bundle <output-dir>
+```
+
+See [ARCHIFY_PROOF_1.md](../../docs/validation/ARCHIFY_PROOF_1.md) and [ARCHIFY_PROOF_2.md](../../docs/validation/ARCHIFY_PROOF_2.md) for the complete validation readouts, acceptance evidence, and open human-review gate status.
