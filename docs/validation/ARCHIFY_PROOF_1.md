@@ -84,15 +84,15 @@ Verified by automated tests (`scripts/archify-proof/test/proof1.test.mjs`) and l
 
 - **Determinism verified:** Two independent runs in fresh directories produced byte-identical `evidence-ledger.json` and `provenance-bundle.json` for both DNN and SDK fixtures:
   - DNN (`ModuleHost.TryLoadCached()`):
+    - `generatorSha256`: `6aa0b913d7f5d59816077d3cbe2bcdc4d2d2be006a579cd6ba25db7d560f1b34`
     - `boundedInputSha256`: `bfeb2300fb2bac2d29449e7dd5539eee058916866b2cd79ac0e8c4cabd2f1180`
     - `architectureIrSha256`: `cb12dbb8d17c21a1e9a273f1c20fea0fa03a85d6890c95347ba1ccb8b7f485c0`
-    - `evidenceLedgerSha256`: `d9a1c65f384d88138b6630b3288af1bc9a64a2c26072e0ed0cee6f954e4bd7ac`
-    - `provenanceBundleSha256`: `d596ac41bb8b2435476e0765fa921cc301e1ebb33f4e0f8aa6ded5a47d9584be`
+    - `evidenceLedgerSha256`: `5b78620fc8599111d7b2c7f57d8d16e8d4fd9abc6e1f428f02bf71ad8c7bd37b`
+    - `provenanceBundleSha256`: `06aef35d929e5ad8b19bae105d02b019fd57660bd87d13347adc38e146ebef6c`
   - SDK full control (`Caller.Check`, `--max-components 16`):
     - `boundedInputSha256`: `90391def5a119efedd254cab656332b4085b1043f26308017707c776063ce63d`
     - `architectureIrSha256`: `f3b8a49d7ff7d792fa5a6be5f25afca6f5a1130860d33b017271c55c5c65c5e3`
-    - `evidenceLedgerSha256`: `04b0540b393c00f9f32560be51503b13c623cbbe8c58fb2de5937a50f95aabfe`
-- **Provenance separation:** Variable execution metadata and delivered HTML digests are written separately to `render/run-record.json`.
+- **Provenance separation:** Variable execution metadata and delivered HTML digests are written separately to `render/run-record.json` (carrying exact `generatorSha256`, `boundedInputSha256`, `evidenceLedgerSha256`, and `archifyCliSha256`, verified by `--verify-bundle`).
 - **Fail-closed checks verified by unit tests:** Duplicate JSON keys at any depth, mismatched `scanId`/`commitSha`, duplicate `factId`, wrong `--expected-fixture-digest`, 1-byte bundle/ledger tampering, and machine-local absolute paths are all rejected.
 - **Private-path guard:** `scripts/check-private-paths.sh` passed with zero matches.
 

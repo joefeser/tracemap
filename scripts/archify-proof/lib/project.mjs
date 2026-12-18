@@ -1,6 +1,8 @@
 import {
   assertSafePositiveInt,
+  normalizeSafeRelativePath,
   ordinalCompare,
+  splitTopLevel,
 } from './strict-json.mjs';
 
 export const DEFAULT_PROJECTION_CAPS = Object.freeze({
@@ -14,12 +16,25 @@ const SYNTAX_CALLGRAPH_RULE = 'csharp.syntax.callgraph.v1';
 const SYNTAX_INVOCATION_RULE = 'csharp.syntax.invocation.v1';
 const WORKSPACE_UNKNOWN_RULE = 'csharp.workspace.unknown.v1';
 
-function extractSimpleMethodName(symbol) {
+export function extractSimpleMethodName(symbol) {
   if (!symbol) return '';
-  const withoutParams = symbol.split('(')[0];
-  const withoutGenerics = withoutParams.split('<')[0];
-  const parts = withoutGenerics.split('.');
-  return parts[parts.length - 1] || '';
+  // Strip parameter list starting at the first top-level '(' (outside generic '<...>')
+  let depthAngle = 0;
+  let parenIdx = -1;
+  for (let i = 0; i < symbol.length; i += 1) {
+    const ch = symbol[i];
+    if (ch === '<') depthAngle += 1;
+    else if (ch === '>') depthAngle = Math.max(0, depthAngle - 1);
+    else if (ch === '(' && depthAngle === 0) {
+      parenIdx = i;
+      break;
+    }
+  }
+  const withoutParams = parenIdx >= 0 ? symbol.slice(0, parenIdx) : symbol;
+  const segments = splitTopLevel(withoutParams, '.');
+  const memberSegment = segments[segments.length - 1] || '';
+  const genericIdx = memberSegment.indexOf('<');
+  return genericIdx >= 0 ? memberSegment.slice(0, genericIdx) : memberSegment;
 }
 
 function parseOptionalNonNegInt(raw) {
@@ -174,7 +189,9 @@ export function projectCallerNeighborhood(evidence, options) {
   if (typeof callerQuery !== 'string' || callerQuery.trim().length === 0) {
     throw new Error('Projection requires an explicit --caller symbol.');
   }
-  const projectFilter = options.project || null;
+  const projectFilter = normalizeSafeRelativePath(options.project ?? null, 'project', {
+    allowNull: true,
+  });
   const maxComponents = assertSafePositiveInt(
     options.maxComponents ?? DEFAULT_PROJECTION_CAPS.maxComponents,
     'maxComponents',

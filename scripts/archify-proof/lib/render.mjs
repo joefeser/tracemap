@@ -60,11 +60,21 @@ export function renderWithArchify({
   fs.mkdirSync(receiptsDir, { recursive: true });
 
   const archifyVersion = readArchifyVersion(archifyBinPath);
+  const archifyCliSha256 = sha256Hex(fs.readFileSync(archifyBinPath));
   const irPath = path.join(renderDir, 'architecture.json');
   const htmlPath = path.join(renderDir, 'call-neighborhood.html');
 
-  // Verify bundle payload hash matches before writing
+  // Verify bundle provenance fields and IR payload hash before writing
+  const expectedGeneratorSha = provenanceBundle.generatorSha256;
+  const expectedBoundedInputSha = provenanceBundle.boundedInputSha256;
+  const expectedLedgerSha = provenanceBundle.evidenceLedgerSha256;
   const expectedIrSha = provenanceBundle.architectureIrSha256;
+  if (!expectedGeneratorSha || !/^[0-9a-f]{64}$/.test(expectedGeneratorSha)) {
+    throw new Error('Bundle is missing a valid 64-char hex generatorSha256.');
+  }
+  if (!expectedBoundedInputSha || !/^[0-9a-f]{64}$/.test(expectedBoundedInputSha)) {
+    throw new Error('Bundle is missing a valid 64-char hex boundedInputSha256.');
+  }
   const actualIrShaBefore = sha256Hex(architectureIrText);
   if (actualIrShaBefore !== expectedIrSha) {
     throw new Error(`Bundle IR digest mismatch before render: expected ${expectedIrSha}, got ${actualIrShaBefore}.`);
@@ -137,8 +147,12 @@ export function renderWithArchify({
   const runRecord = {
     schemaVersion: 'tracemap-archify-run-record/1',
     note: 'Execution metadata and rendered HTML digests are kept separate from deterministic IR and evidence-ledger artifacts.',
+    generatorSha256: expectedGeneratorSha,
+    boundedInputSha256: expectedBoundedInputSha,
+    evidenceLedgerSha256: expectedLedgerSha,
     nodeVersion: process.versions.node,
     archifyVersion,
+    archifyCliSha256,
     qualityProfile,
     offlineEnv: {
       ARCHIFY_UPDATE_CHECK_DISABLED: '1',

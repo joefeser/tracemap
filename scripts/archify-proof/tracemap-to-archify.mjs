@@ -95,6 +95,23 @@ export function verifyBundleDirectory(bundleDir) {
     }
   }
 
+  const runRecordFile = path.join(resolved, 'render', 'run-record.json');
+  if (fs.existsSync(runRecordFile)) {
+    const runRecord = parseStrictJson(
+      decodeStrictUtf8(fs.readFileSync(runRecordFile), 'render/run-record.json'),
+      'render/run-record.json',
+    );
+    if (runRecord.generatorSha256 !== bundle.generatorSha256) {
+      throw new Error('Tamper detected: render/run-record.json generatorSha256 mismatch.');
+    }
+    if (runRecord.boundedInputSha256 !== bundle.boundedInputSha256) {
+      throw new Error('Tamper detected: render/run-record.json boundedInputSha256 mismatch.');
+    }
+    if (runRecord.inputIrSha256After !== actualIrSha) {
+      throw new Error('Tamper detected: render/run-record.json inputIrSha256After mismatch.');
+    }
+  }
+
   return {
     ok: true,
     generatorSha256: bundle.generatorSha256,

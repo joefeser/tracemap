@@ -9,7 +9,7 @@
   3. Long .NET `Type.Method(params)` names ellipsized inside Archify's 256px auto-width boxes; split concise `Method(params)` into `label` and `OwnerType · Assembly · N sites` into `sublabel`.
   4. On `390px` narrow mobile viewports, Archify's `719px` viewBox architecture canvas overflows horizontally; documented honestly as a narrow-viewport limitation in `docs/validation/ARCHIFY_PROOF_1.md`.
 - **Validation executed:**
-  - `node --test scripts/archify-proof/test/proof1.test.mjs` (Node `24.22.1`): 6/6 pass (including live Archify `v3.3.5` `validate` + `finalize --quality showcase`).
+  - `node --test scripts/archify-proof/test/proof1.test.mjs` (Node `24.22.1`): 8/8 pass with `ARCHIFY_BIN` (7/8 pass, 1 skipped offline without `ARCHIFY_BIN`), including regressions for generic containing types, `portableOutput`/`project` path guards, and `render/run-record.json` provenance verification.
   - Live replay on DNN `v9.13.8` (`33b8fbe4`, 1,402 files, `ModuleHost.TryLoadCached()`) and `samples/csharp-comparison/sdk/` (`Caller.Check`): byte-identical repeat runs (`evidence-ledger.json`, `provenance-bundle.json`), `finalize --quality showcase` pass, `visual-check --require-provenance` pass, desktop (1440px) & narrow (390px) screenshots visually inspected.
   - `scripts/check-private-paths.sh`: passed.
 - **Open follow-up (blocked on human execution):**

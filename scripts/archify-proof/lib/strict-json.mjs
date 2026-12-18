@@ -289,6 +289,36 @@ const DISALLOWED_PRIVACY_PATTERNS = [
   /[A-Za-z]:\\[^\s"'`]+/,
 ];
 
+export function splitTopLevel(text, delimiter = '.') {
+  const parts = [];
+  let depthAngle = 0;
+  let depthParen = 0;
+  let current = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '<') depthAngle += 1;
+    else if (ch === '>') depthAngle = Math.max(0, depthAngle - 1);
+    else if (ch === '(') depthParen += 1;
+    else if (ch === ')') depthParen = Math.max(0, depthParen - 1);
+    if (ch === delimiter && depthAngle === 0 && depthParen === 0) {
+      parts.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  parts.push(current);
+  return parts;
+}
+
+export function normalizePortableHtmlPath(value, label = 'portableOutput') {
+  const safe = normalizeSafeRelativePath(value, label, { allowNull: false });
+  if (!/\.html$/i.test(safe)) {
+    throw new Error(`${label}: portable Archify output must end in .html (got "${safe}").`);
+  }
+  return safe;
+}
+
 export function assertNoMachineLocalLeaks(serializedText, label = 'output') {
   for (const pattern of DISALLOWED_PRIVACY_PATTERNS) {
     const match = serializedText.match(pattern);

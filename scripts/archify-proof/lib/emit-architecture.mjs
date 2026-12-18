@@ -1,8 +1,10 @@
 import {
   assertNoMachineLocalLeaks,
   canonicalJson,
+  normalizePortableHtmlPath,
   ordinalCompare,
   sha256Hex,
+  splitTopLevel,
 } from './strict-json.mjs';
 
 export const NON_AUTHORITY_NOTICE =
@@ -14,12 +16,23 @@ function stripGlobalPrefix(symbol) {
 
 function formatTargetLabelAndType(symbol, maxLabelLen = 30) {
   const clean = stripGlobalPrefix(symbol);
-  const parenIdx = clean.indexOf('(');
+  let depthAngle = 0;
+  let parenIdx = -1;
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i];
+    if (ch === '<') depthAngle += 1;
+    else if (ch === '>') depthAngle = Math.max(0, depthAngle - 1);
+    else if (ch === '(' && depthAngle === 0) {
+      parenIdx = i;
+      break;
+    }
+  }
   const head = parenIdx >= 0 ? clean.slice(0, parenIdx) : clean;
   const paramsRaw = parenIdx >= 0 ? clean.slice(parenIdx + 1, clean.lastIndexOf(')')) : '';
-  const parts = head.split('.');
+  const parts = splitTopLevel(head, '.');
   const methodName = parts[parts.length - 1] || head;
-  const ownerType = parts.length >= 2 ? parts[parts.length - 2] : '';
+  const ownerRaw = parts.length >= 2 ? parts[parts.length - 2] : '';
+  const ownerType = ownerRaw.replace(/(?:[A-Za-z_][A-Za-z0-9_]*\.)+([A-Za-z_][A-Za-z0-9_]*)/g, '$1');
 
   let shortParams = '';
   let paramCount = 0;
@@ -121,7 +134,10 @@ function truncateExplanation(text, maxLen = 1180) {
 export function emitArchitectureAndLedger(projection, options = {}) {
   const generatorSha256 = options.generatorSha256;
   const generatorVersion = options.generatorVersion || 'tracemap-archify-proof1/0.1.0';
-  const portableOutput = options.portableOutput || 'reports/call-neighborhood.html';
+  const portableOutput = normalizePortableHtmlPath(
+    options.portableOutput ?? 'reports/call-neighborhood.html',
+    'portableOutput',
+  );
   const qualityProfile = options.qualityProfile || 'showcase';
   const trustedFixtureDigestVerified = Boolean(options.trustedFixtureDigestVerified);
 

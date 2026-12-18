@@ -9,6 +9,7 @@ import {
   verifyBundleDirectory,
 } from '../tracemap-to-archify.mjs';
 import { loadScanEvidence } from '../lib/evidence.mjs';
+import { extractSimpleMethodName } from '../lib/project.mjs';
 import { canonicalJson, parseStrictJson, sha256Hex } from '../lib/strict-json.mjs';
 
 const TEST_COMMIT = '33b8fbe440ab665b8423599789db1f34d2a500fc';
@@ -665,6 +666,160 @@ test('fail-closed on tampered bundle, wrong fixture digest, mismatched commit, a
   }
 });
 
+test('preserves method name and enclosing MethodDeclared span when containing type is generic', () => {
+  assert.equal(extractSimpleMethodName('global::Demo.Worker<T>.Run()'), 'Run');
+  assert.equal(extractSimpleMethodName('global::Demo.Outer<System.String, System.Int32>.Inner<U>.Lookup<V>(V key)'), 'Lookup');
+  assert.equal(extractSimpleMethodName('global::Demo.Plain.Check(int x)'), 'Check');
+
+  const scanDir = makeTempDir('proof1-generic-scan-');
+  const outDir = makeTempDir('proof1-generic-out-');
+  const genericCaller = 'global::Demo.Worker<T>.Run()';
+  try {
+    const facts = [
+      // Declaration spans L10..L30; semantic call is at L20, unresolved at L25, syntax-only at L28
+      fact('scan-test-0001', TEST_COMMIT, {
+        factId: 'decl-generic-run',
+        factType: 'MethodDeclared',
+        ruleId: 'csharp.syntax.declarations.v1',
+        evidenceTier: 'Tier3SyntaxOrTextual',
+        targetSymbol: 'Run',
+        filePath: 'App/Worker.cs',
+        startLine: 10,
+        endLine: 30,
+        extractorId: 'csharp-syntax',
+        extractorVersion: '0.6.0',
+        properties: { name: 'Run' },
+      }),
+      fact('scan-test-0001', TEST_COMMIT, {
+        factId: 'sem-edge-l20',
+        projectPath: 'App/App.csproj',
+        factType: 'CallEdge',
+        ruleId: 'csharp.semantic.callgraph.v1',
+        evidenceTier: 'Tier1Semantic',
+        sourceSymbol: genericCaller,
+        targetSymbol: 'global::Demo.Helper<System.String>.Format<T>(T value)',
+        filePath: 'App/Worker.cs',
+        startLine: 20,
+        properties: {
+          callKind: 'SemanticMethodInvocation',
+          callerAssemblyName: 'App',
+          calleeAssemblyName: 'App',
+          occurrenceId: 'cs1-gen-l20',
+          startUtf16: '200',
+          lengthUtf16: '12',
+        },
+      }),
+      fact('scan-test-0001', TEST_COMMIT, {
+        factId: 'sem-mi-l20',
+        projectPath: 'App/App.csproj',
+        factType: 'MethodInvoked',
+        ruleId: 'csharp.semantic.methodinvocation.v1',
+        evidenceTier: 'Tier1Semantic',
+        sourceSymbol: genericCaller,
+        targetSymbol: 'global::Demo.Helper<System.String>.Format<T>(T value)',
+        filePath: 'App/Worker.cs',
+        startLine: 20,
+        properties: {
+          calleeAssemblyName: 'App',
+          occurrenceId: 'cs1-gen-l20',
+          startUtf16: '200',
+          lengthUtf16: '12',
+        },
+      }),
+      fact('scan-test-0001', TEST_COMMIT, {
+        factId: 'unres-l25',
+        projectPath: 'App/App.csproj',
+        factType: 'InvocationUnresolved',
+        ruleId: 'csharp.workspace.unknown.v1',
+        evidenceTier: 'Tier4Unknown',
+        filePath: 'App/Worker.cs',
+        startLine: 25,
+        properties: {
+          occurrenceId: 'cs1-gen-l25',
+          startUtf16: '250',
+          lengthUtf16: '9',
+        },
+      }),
+      fact('scan-test-0001', TEST_COMMIT, {
+        factId: 'syn-l28',
+        factType: 'CallEdge',
+        ruleId: 'csharp.syntax.callgraph.v1',
+        evidenceTier: 'Tier3SyntaxOrTextual',
+        sourceSymbol: 'Run',
+        targetSymbol: 'FallbackCall',
+        filePath: 'App/Worker.cs',
+        startLine: 28,
+        extractorId: 'csharp-syntax',
+        extractorVersion: '0.6.0',
+        properties: {
+          callerName: 'Run',
+          calleeName: 'FallbackCall',
+          callKind: 'SyntaxInvocation',
+          occurrenceId: 'cs1-gen-l28',
+          startUtf16: '280',
+          lengthUtf16: '14',
+        },
+      }),
+    ];
+    writeSyntheticScan(scanDir, { facts });
+    generateProofArtifacts({ scanDir, caller: genericCaller, project: 'App/App.csproj', outDir });
+    const ledger = JSON.parse(fs.readFileSync(path.join(outDir, 'evidence-ledger.json'), 'utf8'));
+    const bundle = JSON.parse(fs.readFileSync(path.join(outDir, 'provenance-bundle.json'), 'utf8'));
+    assert.equal(ledger.caller.simpleName, 'Run');
+    assert.equal(ledger.caller.spanProvenance, 'MethodDeclared');
+    assert.equal(ledger.caller.startLine, 10);
+    assert.equal(ledger.caller.endLine, 30);
+    assert.equal(ledger.siteCounts.tier1Semantic, 1);
+    assert.equal(ledger.siteCounts.tier3SyntaxOnly, 1);
+    assert.equal(ledger.siteCounts.tier4Unresolved, 1);
+    // Sibling invariant check: generic target type with dotted type arg renders clean label
+    const t1Comp = bundle.architectureIr.components.find((c) => c.id === 't1_1');
+    assert.equal(t1Comp.label, 'Format<T>(T)');
+    assert.match(t1Comp.sublabel, /Helper<String>/);
+  } finally {
+    fs.rmSync(scanDir, { recursive: true, force: true });
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('refuses absolute, traversal, or non-html portableOutput and unsafe project filters', () => {
+  const scanDir = makeTempDir('proof1-port-scan-');
+  const outDir = makeTempDir('proof1-port-out-');
+  try {
+    writeSyntheticScan(scanDir);
+    for (const badOutput of [
+      '/tmp/private-report.html',
+      '../escape.html',
+      'reports/not-html.txt',
+      'C:\\temp\\report.html',
+    ]) {
+      assert.throws(
+        () =>
+          generateProofArtifacts({
+            scanDir,
+            caller: CALLER_SYM,
+            outDir: path.join(outDir, sha256Hex(badOutput).slice(0, 8)),
+            portableOutput: badOutput,
+          }),
+        /absolute path refused|unsafe or machine-local|must end in \.html/,
+      );
+    }
+    assert.throws(
+      () =>
+        generateProofArtifacts({
+          scanDir,
+          caller: CALLER_SYM,
+          project: '/tmp/private.csproj',
+          outDir: path.join(outDir, 'bad-proj'),
+        }),
+      /absolute path refused|unsafe or machine-local/,
+    );
+  } finally {
+    fs.rmSync(scanDir, { recursive: true, force: true });
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test('optional live Archify 3.3.5 showcase validate + finalize gate (when ARCHIFY_BIN is set)', async (t) => {
   const archifyBin = process.env.ARCHIFY_BIN;
   if (!archifyBin || !fs.existsSync(archifyBin)) {
@@ -684,10 +839,25 @@ test('optional live Archify 3.3.5 showcase validate + finalize gate (when ARCHIF
       render: true,
       archifyBin,
     });
-    assert.equal(result.renderResult.runRecord.inputIrUnmodified, true);
-    assert.equal(result.renderResult.runRecord.finalizeStatus, 'pass');
-    assert.equal(result.renderResult.runRecord.offlineEnv.ARCHIFY_UPDATE_CHECK_DISABLED, '1');
+    const runRecord = result.renderResult.runRecord;
+    assert.equal(runRecord.inputIrUnmodified, true);
+    assert.equal(runRecord.finalizeStatus, 'pass');
+    assert.equal(runRecord.generatorSha256, result.generatorSha256);
+    assert.equal(runRecord.boundedInputSha256, result.boundedInputSha256);
+    assert.equal(runRecord.evidenceLedgerSha256, result.evidenceLedgerSha256);
+    assert.match(runRecord.archifyCliSha256, /^[0-9a-f]{64}$/);
+    assert.equal(runRecord.offlineEnv.ARCHIFY_UPDATE_CHECK_DISABLED, '1');
     assert.ok(fs.existsSync(result.renderResult.htmlPath));
+
+    // Tampering with render/run-record.json generatorSha256 must fail verifyBundleDirectory
+    const runRecordPath = result.renderResult.runRecordPath;
+    const rawRunRecord = fs.readFileSync(runRecordPath, 'utf8');
+    fs.writeFileSync(
+      runRecordPath,
+      rawRunRecord.replace(result.generatorSha256, '0'.repeat(64)),
+      'utf8',
+    );
+    assert.throws(() => verifyBundleDirectory(outDir), /Tamper detected: render\/run-record\.json generatorSha256/);
   } finally {
     fs.rmSync(scanDir, { recursive: true, force: true });
     fs.rmSync(outDir, { recursive: true, force: true });
