@@ -31,6 +31,7 @@ const ALLOWED_TIERS = new Set([
 const RETAINED_SQL_FACT_TYPES = new Set([
   'RepoScanned',
   'FileInventoried',
+  'MethodDeclared',
   'DatabaseOperationCandidate',
   'SqlCommandDetected',
   'SqlTextUsed',
@@ -41,6 +42,7 @@ const RETAINED_SQL_FACT_TYPES = new Set([
 
 const ALLOWED_PROP_KEYS = new Set([
   'fileCount',
+  'name',
   'path',
   'relativePath',
   'methodName',

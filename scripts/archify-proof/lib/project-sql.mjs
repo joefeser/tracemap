@@ -91,6 +91,44 @@ export function projectNativeSqlScan(evidence, options = {}) {
     );
 
   const allGaps = evidence.facts.filter((f) => f.factType === 'AnalysisGap');
+  const methodDeclarations = evidence.facts.filter(
+    (f) =>
+      f.factType === 'MethodDeclared' &&
+      f.evidence.filePath &&
+      f.evidence.startLine != null &&
+      f.evidence.endLine != null &&
+      f.evidence.endLine >= f.evidence.startLine,
+  );
+  const methodDeclsByFile = new Map();
+  for (const m of methodDeclarations) {
+    const fp = m.evidence.filePath;
+    if (!methodDeclsByFile.has(fp)) methodDeclsByFile.set(fp, []);
+    methodDeclsByFile.get(fp).push(m);
+  }
+  function findUniqueEnclosingMethodSpan(filePath, line, expectedName) {
+    if (!filePath || line == null) return null;
+    const candidates = (methodDeclsByFile.get(filePath) || []).filter((m) => {
+      if (line < m.evidence.startLine || line > m.evidence.endLine) return false;
+      if (expectedName && m.properties.name && m.properties.name !== expectedName) return false;
+      return true;
+    });
+    if (candidates.length === 0) return null;
+    // Choose the innermost enclosing span only if it is uniquely narrowest (no tie/ambiguity).
+    candidates.sort(
+      (a, b) =>
+        (a.evidence.endLine - a.evidence.startLine) - (b.evidence.endLine - b.evidence.startLine) ||
+        a.evidence.startLine - b.evidence.startLine,
+    );
+    const best = candidates[0];
+    const bestWidth = best.evidence.endLine - best.evidence.startLine;
+    if (
+      candidates.length > 1 &&
+      candidates[1].evidence.endLine - candidates[1].evidence.startLine === bestWidth
+    ) {
+      return null;
+    }
+    return `${filePath}:${best.evidence.startLine}-${best.evidence.endLine}`;
+  }
   const sqlTextUsed = evidence.facts.filter((f) => f.factType === 'SqlTextUsed');
   const sqlCommandDetected = evidence.facts.filter((f) => f.factType === 'SqlCommandDetected');
   const dapperCalls = evidence.facts.filter((f) => f.factType === 'DapperCallDetected');
@@ -111,15 +149,22 @@ export function projectNativeSqlScan(evidence, options = {}) {
     targetGapBySite.get(key).push(g);
   }
   const dynamicGapBySite = new Map();
-  const dynamicGapByMethod = new Map();
+  const dynamicGapBySpanAndMethod = new Map();
   for (const g of dynamicSqlGaps) {
     const siteKey = `${g.evidence.filePath || ''}:${g.evidence.startLine ?? 0}`;
     if (!dynamicGapBySite.has(siteKey)) dynamicGapBySite.set(siteKey, []);
     dynamicGapBySite.get(siteKey).push(g);
-    if (g.properties.targetSymbol) {
-      const methodKey = `${g.evidence.filePath || ''}|${g.properties.targetSymbol}`;
-      if (!dynamicGapByMethod.has(methodKey)) dynamicGapByMethod.set(methodKey, []);
-      dynamicGapByMethod.get(methodKey).push(g);
+    if (g.properties.targetSymbol && g.evidence.filePath && g.evidence.startLine != null) {
+      const spanKey = findUniqueEnclosingMethodSpan(
+        g.evidence.filePath,
+        g.evidence.startLine,
+        g.properties.targetSymbol,
+      );
+      if (spanKey) {
+        const key = `${spanKey}|${g.properties.targetSymbol}`;
+        if (!dynamicGapBySpanAndMethod.has(key)) dynamicGapBySpanAndMethod.set(key, []);
+        dynamicGapBySpanAndMethod.get(key).push(g);
+      }
     }
   }
 
@@ -224,27 +269,26 @@ export function projectNativeSqlScan(evidence, options = {}) {
     (a, b) => b.candidates.length - a.candidates.length || ordinalCompare(a.key, b.key),
   );
 
-  // Precompute ambiguity guards for method-level dynamic-SQL fallback so a gap
-  // never attaches across multiple dynamic groups in one method or across two
-  // same-named methods/overloads in the same file.
-  const dynamicOpGroupsByMethodKey = new Map();
-  const dynamicCallersByMethodKey = new Map();
+  // Precompute ambiguity guards by exact enclosing MethodDeclared span so a gap
+  // never attaches across overloads (e.g. Run(int) vs Run(string)), across sibling
+  // types with the same method name, or across multiple dynamic groups in one body.
+  const dynamicOpGroupsBySpanKey = new Map();
   for (const group of allOpGroups) {
     if (group.cmdAvail !== 'dynamic') continue;
     for (const c of group.candidates) {
       const callerMethod = simpleMethodNameOnly(c.properties.sourceSymbolDisplayName);
       if (!callerMethod) continue;
-      const methodKey = `${c.evidence.filePath || ''}|${callerMethod}`;
-      if (!dynamicOpGroupsByMethodKey.has(methodKey)) {
-        dynamicOpGroupsByMethodKey.set(methodKey, new Set());
+      const spanKey = findUniqueEnclosingMethodSpan(
+        c.evidence.filePath,
+        c.evidence.startLine,
+        callerMethod,
+      );
+      if (!spanKey) continue;
+      const key = `${spanKey}|${callerMethod}`;
+      if (!dynamicOpGroupsBySpanKey.has(key)) {
+        dynamicOpGroupsBySpanKey.set(key, new Set());
       }
-      dynamicOpGroupsByMethodKey.get(methodKey).add(group.key);
-      if (!dynamicCallersByMethodKey.has(methodKey)) {
-        dynamicCallersByMethodKey.set(methodKey, new Set());
-      }
-      dynamicCallersByMethodKey
-        .get(methodKey)
-        .add(c.properties.sourceSymbolDisplayName || methodKey);
+      dynamicOpGroupsBySpanKey.get(key).add(group.key);
     }
   }
 
@@ -534,9 +578,8 @@ export function projectNativeSqlScan(evidence, options = {}) {
       }
       if (hasDynamicBoundaryNode && group.cmdAvail === 'dynamic') {
         // Match dynamic-sql-boundary gaps strictly by exact (filePath, startLine),
-        // falling back to (filePath, targetSymbol === callerMethod) ONLY when that
-        // (filePath, callerMethod) has a single unique caller symbol and a single
-        // dynamic operation group (never guessing across overloads or sibling ops).
+        // or by exact shared enclosing MethodDeclared span when that span has a
+        // single dynamic operation group (never guessing across overloads/siblings).
         const matchedDynamicGaps = [];
         const seenGapIds = new Set();
         for (const c of group.candidates) {
@@ -549,14 +592,19 @@ export function projectNativeSqlScan(evidence, options = {}) {
           }
           const callerMethod = simpleMethodNameOnly(c.properties.sourceSymbolDisplayName);
           if (callerMethod) {
-            const methodKey = `${c.evidence.filePath || ''}|${callerMethod}`;
-            const uniqueOpGroup = (dynamicOpGroupsByMethodKey.get(methodKey)?.size ?? 0) === 1;
-            const uniqueCaller = (dynamicCallersByMethodKey.get(methodKey)?.size ?? 0) === 1;
-            if (uniqueOpGroup && uniqueCaller) {
-              for (const g of dynamicGapByMethod.get(methodKey) || []) {
-                if (!seenGapIds.has(g.factId)) {
-                  seenGapIds.add(g.factId);
-                  matchedDynamicGaps.push(g);
+            const spanKey = findUniqueEnclosingMethodSpan(
+              c.evidence.filePath,
+              c.evidence.startLine,
+              callerMethod,
+            );
+            if (spanKey) {
+              const key = `${spanKey}|${callerMethod}`;
+              if ((dynamicOpGroupsBySpanKey.get(key)?.size ?? 0) === 1) {
+                for (const g of dynamicGapBySpanAndMethod.get(key) || []) {
+                  if (!seenGapIds.has(g.factId)) {
+                    seenGapIds.add(g.factId);
+                    matchedDynamicGaps.push(g);
+                  }
                 }
               }
             }
