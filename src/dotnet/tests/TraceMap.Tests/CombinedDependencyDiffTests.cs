@@ -38,6 +38,14 @@ public sealed class CombinedDependencyDiffTests
                 new(after, before, temp.Path, Scope: "graph")));
             await CombinedDependencyDiffer.BuildReportAsync(new(before, after, temp.Path, Scope: "sources"));
         }
+        var tsV1 = await Combined("tracemap-typescript/0.1.0");
+        var tsV2 = await Combined("tracemap-typescript/0.2.0");
+        var tsError = await Assert.ThrowsAsync<InvalidDataException>(() => CombinedDependencyDiffer.BuildReportAsync(
+            new(tsV1, tsV2, temp.Path, Scope: "edges", AllowIdentityMismatch: true)));
+        Assert.Contains("TypeScript symbol identity", tsError.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotDiffReporter.BuildReportAsync(
+            new(tsV2, tsV1, temp.Path, Scope: "graph")));
+        await CombinedDependencyDiffer.BuildReportAsync(new(tsV1, tsV2, temp.Path, Scope: "sources"));
     }
 
     [Fact]
