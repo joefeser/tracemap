@@ -47,6 +47,41 @@ public sealed class PostgresSchemaMigrationExtractorTests
     }
 
     [Fact]
+    public void Unquoted_identity_is_folded_across_declarations_changes_and_references()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "names.sql"), """
+            CREATE TABLE App.Orders (Id int, CONSTRAINT Orders_PK PRIMARY KEY (ID));
+            ALTER TABLE app.orders ADD COLUMN UserId int;
+            ALTER TABLE App.Orders ADD CONSTRAINT User_FK FOREIGN KEY (USERID) REFERENCES Auth.Users (Id);
+            CREATE INDEX By_User ON App.Orders USING BTREE (UserID DESC);
+            ALTER TABLE App.Orders RENAME COLUMN ID TO OrderId;
+            ALTER TABLE App.Orders RENAME TO Purchases;
+            DROP TABLE App.Purchases;
+            CREATE TYPE App.State AS ENUM ('Hidden');
+            CREATE FUNCTION App.DoWork() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;
+            CREATE TABLE "MixedCase" (id int);
+            """);
+
+        var facts = Extract(temp.Path);
+        Assert.Equal(["app.orders.id", "app.orders.userid"], facts.Where(f => f.FactType == FactTypes.PostgresSchemaColumnDeclared)
+            .Select(f => f.TargetSymbol!).ToArray());
+        var foreign = Assert.Single(facts, f => f.FactType == FactTypes.PostgresSchemaConstraintDeclared && f.TargetSymbol == "app.orders.user_fk");
+        Assert.Equal("auth", foreign.Properties["referencedSchemaName"]);
+        Assert.Equal("users", foreign.Properties["referencedTableName"]);
+        Assert.Equal("id", foreign.Properties["referencedColumnNames"]);
+        Assert.Equal("userid", foreign.Properties["columnNames"]);
+        Assert.Contains(facts, f => f.TargetSymbol == "app.orders.by_user" && f.Properties["columnNames"] == "userid" && f.Properties["accessMethod"] == "btree");
+        Assert.Contains(facts, f => f.TargetSymbol == "app.orders.id" && f.Properties.GetValueOrDefault("newColumnName") == "orderid");
+        Assert.Contains(facts, f => f.TargetSymbol == "app.orders" && f.Properties.GetValueOrDefault("newTableName") == "purchases");
+        Assert.Contains(facts, f => f.TargetSymbol == "app.purchases");
+        Assert.Contains(facts, f => f.TargetSymbol == "app.state");
+        Assert.Contains(facts, f => f.TargetSymbol == "app.dowork");
+        Assert.Single(facts, f => f.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap);
+        Assert.DoesNotContain("MixedCase", JsonSerializer.Serialize(facts), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void Add_only_named_constraint_preserves_snapshot_counts()
     {
         using var temp = new TempDirectory();

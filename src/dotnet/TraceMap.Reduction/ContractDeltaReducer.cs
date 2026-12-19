@@ -1486,6 +1486,35 @@ public static class ContractDeltaReducer
             : MatchSqlTable(change, fact);
     }
 
+    // These declarations have unquoted PostgreSQL identities. Unlike generic
+    // name matching, punctuation is significant, including in pre-folding indexes.
+    private static EvidenceMatch MatchPostgresIdentity(NormalizedChange change, IndexedFact fact, bool column)
+    {
+        var schemas = ReferenceValues(change.Reference, "schemaName").ToArray();
+        var tables = column
+            ? ReferenceValues(change.Reference, "tableName", "tableNames").ToArray()
+            : ReferenceValues(change.Reference, "tableName", "tableNames", "name").ToArray();
+        if ((schemas.Length > 0 && !Matches(schemas, "schemaName"))
+            || (tables.Length > 0 && !Matches(tables, "tableName"))
+            || (!column && tables.Length == 0))
+            return EvidenceMatch.None;
+
+        if (column)
+        {
+            var columns = ReferenceValues(change.Reference, "columnName", "columnNames").ToArray();
+            if (columns.Length == 0)
+                columns = ReferenceValues(change.Reference, "mappedName", "propertyName", "name").ToArray();
+            if (!Matches(columns, "columnName", "columnNames"))
+                return EvidenceMatch.None;
+        }
+
+        return new EvidenceMatch(column && tables.Length > 0 ? MatchStrength.TypeAndMember : MatchStrength.Member,
+            true, "sql-schema-metadata");
+
+        bool Matches(string[] expected, params string[] keys) =>
+            PropertyValues(fact, keys).Any(actual => expected.Contains(actual, StringComparer.OrdinalIgnoreCase));
+    }
+
     private static EvidenceMatch MatchSqlTable(NormalizedChange change, IndexedFact fact)
     {
         if (!IsSqlFact(fact))
@@ -1494,23 +1523,7 @@ public static class ContractDeltaReducer
         }
 
         if (IsPostgresSchemaFact(fact))
-        {
-            var expectedPostgresTables = ReferenceValues(change.Reference, "tableName", "tableNames", "name").ToArray();
-            if (expectedPostgresTables.Length == 0)
-            {
-                return EvidenceMatch.None;
-            }
-
-            var postgresTableMatches = PropertyValues(fact, "tableName", "tableNames", "entityName", "name")
-                .Any(value => expectedPostgresTables.Any(expectedTable => NamesMatch(expectedTable, value)));
-            var expectedSchemas = ReferenceValues(change.Reference, "schemaName").ToArray();
-            var postgresSchemaMatches = expectedSchemas.Length == 0
-                || PropertyValues(fact, "schemaName")
-                    .Any(value => expectedSchemas.Any(expectedSchema => NamesMatch(expectedSchema, value)));
-            return postgresTableMatches && postgresSchemaMatches
-                ? new EvidenceMatch(MatchStrength.Member, true, SqlEvidenceKind(fact, "sql-schema-metadata"))
-                : EvidenceMatch.None;
-        }
+            return MatchPostgresIdentity(change, fact, column: false);
 
         var expectedTables = ReferenceValues(change.Reference, "tableName", "tableNames", "schemaName", "name").ToArray();
         if (expectedTables.Length == 0)
@@ -1521,7 +1534,7 @@ public static class ContractDeltaReducer
         var tableMatches = PropertyValues(fact, "tableName", "tableNames", "schemaName", "entityName", "name")
             .Any(value => expectedTables.Any(expectedTable => NamesMatch(expectedTable, value)));
         return tableMatches
-            ? new EvidenceMatch(MatchStrength.Member, IsPostgresSchemaFact(fact), SqlEvidenceKind(fact, "sql-schema-metadata"))
+            ? new EvidenceMatch(MatchStrength.Member, false, SqlEvidenceKind(fact, "sql-schema-metadata"))
             : EvidenceMatch.None;
     }
 
@@ -1531,6 +1544,9 @@ public static class ContractDeltaReducer
         {
             return EvidenceMatch.None;
         }
+
+        if (IsPostgresSchemaFact(fact))
+            return MatchPostgresIdentity(change, fact, column: true);
 
         var expectedColumns = ReferenceValues(change.Reference, "columnName", "columnNames", "mappedName", "propertyName", "name").ToArray();
         var expectedTables = ReferenceValues(change.Reference, "tableName", "tableNames").ToArray();
@@ -1547,7 +1563,7 @@ public static class ContractDeltaReducer
         return columnMatches && tableMatches
             ? new EvidenceMatch(
                 expectedTables.Length == 0 ? MatchStrength.Member : MatchStrength.TypeAndMember,
-                expectedTables.Length == 0 || IsPostgresSchemaFact(fact),
+                expectedTables.Length == 0,
                 SqlEvidenceKind(fact, "sql-schema-metadata"))
             : EvidenceMatch.None;
     }

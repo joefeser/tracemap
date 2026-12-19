@@ -41,6 +41,16 @@ public static partial class PostgresSchemaMigrationExtractor
                     continue;
                 }
 
+                // StructuralText already masks quoted identifiers and literals.
+                // Keep original statement hashes and spans, fold only the parser input.
+                if (!System.Text.Ascii.IsValid(structural))
+                {
+                    fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "UnsupportedSchemaDdlShape", statementHash));
+                    AddUnsupportedSnapshotDdlFamily(snapshotFormat, structural, unsupportedSnapshotDdlFamilies);
+                    continue;
+                }
+                structural = structural.ToLowerInvariant();
+
                 if (TryCreateTable(structural, out var schema, out var table, out var columns, out var constraints, out var hasUnsupportedClauses))
                 {
                     fileFacts.Add(Surface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, table, null, "create-table", "migration-operation"));
