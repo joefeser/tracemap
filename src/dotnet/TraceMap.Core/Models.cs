@@ -759,8 +759,8 @@ public static class ScannerVersions
     public const string AnalyzerCapabilityExtractor = "analyzer-capability/0.1.0";
     public const string CSharpSyntaxExtractor = "csharp-syntax/0.6.0";
     public const string CSharpAspNetSyntaxRouteExtractor = "csharp-aspnet-syntax-route/0.1.0";
-    public const string CSharpIntegrationSyntaxExtractor = "csharp-integration-syntax/0.4.1";
-    public const string CSharpSemanticExtractor = "csharp-semantic/0.27.0";
+    public const string CSharpIntegrationSyntaxExtractor = "csharp-integration-syntax/0.4.2";
+    public const string CSharpSemanticExtractor = "csharp-semantic/0.27.1";
     public const string VisualBasicSemanticExtractor = "vb-semantic/0.15.0";
     public const string VisualBasicSyntaxExtractor = "vb-syntax/0.6.0";
     public const string CSharpPropertyMappingExtractor = "csharp-property-mapping/0.5.0";
@@ -774,7 +774,7 @@ public static class ScannerVersions
     public const string IlRewritePdbEvidenceExtractor = "il-rewrite-pdb-evidence/0.1.0+srm-10.0.0+cecil-0.11.6";
     public const string ConfigExtractor = "config/0.1.0";
     public const string SqlTextExtractor = "sql-text/0.1.0";
-    public const string SqlShapeExtractor = "sql-shape/0.1.0";
+    public const string SqlShapeExtractor = "sql-shape/0.2.0";
     public const string SqlExecutionContextExtractor = "sql-execution-context/0.1.0";
     public const string SqlSecretSafetyExtractor = "sql-secret-safety/0.1.0";
     public const string PostgresArchiveLinkExtractor = "postgres-archive-link/0.1.0";
@@ -790,7 +790,7 @@ public static class ScannerVersions
     public const string LegacyWinFormsExtractor = "legacy-winforms/0.1.0";
     public const string LegacyAspNetExtractor = "legacy-aspnet/0.2.0";
     public const string LegacyBatchDataMovementExtractor = "legacy-batch-data-movement/0.2.0";
-    public const string LegacyDataExtractor = "legacy-data/0.1.0";
+    public const string LegacyDataExtractor = "legacy-data/0.1.1";
     public const string LegacyDataSymbolComposition = "legacy-data-composition/0.1.0";
     public const string AccessExtractor = "legacy-access/0.3.2";
     public const string EndpointAlignment = "endpoint-alignment/0.1.0";

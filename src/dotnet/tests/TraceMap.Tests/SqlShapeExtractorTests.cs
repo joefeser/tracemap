@@ -5,6 +5,69 @@ namespace TraceMap.Tests;
 
 public sealed class SqlShapeExtractorTests
 {
+    [Theory]
+    [InlineData("SELECT id FROM [dbo].[Orders]", "dbo.Orders")]
+    [InlineData("SELECT id FROM \"App\".\"Orders\"", "App.Orders")]
+    [InlineData("SELECT id FROM `App`.`Orders`", "App.Orders")]
+    [InlineData("SELECT id FROM ONLY \"Orders\"", "Orders")]
+    [InlineData("SELECT id FROM [dbo] . [Orders]", "dbo.Orders")]
+    [InlineData("INSERT INTO \"App\".\"Orders\" (id) VALUES (1)", "App.Orders")]
+    [InlineData("INSERT INTO [Orders] (id) VALUES (1)", "Orders")]
+    [InlineData("UPDATE \"Orders\" SET id=1", "Orders")]
+    [InlineData("DELETE FROM [dbo].[Orders]", "dbo.Orders")]
+    public void Delimited_table_components_preserve_case_and_primary_identity(string sql, string identity)
+    {
+        var shape = SqlShapeExtractor.QueryShape(sql);
+        Assert.Equal("Orders", Assert.Single(shape.TableNames));
+        Assert.True(SqlShapeExtractor.TryPrimaryTableIdentity(sql, out var primary));
+        Assert.Equal(identity, primary);
+        if (shape.OperationName != "DELETE")
+            Assert.Equal("id", Assert.Single(shape.ColumnNames));
+    }
+
+    [Fact]
+    public void Hash_comment_does_not_add_a_mysql_table()
+    {
+        const string sql = "SELECT 1 # FROM `fake`\n FROM `Real`";
+        Assert.Equal("Real", Assert.Single(SqlShapeExtractor.QueryShape(sql).TableNames));
+    }
+
+    [Fact]
+    public void Table_metadata_keeps_the_v1_literal_masked_shape_hash()
+    {
+        const string sql = "SELECT id FROM \"Orders\" JOIN [dbo].[Details] ON 1=1";
+        var shape = SqlShapeExtractor.QueryShape(sql);
+        Assert.Equal(FactFactory.Hash("SELECT id FROM \" \" JOIN [dbo].[Details] ON 1=1", 32), shape.QueryShapeHash);
+        Assert.Equal(["Orders", "Details"], shape.TableNames);
+    }
+
+    [Theory]
+    [InlineData("SELECT 'FROM [private]' /* JOIN [hidden] */ -- FROM [secret]")]
+    [InlineData("SELECT $$FROM [private]$$")]
+    [InlineData("SELECT 'FROM \"private\"'")]
+    [InlineData("SELECT 'unterminated FROM [private]")]
+    [InlineData("SELECT 1 FROM [unsafe]]name]")]
+    [InlineData("SELECT 1 FROM [dbo].[unsafe name]")]
+    [InlineData("SELECT 1 FROM \"unsafe.name\"")]
+    [InlineData("SELECT 1 FROM [unterminated")]
+    [InlineData("SELECT 1 FROM [prefix].\"unsafe\"\"name\"")]
+    [InlineData("SELECT 1 FROM `unsafe``name`")]
+    [InlineData("SELECT 1 FROM [prefix].\"unsafe name\"")]
+    [InlineData("SELECT 1 FROM [fn](1)")]
+    [InlineData("SELECT 1 /* /* hidden */ FROM [private] */")]
+    [InlineData("SELECT $tag$ FROM [private] $tag$")]
+    [InlineData("SELECT 'it''s FROM [private]'")]
+    [InlineData("SELECT 'it\\'s FROM [private]'")]
+    [InlineData("SELECT 1 FROM ONLY \"unsafe.name\"")]
+    [InlineData("SELECT 1 FROM #temp\n WHERE x=1")]
+    [InlineData("EXEC('SELECT x FROM [private]')")]
+    public void Delimited_table_candidates_exclude_literals_comments_and_unsupported_identifiers(string sql)
+    {
+        Assert.Empty(SqlShapeExtractor.QueryShape(sql).TableNames);
+        SqlShapeExtractor.TryPrimaryTableIdentity(sql, out var identity);
+        Assert.Null(identity);
+    }
+
     [Fact]
     public void Query_shape_matches_python_v1_golden_fixture()
     {
@@ -14,7 +77,9 @@ public sealed class SqlShapeExtractorTests
 
             Assert.Equal(fixture.QueryShapeHash, shape.QueryShapeHash);
             Assert.Equal(fixture.OperationName ?? string.Empty, shape.OperationName);
-            Assert.Equal(fixture.TableNames ?? string.Empty, string.Join(';', shape.TableNames));
+            // .NET sql-shape/0.2.0 adds a table here. All v1 hashes remain shared.
+            var expectedTables = fixture.Name == "double-quoted-identifiers" ? "orders" : fixture.TableNames;
+            Assert.Equal(expectedTables ?? string.Empty, string.Join(';', shape.TableNames));
             Assert.Equal(fixture.ColumnNames ?? string.Empty, string.Join(';', shape.ColumnNames));
             Assert.Equal(fixture.TextHash, FactFactory.Hash(fixture.Sql, 32));
         }

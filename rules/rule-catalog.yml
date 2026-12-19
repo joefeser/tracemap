@@ -5601,7 +5601,9 @@ rules:
     limitations:
       - The v1 queryShapeHash is the Python normalized masked SQL text hash, not a full SQL parser or dialect-aware structural hash.
       - Normalization strips comments before masking strings; `--` inside string literals follows the v1 reference behavior.
-      - Double-quoted contents are masked like strings, so quoted SQL identifiers may be omitted or collapse until a parser-backed version exists.
+      - Double-quoted contents remain masked in v1 hashes. Different quoted identities can share a hash.
+      - .NET sql-shape/0.2.0 separately recognizes simple bracketed, double-quoted, and backtick-delimited table components in SELECT, INSERT, UPDATE, and DELETE. Other adapters may omit them.
+      - Table metadata retains the final component and its spelling. Delimiters containing escaped characters, embedded dots, or whitespace are unsupported. No case-folding, alias resolution, dynamic SQL, or dialect inference is attempted.
       - Shape-hash-only facts are allowed for SQL-like WITH/CTE text and omit unsupported operation/table/column fields.
       - SELECT table extraction only claims visible top-level FROM/JOIN identifiers; subquery table positions may be left without table metadata to avoid overclaiming.
       - Static SQL shape evidence does not prove runtime execution, schema existence, dialect validity, generated SQL equivalence, permissions, transaction behavior, or branch feasibility.

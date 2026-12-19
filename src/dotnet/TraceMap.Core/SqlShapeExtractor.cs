@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace TraceMap.Core;
@@ -84,7 +85,7 @@ public static class SqlShapeExtractor
         {
             var normalized = NormalizeSql(value);
             var operation = ShapeOperation(normalized);
-            var tables = TableNames(normalized, operation);
+            var tables = TableNames(TableSql(value, normalized, operation), operation);
             var columns = ColumnNames(normalized, operation);
             return new SqlQueryShape(operation, tables, columns, FactFactory.Hash(normalized, 32));
         }
@@ -100,7 +101,8 @@ public static class SqlShapeExtractor
         try
         {
             var normalized = NormalizeSql(value);
-            var candidates = TableNameCandidates(normalized, ShapeOperation(normalized));
+            var operation = ShapeOperation(normalized);
+            var candidates = TableNameCandidates(TableSql(value, normalized, operation), operation);
             if (candidates.Count == 0)
                 return false;
             var parts = candidates[0]
@@ -233,6 +235,87 @@ public static class SqlShapeExtractor
         return offset >= value.Length ? string.Empty : value[offset..];
     }
 
+    // Hash normalization is shared with the other adapters. A separate table-only
+    // view can retain simple delimited components without exposing quoted literals
+    // as column names or matching FROM/JOIN inside comments and string bodies.
+    private static string TableSql(string text, string normalized, string operation)
+    {
+        if (operation is not ("SELECT" or "INSERT" or "UPDATE" or "DELETE"))
+            return normalized;
+
+        var result = new StringBuilder(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            var next = i + 1 < text.Length ? text[i + 1] : '\0';
+            // Treat hash comments conservatively. SQL Server #temp objects remain
+            // unsupported and must not turn the next line into a table name.
+            if ((c == '-' && next == '-') || c == '#')
+            {
+                while (i < text.Length && text[i] is not ('\r' or '\n')) i++;
+                result.Append(c == '#' ? '?' : ' ');
+            }
+            else if (c == '/' && next == '*')
+            {
+                var depth = 1;
+                i += 2;
+                while (i + 1 < text.Length && depth > 0)
+                {
+                    if (text[i] == '/' && text[i + 1] == '*') { depth++; i += 2; }
+                    else if (text[i] == '*' && text[i + 1] == '/') { depth--; i += 2; }
+                    else i++;
+                }
+                if (depth > 0) return string.Empty;
+                i--;
+                result.Append(' ');
+            }
+            else if (c == '$' && (i == 0 || !IsWord(text[i - 1])))
+            {
+                var end = i + 1;
+                while (end < text.Length && IsWord(text[end]) && text[end] != '$') end++;
+                if (end == text.Length || text[end] != '$')
+                {
+                    result.Append(c);
+                    continue;
+                }
+                var tag = text[i..(end + 1)];
+                var close = text.IndexOf(tag, end + 1, StringComparison.Ordinal);
+                if (close < 0) return string.Empty;
+                i = close + tag.Length - 1;
+                result.Append('?');
+            }
+            else if (c is '\'' or '"' or '[' or '`')
+            {
+                var delimiter = c == '[' ? ']' : c;
+                var start = ++i;
+                for (; i < text.Length; i++)
+                {
+                    if (c != '[' && text[i] == '\\') { i++; continue; }
+                    if (text[i] != delimiter) continue;
+                    if (i + 1 == text.Length || text[i + 1] != delimiter) break;
+                    i++;
+                }
+                if (i >= text.Length) return string.Empty;
+                var component = text.AsSpan(start, i - start);
+                if (c != '\'' && Regex.IsMatch(component, @"^[A-Za-z_][A-Za-z0-9_]*\z", RegexOptions.CultureInvariant, RegexBudget.LoadTolerant))
+                    result.Append('[').Append(component).Append(']');
+                else
+                    result.Append('?');
+            }
+            else
+            {
+                result.Append(c);
+            }
+        }
+        return result.ToString();
+
+        static bool IsWord(char c) => char.IsLetterOrDigit(c) || c is '_' or '$';
+    }
+
+    private const string Component = @"(?:[A-Za-z_][A-Za-z0-9_]*|\[[A-Za-z_][A-Za-z0-9_]*\])";
+    private const string MaskedComponent = @"(?:[A-Za-z_][A-Za-z0-9_]*|\[[A-Za-z_][A-Za-z0-9_]*\]|`[A-Za-z_][A-Za-z0-9_]*`|"" "")";
+    private const string QualifiedTable = @"(?>(?:ONLY\s+)?)(?!ONLY\b)(" + Component + @"(?:\s*\.\s*" + Component + @")*)(?=\s|[,;()]|$)(?!\s*\.)";
+
     private static IReadOnlyList<string> TableNames(string sql, string operation)
     {
         return Unique(TableNameCandidates(sql, operation).Select(CleanIdentifier));
@@ -244,17 +327,17 @@ public static class SqlShapeExtractor
         switch (operation)
         {
             case "SELECT":
-                candidates.AddRange(TopLevelMatches(sql, @"\bFROM\s+([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
-                candidates.AddRange(TopLevelMatches(sql, @"\bJOIN\s+([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
+                candidates.AddRange(TopLevelMatches(sql, @"\bFROM\s+" + QualifiedTable + @"(?!\s*\()"));
+                candidates.AddRange(TopLevelMatches(sql, @"\bJOIN\s+" + QualifiedTable + @"(?!\s*\()"));
                 break;
             case "INSERT":
-                candidates.AddRange(Matches(sql, @"\bINSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
+                candidates.AddRange(Matches(sql, @"\bINSERT\s+INTO\s+" + QualifiedTable));
                 break;
             case "UPDATE":
-                candidates.AddRange(Matches(sql, @"\bUPDATE\s+([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
+                candidates.AddRange(Matches(sql, @"\bUPDATE\s+" + QualifiedTable));
                 break;
             case "DELETE":
-                candidates.AddRange(Matches(sql, @"\bDELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
+                candidates.AddRange(Matches(sql, @"\bDELETE\s+FROM\s+" + QualifiedTable));
                 break;
             case "CREATE":
                 candidates.AddRange(Matches(sql, @"\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
@@ -262,7 +345,7 @@ public static class SqlShapeExtractor
             case "DROP":
             case "TRUNCATE":
             case "ALTER":
-                candidates.AddRange(Matches(sql, $@"\b{operation}\s+(?:TABLE\s+)?([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
+                candidates.AddRange(Matches(sql, $@"\b{operation}\s+(?>(?:TABLE\s+)?(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?)(?!ONLY\b)([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
                 break;
         }
 
@@ -275,7 +358,7 @@ public static class SqlShapeExtractor
         return operation switch
         {
             "SELECT" => SelectColumns(Between(sql, "SELECT", "FROM")),
-            "INSERT" => SplitIdentifierList(MatchGroup(sql, @"\bINSERT\s+INTO\s+[A-Za-z_][A-Za-z0-9_.$\[\]""`]*\s*\(([^)]*)\)")),
+            "INSERT" => SplitIdentifierList(MatchGroup(sql, @"\bINSERT\s+INTO\s+" + MaskedComponent + @"(?:\s*\.\s*" + MaskedComponent + @")*\s*\(([^)]*)\)")),
             "UPDATE" => Unique(SplitCsv(Between(sql, "SET", "WHERE")).Select(part => CleanIdentifier(part.Split('=', 2)[0]))),
             "CREATE" => CreateTableColumns(MatchGroup(sql, @"\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[A-Za-z_][A-Za-z0-9_.$\[\]""`]*\s*\((.*)\)", RegexOptions.IgnoreCase | RegexOptions.Singleline)),
             _ => []
@@ -412,7 +495,7 @@ public static class SqlShapeExtractor
         value = value.Trim().Trim(',', ';').Trim('"', '`', '[', ']');
         if (value.Contains('.', StringComparison.Ordinal))
         {
-            value = value[(value.LastIndexOf('.') + 1)..].Trim('"', '`', '[', ']');
+            value = value[(value.LastIndexOf('.') + 1)..].Trim().Trim('"', '`', '[', ']');
         }
 
         if (value.Length == 0 || !Regex.IsMatch(value, @"^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant, RegexBudget.LoadTolerant))
