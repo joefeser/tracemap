@@ -390,7 +390,7 @@ internal static class FrameworkMigrationEvidenceExtractor
     {
         var sourceIdentity = CSharpSymbolIdentityProvider.TryCreate(source)!;
         var targetIdentity = CSharpSymbolIdentityProvider.TryCreate(target)!;
-        return new SortedDictionary<string, string>(StringComparer.Ordinal)
+        var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
         {
             ["coverageLabel"] = "bounded-static-migration",
             ["direction"] = direction,
@@ -408,6 +408,17 @@ internal static class FrameworkMigrationEvidenceExtractor
             ["targetSymbolId"] = targetIdentity.SymbolId,
             ["targetSymbolKind"] = "Method"
         };
+        if (!string.IsNullOrWhiteSpace(sourceIdentity.DeclarationSymbolId)
+            && !string.Equals(sourceIdentity.DeclarationSymbolId, sourceIdentity.SymbolId, StringComparison.Ordinal))
+        {
+            properties["sourceDeclarationSymbolId"] = sourceIdentity.DeclarationSymbolId;
+        }
+        if (!string.IsNullOrWhiteSpace(targetIdentity.DeclarationSymbolId)
+            && !string.Equals(targetIdentity.DeclarationSymbolId, targetIdentity.SymbolId, StringComparison.Ordinal))
+        {
+            properties["targetDeclarationSymbolId"] = targetIdentity.DeclarationSymbolId;
+        }
+        return properties;
     }
 
     private static bool AddArrayIdentity(

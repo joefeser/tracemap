@@ -104,8 +104,14 @@ public sealed class CSharpIdentityReceiverFixtureTests
         Assert.Equal(2, takeCalls.Length);
         Assert.Equal(2, takeCalls.Select(TargetId).Distinct(StringComparer.Ordinal).Count());
         Assert.All(takeCalls, fact => Assert.Contains("IdentitySample.Outer.Nested", TargetId(fact), StringComparison.Ordinal));
-        Assert.Contains(":int)->void", Uri.UnescapeDataString(TargetId(takeCalls[0])), StringComparison.Ordinal);
-        Assert.Contains(":string)->void", Uri.UnescapeDataString(TargetId(takeCalls[1])), StringComparison.Ordinal);
+        var take0 = Uri.UnescapeDataString(Uri.UnescapeDataString(TargetId(takeCalls[0])));
+        var take1 = Uri.UnescapeDataString(Uri.UnescapeDataString(TargetId(takeCalls[1])));
+        Assert.Contains("Nested`1<System.Runtime@", take0, StringComparison.Ordinal);
+        Assert.Contains(":int>", take0, StringComparison.Ordinal);
+        Assert.Contains("Nested`1<System.Runtime@", take1, StringComparison.Ordinal);
+        Assert.Contains(":string>", take1, StringComparison.Ordinal);
+        Assert.Equal(takeCalls[0].Properties["targetDeclarationSymbolId"], takeCalls[1].Properties["targetDeclarationSymbolId"]);
+        Assert.Contains("Outer.Nested<T>", Uri.UnescapeDataString(Uri.UnescapeDataString(takeCalls[0].Properties["targetDeclarationSymbolId"])), StringComparison.Ordinal);
 
         var staticCall = Assert.Single(calls, fact => fact.ContractElement == "Go");
         Assert.Contains("IdentitySample.StaticWorker", TargetId(staticCall), StringComparison.Ordinal);

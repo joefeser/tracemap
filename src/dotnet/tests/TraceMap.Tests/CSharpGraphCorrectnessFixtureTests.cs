@@ -87,14 +87,14 @@ public sealed class CSharpGraphCorrectnessFixtureTests
         Assert.Equal("Beta", betaCall.Properties["calleeAssemblyName"]);
         AssertCallIdentity(
             alphaCall,
-            "csharp method v2 csharp%20type%20Alpha%25401.0.0.0%20Shared.Collision Invoke`0()->void",
-            "csharp method v2 csharp%20type%20Alpha%25401.0.0.0%20Shared.Collision Ping`0()->void",
+            "csharp method v3 csharp%20type%20Alpha%25401.0.0.0%20Shared.Collision Invoke`0()->void",
+            "csharp method v3 csharp%20type%20Alpha%25401.0.0.0%20Shared.Collision Ping`0()->void",
             "Alpha",
             "Alpha");
         AssertCallIdentity(
             betaCall,
-            "csharp method v2 csharp%20type%20Beta%25401.0.0.0%20Shared.Collision Invoke`0()->void",
-            "csharp method v2 csharp%20type%20Beta%25401.0.0.0%20Shared.Collision Ping`0()->void",
+            "csharp method v3 csharp%20type%20Beta%25401.0.0.0%20Shared.Collision Invoke`0()->void",
+            "csharp method v3 csharp%20type%20Beta%25401.0.0.0%20Shared.Collision Ping`0()->void",
             "Beta",
             "Beta");
         Assert.NotEqual(alphaCall.Properties["targetSymbolId"], betaCall.Properties["targetSymbolId"]);
@@ -103,17 +103,17 @@ public sealed class CSharpGraphCorrectnessFixtureTests
         Assert.Equal("csharp type CollisionApp%401.0.0.0 CollisionApp.Task", localTask.Properties["targetSymbolId"]);
         var localRun = AssertSemanticCall(result, "src/CollisionApp/TaskCollision.cs", 14, "Run");
         var externalAwaiter = AssertSemanticCall(result, "src/CollisionApp/TaskCollision.cs", 15, "GetAwaiter");
-        const string executeId = "csharp method v2 csharp%20type%20CollisionApp%25401.0.0.0%20CollisionApp.Caller Execute`0()->void";
+        const string executeId = "csharp method v3 csharp%20type%20CollisionApp%25401.0.0.0%20CollisionApp.Caller Execute`0()->void";
         AssertCallIdentity(
             localRun,
             executeId,
-            "csharp method v2 csharp%20type%20CollisionApp%25401.0.0.0%20CollisionApp.Task Run`0()->void",
+            "csharp method v3 csharp%20type%20CollisionApp%25401.0.0.0%20CollisionApp.Task Run`0()->void",
             "CollisionApp",
             "CollisionApp");
         AssertCallIdentity(
             externalAwaiter,
             executeId,
-            "csharp method v2 csharp%20type%20System.Runtime%254010.0.0.0%20System.Threading.Tasks.Task GetAwaiter`0()->System.Runtime%4010.0.0.0%3ASystem.Runtime.CompilerServices.TaskAwaiter",
+            "csharp method v3 csharp%20type%20System.Runtime%254010.0.0.0%20System.Threading.Tasks.Task GetAwaiter`0()->System.Runtime%4010.0.0.0%3ASystem.Runtime.CompilerServices.TaskAwaiter",
             "CollisionApp",
             "System.Runtime",
             calleeAssemblyVersion: "10.0.0.0");
@@ -168,9 +168,9 @@ public sealed class CSharpGraphCorrectnessFixtureTests
         Assert.Equal(stateDeclaration.Properties["targetSymbolId"], behaviorDeclaration.Properties["targetSymbolId"]);
 
         var crossFileCall = AssertSemanticCall(result, "src/PartialSample/Worker.State.cs", 9, "Execute");
-        const string workerRunId = "csharp method v2 csharp%20type%20PartialSample%25401.0.0.0%20PartialSample.Worker Run`0()->void";
-        const string workerExecuteId = "csharp method v2 csharp%20type%20PartialSample%25401.0.0.0%20PartialSample.Worker Execute`0()->void";
-        const string helperTouchId = "csharp method v2 csharp%20type%20PartialSample%25401.0.0.0%20PartialSample.Helper Touch`0()->void";
+        const string workerRunId = "csharp method v3 csharp%20type%20PartialSample%25401.0.0.0%20PartialSample.Worker Run`0()->void";
+        const string workerExecuteId = "csharp method v3 csharp%20type%20PartialSample%25401.0.0.0%20PartialSample.Worker Execute`0()->void";
+        const string helperTouchId = "csharp method v3 csharp%20type%20PartialSample%25401.0.0.0%20PartialSample.Helper Touch`0()->void";
         AssertCallIdentity(crossFileCall, workerRunId, workerExecuteId, "PartialSample", "PartialSample");
 
         var helperCalls = result.Facts
@@ -252,12 +252,12 @@ public sealed class CSharpGraphCorrectnessFixtureTests
 
         Assert.Equal("FailedOrPartial", result.Manifest.BuildStatus);
         Assert.Equal("Level1SemanticAnalysisReduced", result.Manifest.AnalysisLevel);
-        const string exerciseId = "csharp method v2 csharp%20type%20ReceiverSample%25401.0.0.0%20ReceiverSample.Consumer Exercise`0(None%3AReceiverSample%401.0.0.0%3ABeta.Receiver%2CNone%3ASystem.Runtime%4010.0.0.0%3Aobject)->void";
-        const string alphaTouchId = "csharp method v2 csharp%20type%20ReceiverSample%25401.0.0.0%20Alpha.Receiver Touch`0()->void";
-        const string betaTouchId = "csharp method v2 csharp%20type%20ReceiverSample%25401.0.0.0%20Beta.Receiver Touch`0()->void";
-        const string propertyTouchId = "csharp method v2 csharp%20type%20ReceiverSample%25401.0.0.0%20ReceiverSample.PropertyReceiver Touch`0()->void";
-        const string inlineTouchId = "csharp method v2 csharp%20type%20ReceiverSample%25401.0.0.0%20ReceiverSample.InlineReceiver Touch`0()->void";
-        const string patternTouchId = "csharp method v2 csharp%20type%20ReceiverSample%25401.0.0.0%20ReceiverSample.PatternReceiver Touch`0()->void";
+        const string exerciseId = "csharp method v3 csharp%20type%20ReceiverSample%25401.0.0.0%20ReceiverSample.Consumer Exercise`0(None%3AReceiverSample%401.0.0.0%3ABeta.Receiver%2CNone%3ASystem.Runtime%4010.0.0.0%3Aobject)->void";
+        const string alphaTouchId = "csharp method v3 csharp%20type%20ReceiverSample%25401.0.0.0%20Alpha.Receiver Touch`0()->void";
+        const string betaTouchId = "csharp method v3 csharp%20type%20ReceiverSample%25401.0.0.0%20Beta.Receiver Touch`0()->void";
+        const string propertyTouchId = "csharp method v3 csharp%20type%20ReceiverSample%25401.0.0.0%20ReceiverSample.PropertyReceiver Touch`0()->void";
+        const string inlineTouchId = "csharp method v3 csharp%20type%20ReceiverSample%25401.0.0.0%20ReceiverSample.InlineReceiver Touch`0()->void";
+        const string patternTouchId = "csharp method v3 csharp%20type%20ReceiverSample%25401.0.0.0%20ReceiverSample.PatternReceiver Touch`0()->void";
         var expectedCalls = new[]
         {
             (Line: 20, TargetId: alphaTouchId),
@@ -374,11 +374,11 @@ public sealed class CSharpGraphCorrectnessFixtureTests
         Assert.Equal("Succeeded", result.Manifest.BuildStatus);
         const string interfaceTypeId = "csharp type DirectionSample%401.0.0.0 DirectionSample.IWorker";
         const string workerTypeId = "csharp type DirectionSample%401.0.0.0 DirectionSample.Worker";
-        const string interfaceExecuteId = "csharp method v2 csharp%20type%20DirectionSample%25401.0.0.0%20DirectionSample.IWorker Execute`0()->void";
-        const string workerExecuteId = "csharp method v2 csharp%20type%20DirectionSample%25401.0.0.0%20DirectionSample.Worker Execute`0()->void";
-        const string baseRunId = "csharp method v2 csharp%20type%20DirectionSample%25401.0.0.0%20DirectionSample.BaseWorker Run`0()->void";
-        const string workerRunId = "csharp method v2 csharp%20type%20DirectionSample%25401.0.0.0%20DirectionSample.Worker Run`0()->void";
-        const string handleId = "csharp method v2 csharp%20type%20DirectionSample%25401.0.0.0%20DirectionSample.Controller Handle`0()->void";
+        const string interfaceExecuteId = "csharp method v3 csharp%20type%20DirectionSample%25401.0.0.0%20DirectionSample.IWorker Execute`0()->void";
+        const string workerExecuteId = "csharp method v3 csharp%20type%20DirectionSample%25401.0.0.0%20DirectionSample.Worker Execute`0()->void";
+        const string baseRunId = "csharp method v3 csharp%20type%20DirectionSample%25401.0.0.0%20DirectionSample.BaseWorker Run`0()->void";
+        const string workerRunId = "csharp method v3 csharp%20type%20DirectionSample%25401.0.0.0%20DirectionSample.Worker Run`0()->void";
+        const string handleId = "csharp method v3 csharp%20type%20DirectionSample%25401.0.0.0%20DirectionSample.Controller Handle`0()->void";
 
         AssertRelationship(
             result,
