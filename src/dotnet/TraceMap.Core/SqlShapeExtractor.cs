@@ -251,7 +251,7 @@ public static class SqlShapeExtractor
             var next = i + 1 < text.Length ? text[i + 1] : '\0';
             // Treat hash comments conservatively. SQL Server #temp objects remain
             // unsupported and must not turn the next line into a table name.
-            if ((c == '-' && next == '-') || (c == '#' && !IsJsonPathOperator(text.AsSpan(i))))
+            if ((c == '-' && next == '-') || (c == '#' && !IsJsonPathOperator(text, i)))
             {
                 while (i < text.Length && text[i] is not ('\r' or '\n')) i++;
                 result.Append(c == '#' ? '?' : ' ');
@@ -285,10 +285,10 @@ public static class SqlShapeExtractor
                 i = close + tag.Length - 1;
                 result.Append('?');
             }
-            else if (c == '[' && (arrayDepth > 0 || IsArrayConstructor(text, i)))
+            else if (c == '[' && (arrayDepth > 0 || IsArrayExpression(text, i)))
             {
-                // PostgreSQL ARRAY[...] is an expression. Process strings inside
-                // it normally, including any closing brackets in literal values.
+                // ARRAY constructors and subscripts can contain strings. Read
+                // their contents normally, including brackets inside literals.
                 result.Append('(');
                 arrayDepth++;
             }
@@ -330,18 +330,50 @@ public static class SqlShapeExtractor
         }
         return result.ToString();
 
-        static bool IsJsonPathOperator(ReadOnlySpan<char> remaining)
+        static bool IsJsonPathOperator(string sql, int index)
         {
+            var remaining = sql.AsSpan(index);
+            if (!remaining.StartsWith("#>", StringComparison.Ordinal)
+                || !EndsExpression(sql.AsSpan(0, index).TrimEnd()))
+                return false;
+
             var length = remaining.StartsWith("#>>", StringComparison.Ordinal) ? 3 : 2;
-            return remaining.StartsWith("#>", StringComparison.Ordinal)
-                && remaining[length..].TrimStart().StartsWith("'{", StringComparison.Ordinal);
+            var path = remaining[length..].TrimStart();
+            if (path.IsEmpty) return false;
+            if (path[0] == '\'') return path.StartsWith("'{", StringComparison.Ordinal);
+            if (path[0] is '@' or ':' or '$') return path.Length > 1 && IsWord(path[1]);
+            var end = 0;
+            while (end < path.Length && IsWord(path[end])) end++;
+            return IsOperandName(path[..end]);
         }
 
-        static bool IsArrayConstructor(string sql, int bracket)
+        static bool IsArrayExpression(string sql, int bracket)
         {
             var before = sql.AsSpan(0, bracket).TrimEnd();
-            return before.EndsWith("ARRAY", StringComparison.OrdinalIgnoreCase)
-                && (before.Length == 5 || !IsWord(before[^6]));
+            if (before.EndsWith("ARRAY", StringComparison.OrdinalIgnoreCase)
+                && (before.Length == 5 || !IsWord(before[^6])))
+                return true;
+
+            // Keep bracketed SQL Server names and aliases on the identifier path.
+            var subscript = sql.AsSpan(bracket + 1).TrimStart();
+            return !subscript.IsEmpty && (subscript[0] == '\'' || char.IsAsciiDigit(subscript[0]))
+                && EndsExpression(before);
+        }
+
+        static bool EndsExpression(ReadOnlySpan<char> before)
+        {
+            if (before.IsEmpty) return false;
+            if (before[^1] is ')' or ']' or '"' or '\'') return true;
+            var start = before.Length;
+            while (start > 0 && IsWord(before[start - 1])) start--;
+            return IsOperandName(before[start..]);
+        }
+
+        static bool IsOperandName(ReadOnlySpan<char> word)
+        {
+            if (word.IsEmpty || !(char.IsAsciiLetter(word[0]) || word[0] == '_')) return false;
+            var token = word.ToString().ToUpperInvariant();
+            return !SqlStopWords.Contains(token) && !SqlVerbs.Contains(token) && token is not ("ONLY" or "INTO");
         }
 
         static bool IsWord(char c) => char.IsLetterOrDigit(c) || c is '_' or '$';
