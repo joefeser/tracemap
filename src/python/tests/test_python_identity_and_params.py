@@ -399,3 +399,67 @@ def test_tm_py_3_review_regressions_lambda_comprehension_match_walrus_global_non
 
     # Method inside ClassBodyShadow skips class body per Python LEGB and still resolves module-level step
     assert call_from("standalone.ClassBodyShadow.method_sees_module", "step").properties.get("targetSymbolId") == "py:function:standalone.step"
+
+
+def test_class_body_definition_order_and_enclosing_scope_decorators(tmp_path: Path) -> None:
+    source = (
+        "def step():\n"
+        "    return lambda fn: fn\n\n"
+        "def other():\n"
+        "    return 0\n\n"
+        "class OrderedBox:\n"
+        "    before = step()\n"
+        "    def step():\n"
+        "        return 2\n"
+        "    after = step()\n"
+        "    step = other\n"
+        "    after_rebind = step()\n\n"
+        "@step()\n"
+        "def wrapped():\n"
+        "    def step():\n"
+        "        return 3\n"
+        "    return step()\n\n"
+        "def enclosing_factory():\n"
+        "    def step():\n"
+        "        return lambda fn: fn\n"
+        "    @step()\n"
+        "    def nested():\n"
+        "        def step():\n"
+        "            return 4\n"
+        "        return step()\n"
+        "    return nested\n"
+    )
+    repo = tmp_path / "repo-py-order-dec"
+    _write_files(repo, {"sample.py": source})
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out-py-order-dec")))
+
+    call_edges = [f for f in facts if f.fact_type == "CallEdge" and f.contract_element == "step"]
+    by_line = {f.evidence.start_line: f for f in call_edges}
+
+    # Line 8: `before = step()` executes before `OrderedBox.step` is defined -> module-level `sample.step`
+    assert by_line[8].source_symbol == "sample.OrderedBox"
+    assert by_line[8].properties.get("targetSymbolId") == "py:function:sample.step"
+
+    # Line 11: `after = step()` executes after `OrderedBox.step` is defined -> `sample.OrderedBox.step`
+    assert by_line[11].source_symbol == "sample.OrderedBox"
+    assert by_line[11].properties.get("targetSymbolId") == "py:function:sample.OrderedBox.step"
+
+    # Line 13: `after_rebind = step()` executes after `step = other` -> fails closed
+    assert by_line[13].source_symbol == "sample.OrderedBox"
+    assert "targetSymbolId" not in by_line[13].properties
+
+    # Line 15: `@step()` on `wrapped` evaluates in module scope -> `sample.step`, NOT `wrapped.<locals>.step`
+    assert by_line[15].source_symbol == "sample"
+    assert by_line[15].properties.get("targetSymbolId") == "py:function:sample.step"
+
+    # Line 19: `return step()` inside `wrapped` resolves to local `wrapped.<locals>.step`
+    assert by_line[19].source_symbol == "sample.wrapped"
+    assert by_line[19].properties.get("targetSymbolId") == "py:function:sample.wrapped.<locals>.step"
+
+    # Line 24: `@step()` on `nested` evaluates in `enclosing_factory` -> `enclosing_factory.<locals>.step`
+    assert by_line[24].source_symbol == "sample.enclosing_factory"
+    assert by_line[24].properties.get("targetSymbolId") == "py:function:sample.enclosing_factory.<locals>.step"
+
+    # Line 28: `return step()` inside `nested` resolves to `nested.<locals>.step`
+    assert by_line[28].source_symbol == "sample.enclosing_factory.<locals>.nested"
+    assert by_line[28].properties.get("targetSymbolId") == "py:function:sample.enclosing_factory.<locals>.nested.<locals>.step"

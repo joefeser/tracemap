@@ -143,6 +143,7 @@ class AstVisitor(ast.NodeVisitor):
         self.scope_stack: list[ScopeFrame] = []
         self.class_context_stack: list[ClassContext] = []
         self.parameters_stack: list[set[str]] = []
+        self._decorated_function_stack: list[str] = []
         self.module_defs: dict[str, tuple[str, str] | None] = (
             _collect_scope_bindings(module_root.body, module, "module", set()) if module_root is not None else {}
         )
@@ -279,13 +280,80 @@ class AstVisitor(ast.NodeVisitor):
                         properties={**_symbol_props("source", _symbol_id(symbol, "class"), "class", symbol), "sourceSymbolId": _symbol_id(symbol, "class"), "targetSymbolId": _symbol_id(base, "class"), "relationshipKind": "ExtendsClass"},
                     )
                 )
-        class_defs = _collect_scope_bindings(node.body, symbol, "class", set())
-        self.scope_stack.append(ScopeFrame("class", node.name, symbol, class_defs))
+        class_frame = ScopeFrame("class", node.name, symbol, {})
+        self.scope_stack.append(class_frame)
         self.class_context_stack.append(ClassContext(symbol, is_pydantic, is_dataclass, is_sqlalchemy, table_name))
-        for stmt in node.body:
-            self.visit(stmt)
+        self._visit_class_statements(node.body, class_frame)
         self.class_context_stack.pop()
         self.scope_stack.pop()
+
+    def _merge_class_bindings(
+        self,
+        target: dict[str, tuple[str, str] | None],
+        incoming: dict[str, tuple[str, str] | None],
+        *,
+        force_shadow: bool = False,
+    ) -> None:
+        for name, binding in incoming.items():
+            if force_shadow or binding is None or name in target:
+                target[name] = None
+            else:
+                target[name] = binding
+
+    def _visit_class_statements(
+        self,
+        statements: list[ast.stmt],
+        class_frame: ScopeFrame,
+        conditional: bool = False,
+    ) -> None:
+        for stmt in statements:
+            if isinstance(stmt, ast.If):
+                self.visit(stmt.test)
+                test_walrus: set[str] = set()
+                _collect_walrus_names(stmt.test, test_walrus)
+                for name in test_walrus:
+                    class_frame.local_defs[name] = None
+                before = dict(class_frame.local_defs)
+                self._visit_class_statements(stmt.body, class_frame, conditional=True)
+                after_body = dict(class_frame.local_defs)
+                class_frame.local_defs = dict(before)
+                self._visit_class_statements(stmt.orelse, class_frame, conditional=True)
+                after_else = dict(class_frame.local_defs)
+                merged = dict(before)
+                for branch_defs in (after_body, after_else):
+                    for name, binding in branch_defs.items():
+                        if name not in before or before[name] != binding:
+                            merged[name] = None
+                class_frame.local_defs = merged
+                continue
+            if isinstance(stmt, (ast.Try, ast.TryStar)):
+                before = dict(class_frame.local_defs)
+                branch_results: list[dict[str, tuple[str, str] | None]] = []
+                self._visit_class_statements(stmt.body, class_frame, conditional=True)
+                branch_results.append(dict(class_frame.local_defs))
+                for handler in stmt.handlers:
+                    class_frame.local_defs = dict(before)
+                    if handler.type is not None:
+                        self.visit(handler.type)
+                    if handler.name:
+                        class_frame.local_defs[handler.name] = None
+                    self._visit_class_statements(handler.body, class_frame, conditional=True)
+                    branch_results.append(dict(class_frame.local_defs))
+                for extra in (stmt.orelse, stmt.finalbody):
+                    if extra:
+                        class_frame.local_defs = dict(before)
+                        self._visit_class_statements(extra, class_frame, conditional=True)
+                        branch_results.append(dict(class_frame.local_defs))
+                merged = dict(before)
+                for branch_defs in branch_results:
+                    for name, binding in branch_defs.items():
+                        if name not in before or before[name] != binding:
+                            merged[name] = None
+                class_frame.local_defs = merged
+                continue
+            self.visit(stmt)
+            stmt_bindings = _collect_scope_bindings([stmt], class_frame.symbol, "class", set())
+            self._merge_class_bindings(class_frame.local_defs, stmt_bindings, force_shadow=conditional)
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         for default in node.args.defaults:
@@ -396,13 +464,18 @@ class AstVisitor(ast.NodeVisitor):
                 properties={**_symbol_props("target", _symbol_id(symbol, "function"), "function", symbol), "methodName": node.name, "name": node.name, "containingType": owner},
             )
         )
+        # Decorators evaluate in the enclosing scope before the decorated function frame is entered.
+        self._decorated_function_stack.append(symbol)
+        try:
+            for decorator in node.decorator_list:
+                self.visit(decorator)
+        finally:
+            self._decorated_function_stack.pop()
         extracted_params = _extract_parameters(node, in_class)
         params = {arg.arg for arg, _, _, _ in extracted_params}
         local_defs = _collect_scope_bindings(node.body, symbol, "function", params)
         self.scope_stack.append(ScopeFrame("function", node.name, symbol, local_defs))
         self.parameters_stack.append(params)
-        for decorator in node.decorator_list:
-            self.visit(decorator)
         for index, (arg, param_kind, has_default, is_receiver) in enumerate(extracted_params):
             param_symbol = f"{symbol}({arg.arg})"
             self.facts.append(
@@ -571,7 +644,7 @@ class AstVisitor(ast.NodeVisitor):
         for http_method in methods:
             rule = RuleIds.FASTAPI if is_fastapi else RuleIds.FLASK if is_flask else RuleIds.PY_BOUNDARY
             tier = EvidenceTiers.TIER2 if is_fastapi or is_flask else EvidenceTiers.TIER3
-            handler = self.containing_symbol or self.module
+            handler = self._decorated_function_stack[-1] if self._decorated_function_stack else (self.containing_symbol or self.module)
             self.facts.append(
                 create_fact(
                     self.manifest,
