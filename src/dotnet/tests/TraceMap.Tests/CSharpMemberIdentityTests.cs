@@ -298,6 +298,103 @@ public sealed class CSharpMemberIdentityTests
         Assert.DoesNotContain(closedImpact.Impacts, i => i.Symbol.DisplayName.Contains("Caller.UseString", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void Type_parameter_receiver_arguments_stay_distinct_across_unrelated_generic_owners()
+    {
+        const string source = """
+            using System;
+
+            namespace Demo;
+
+            public sealed class Box<T>
+            {
+                public int SharedField;
+                public int Count { get; set; }
+                public event EventHandler? Changed;
+                public void Touch() { }
+            }
+
+            public sealed class Alpha<T>
+            {
+                public int Use(Box<T> box)
+                {
+                    box.Touch();
+                    box.Changed += (_, _) => { };
+                    return box.Count + box.SharedField;
+                }
+            }
+
+            public sealed class Beta<T>
+            {
+                public int Use(Box<T> box)
+                {
+                    box.Touch();
+                    box.Changed += (_, _) => { };
+                    return box.Count + box.SharedField;
+                }
+            }
+            """;
+
+        var compilation = CreateCompilation(source);
+        var boxOpen = compilation.GetTypeByMetadataName("Demo.Box`1")!;
+        var alpha = compilation.GetTypeByMetadataName("Demo.Alpha`1")!;
+        var beta = compilation.GetTypeByMetadataName("Demo.Beta`1")!;
+        var alphaBox = boxOpen.Construct(alpha.TypeParameters[0]);
+        var betaBox = boxOpen.Construct(beta.TypeParameters[0]);
+
+        foreach (var memberName in new[] { "Touch", "Count", "SharedField", "Changed" })
+        {
+            var openId = CSharpSymbolIdentityProvider.TryCreate(boxOpen.GetMembers(memberName).Single())!;
+            var alphaId = CSharpSymbolIdentityProvider.TryCreate(alphaBox.GetMembers(memberName).Single())!;
+            var betaId = CSharpSymbolIdentityProvider.TryCreate(betaBox.GetMembers(memberName).Single())!;
+
+            Assert.NotEqual(alphaId.SymbolId, betaId.SymbolId);
+            Assert.NotEqual(openId.SymbolId, alphaId.SymbolId);
+            Assert.NotEqual(openId.SymbolId, betaId.SymbolId);
+            Assert.Equal(openId.SymbolId, alphaId.DeclarationSymbolId);
+            Assert.Equal(openId.SymbolId, betaId.DeclarationSymbolId);
+        }
+
+        // End-to-end reverse impact: querying Alpha<T>'s Box<T>.Touch() returns only Alpha, never Beta;
+        // querying open Box<T>.Touch() returns both Alpha and Beta via DeclarationSymbolId.
+        using var temp = new TempDirectory();
+        var repo = Directory.CreateDirectory(Path.Combine(temp.Path, "repo")).FullName;
+        File.WriteAllText(
+            Path.Combine(repo, "Sample.csproj"),
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <Nullable>enable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(repo, "Sample.cs"), source);
+
+        var scan = ScanEngine.Scan(new ScanOptions(repo, Path.Combine(temp.Path, "out"), Restore: true));
+        var alphaCall = scan.Facts.Single(f =>
+            f.FactType == FactTypes.CallEdge
+            && f.SourceSymbol?.Contains("Alpha<T>.Use", StringComparison.Ordinal) == true
+            && f.ContractElement == "Touch");
+        var betaCall = scan.Facts.Single(f =>
+            f.FactType == FactTypes.CallEdge
+            && f.SourceSymbol?.Contains("Beta<T>.Use", StringComparison.Ordinal) == true
+            && f.ContractElement == "Touch");
+
+        Assert.NotEqual(alphaCall.Properties["targetSymbolId"], betaCall.Properties["targetSymbolId"]);
+        Assert.Equal(alphaCall.Properties["targetDeclarationSymbolId"], betaCall.Properties["targetDeclarationSymbolId"]);
+
+        var alphaOnly = ReverseImpactTraversal.Analyze(scan.Facts, new ReverseImpactOptions(alphaCall.Properties["targetSymbolId"], MaxDepth: 2));
+        Assert.Equal(ReverseImpactResolutions.Resolved, alphaOnly.Resolution);
+        Assert.Contains(alphaOnly.Impacts, i => i.Symbol.DisplayName.Contains("Alpha<T>.Use", StringComparison.Ordinal));
+        Assert.DoesNotContain(alphaOnly.Impacts, i => i.Symbol.DisplayName.Contains("Beta<T>.Use", StringComparison.Ordinal));
+
+        var openAll = ReverseImpactTraversal.Analyze(scan.Facts, new ReverseImpactOptions(alphaCall.Properties["targetDeclarationSymbolId"], MaxDepth: 2));
+        Assert.Equal(ReverseImpactResolutions.Resolved, openAll.Resolution);
+        Assert.Contains(openAll.Impacts, i => i.Symbol.DisplayName.Contains("Alpha<T>.Use", StringComparison.Ordinal));
+        Assert.Contains(openAll.Impacts, i => i.Symbol.DisplayName.Contains("Beta<T>.Use", StringComparison.Ordinal));
+    }
+
     private static CSharpCompilation CreateCompilation(string source)
     {
         var trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))?

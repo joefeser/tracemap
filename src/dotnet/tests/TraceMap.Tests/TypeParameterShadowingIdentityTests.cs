@@ -91,13 +91,26 @@ public sealed class TypeParameterShadowingIdentityTests
         var outerParamType = outer.GetMembers("UseOuter").OfType<IMethodSymbol>().Single().Parameters[0].Type;
         var innerParamType = inner.GetMembers("UseInner").OfType<IMethodSymbol>().Single().Parameters[0].Type;
 
-        var typeKeyMethod = typeof(CSharpSymbolIdentityProvider).GetMethod("TypeKey", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var typeKeyMethod = typeof(CSharpSymbolIdentityProvider).GetMethod(
+            "TypeKey",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static,
+            [typeof(ITypeSymbol)])!;
         var outerKey = (string)typeKeyMethod.Invoke(null, [outerParamType])!;
         var innerKey = (string)typeKeyMethod.Invoke(null, [innerParamType])!;
 
         Assert.NotEqual(outerKey, innerKey);
         Assert.Contains("typeParameter:type:0:T", outerKey, StringComparison.Ordinal);
         Assert.Contains("typeParameter:type:1:T", innerKey, StringComparison.Ordinal);
+
+        var ownerTypeKeyMethod = typeof(CSharpSymbolIdentityProvider).GetMethod(
+            "TypeKey",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static,
+            [typeof(ITypeSymbol), typeof(bool)])!;
+        var outerOwnedKey = (string)ownerTypeKeyMethod.Invoke(null, [outerParamType, true])!;
+        var innerOwnedKey = (string)ownerTypeKeyMethod.Invoke(null, [innerParamType, true])!;
+        Assert.Contains("typeParameter:type:0:T@", outerOwnedKey, StringComparison.Ordinal);
+        Assert.Contains("typeParameter:type:1:T@", innerOwnedKey, StringComparison.Ordinal);
+        Assert.NotEqual(outerOwnedKey, innerOwnedKey);
 
         // Nested generic local function shadowing outer method type parameter
         var tree = compilation.SyntaxTrees.Single();

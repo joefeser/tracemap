@@ -149,11 +149,18 @@ public static class VisualBasicSymbolIdentityProvider
 
     private static string TypeKey(ITypeSymbol type)
     {
+        if (type is INamedTypeSymbol { IsTupleType: true, TupleUnderlyingType: { } tupleUnderlying })
+        {
+            type = tupleUnderlying;
+        }
+
         return type switch
         {
             IArrayTypeSymbol array => $"{TypeKey(array.ElementType)}[{new string(',', Math.Max(0, array.Rank - 1))}]",
             IPointerTypeSymbol pointer => $"{TypeKey(pointer.PointedAtType)}*",
             ITypeParameterSymbol typeParameter => FormatTypeParameterKey(typeParameter),
+            INamedTypeSymbol named when named.IsGenericType && HasEnclosingGenericType(named) =>
+                $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{FormatConstructedTypeName(named)}",
             INamedTypeSymbol named when named.IsGenericType && !named.IsUnboundGenericType =>
                 $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{named.OriginalDefinition.ToDisplayString(DisplayFormat)}<{string.Join(",", named.TypeArguments.Select(TypeKey))}>",
             INamedTypeSymbol named => $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{named.OriginalDefinition.ToDisplayString(DisplayFormat)}",
@@ -187,6 +194,59 @@ public static class VisualBasicSymbolIdentityProvider
         }
 
         return $"typeParameter:{kind}:{ordinal}:{typeParameter.Name}";
+    }
+
+    private static bool HasEnclosingGenericType(INamedTypeSymbol type)
+    {
+        for (var enclosing = type.ContainingType; enclosing is not null; enclosing = enclosing.ContainingType)
+        {
+            if (enclosing.Arity > 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string FormatConstructedTypeName(INamedTypeSymbol named)
+    {
+        if (named.IsTupleType && named.TupleUnderlyingType is { } underlying)
+        {
+            named = underlying;
+        }
+
+        var chain = new Stack<INamedTypeSymbol>();
+        INamedTypeSymbol? outermost = null;
+        for (var current = named; current is not null; current = current.ContainingType)
+        {
+            chain.Push(current);
+            outermost = current;
+        }
+
+        var parts = new List<string>(chain.Count);
+        var isUnbound = named.IsUnboundGenericType;
+        while (chain.Count > 0)
+        {
+            var level = chain.Pop();
+            var name = !string.IsNullOrEmpty(level.MetadataName) ? level.MetadataName : level.Name;
+            if (level.Arity > 0)
+            {
+                var args = isUnbound || level.IsUnboundGenericType
+                    ? "<>"
+                    : $"<{string.Join(",", level.TypeArguments.Select(TypeKey))}>";
+                parts.Add($"{name}{args}");
+            }
+            else
+            {
+                parts.Add(name);
+            }
+        }
+
+        var namespacePrefix = outermost?.ContainingNamespace is { IsGlobalNamespace: false } ns
+            ? $"{ns.ToDisplayString(DisplayFormat)}."
+            : string.Empty;
+        return $"{namespacePrefix}{string.Join(".", parts)}";
     }
 
     private static string AssemblyKey(IAssemblySymbol? assembly)

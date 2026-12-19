@@ -461,4 +461,93 @@ public sealed class CSharpMethodIdentityTests
         Assert.Equal("decl-1", withDeclaration.DeclarationSymbolId);
         Assert.NotEqual(plain, withDeclaration);
     }
+
+    [Fact]
+    public void Reverse_impact_on_open_declaration_retains_relationship_and_analysis_gaps_on_constructed_aliases()
+    {
+        const string declarationId = "csharp method v3 csharp%20type%20Demo%401.0.0.0%20Demo.Box%3CT%3E Touch`0()->void";
+        const string constructedId = "csharp method v3 csharp%20type%20Demo%401.0.0.0%20Demo.Box%601%3CSystem.Runtime%4010.0.0.0%3Aint%3E Touch`0()->void";
+        const string callerId = "csharp method v3 csharp%20type%20Demo%401.0.0.0%20Demo.Caller Call`0()->void";
+        var evidence = new EvidenceSpan("Sample.cs", 10, 10, "sha256:abc", "csharp-semantic", ScannerVersions.CSharpSemanticExtractor);
+
+        var declarationFact = new CodeFact(
+            "fact-decl",
+            "scan-1",
+            "repo",
+            "abc1234",
+            "Sample.csproj",
+            FactTypes.MethodDeclared,
+            RuleIds.CSharpSemanticDeclarations,
+            EvidenceTiers.Tier1Semantic,
+            "Demo.Box<T>",
+            "Demo.Box<T>.Touch()",
+            "Touch",
+            evidence,
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["targetSymbolId"] = declarationId,
+                ["targetSymbolDisplayName"] = "Demo.Box<T>.Touch()",
+                ["targetSymbolKind"] = "Method",
+                ["targetSymbolLanguage"] = "csharp"
+            });
+
+        // Call targeting constructed receiver with missing file/line evidence -> produces RelationshipMissingEvidence
+        var missingEvidenceCall = new CodeFact(
+            "fact-call-missing",
+            "scan-1",
+            "repo",
+            "abc1234",
+            "Sample.csproj",
+            FactTypes.CallEdge,
+            RuleIds.CSharpSemanticCallGraph,
+            EvidenceTiers.Tier1Semantic,
+            "Demo.Caller.Call()",
+            "Demo.Box<int>.Touch()",
+            "Touch",
+            null!,
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["sourceSymbolId"] = callerId,
+                ["sourceSymbolDisplayName"] = "Demo.Caller.Call()",
+                ["sourceSymbolKind"] = "Method",
+                ["sourceSymbolLanguage"] = "csharp",
+                ["targetSymbolId"] = constructedId,
+                ["targetDeclarationSymbolId"] = declarationId,
+                ["targetSymbolDisplayName"] = "Demo.Box<int>.Touch()",
+                ["targetSymbolKind"] = "Method",
+                ["targetSymbolLanguage"] = "csharp"
+            });
+
+        // Scoped AnalysisGap tied to the constructed receiver ID
+        var scopedGap = new CodeFact(
+            "fact-gap-constructed",
+            "scan-1",
+            "repo",
+            "abc1234",
+            "Sample.csproj",
+            FactTypes.AnalysisGap,
+            RuleIds.CSharpSemanticWorkspace,
+            EvidenceTiers.Tier4Unknown,
+            null,
+            "Demo.Box<int>.Touch()",
+            null,
+            evidence,
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["targetSymbolId"] = constructedId,
+                ["targetDeclarationSymbolId"] = declarationId,
+                ["message"] = "Reduced coverage on constructed Box<int>.Touch()."
+            });
+
+        var result = ReverseImpactTraversal.Analyze(
+            [declarationFact, missingEvidenceCall, scopedGap],
+            new ReverseImpactOptions(declarationId, MaxDepth: 2));
+
+        Assert.Equal(ReverseImpactResolutions.Resolved, result.Resolution);
+        Assert.Empty(result.Impacts);
+        Assert.Contains(result.Gaps, gap => gap.GapKind == ReverseImpactGapKinds.RelationshipMissingEvidence
+            && gap.RelatedSymbolIds.Contains(constructedId));
+        Assert.Contains(result.Gaps, gap => gap.GapKind == ReverseImpactGapKinds.AnalysisGap
+            && gap.RelatedSymbolIds.Contains(constructedId));
+    }
 }
