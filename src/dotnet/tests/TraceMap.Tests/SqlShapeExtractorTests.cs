@@ -6,6 +6,21 @@ namespace TraceMap.Tests;
 public sealed class SqlShapeExtractorTests
 {
     [Theory]
+    [InlineData("SELECT * FROM events e JOIN users u ON u.id = e.payload #>> '{user}' JOIN detail d ON d.id = u.id", "events;users;detail")]
+    [InlineData("SELECT * FROM events WHERE payload #>> '{key}' = 'x' UNION SELECT * FROM archive", "events;archive")]
+    [InlineData("SELECT * FROM events WHERE payload #> ARRAY['key'] IS NULL UNION ALL SELECT * FROM archive", "events;archive")]
+    [InlineData("SELECT * FROM events WHERE (payload #- '{key}') IS NULL UNION SELECT * FROM archive", "events;archive")]
+    [InlineData("SELECT * FROM events WHERE payload #>> @path = 'x' UNION SELECT * FROM archive", "events;archive")]
+    [InlineData("SELECT * FROM events WHERE id = 1 # note JOIN Fake", "events")]
+    [InlineData("SELECT * FROM events e JOIN users u ON u.id = e.id # note JOIN Fake", "events;users")]
+    public void Json_paths_in_predicates_preserve_later_visible_sources(string sql, string tables)
+    {
+        Assert.Equal(tables, string.Join(';', SqlShapeExtractor.QueryShape(sql).TableNames));
+        Assert.True(SqlShapeExtractor.TryPrimaryTableIdentity(sql, out var primary));
+        Assert.Equal("events", primary);
+    }
+
+    [Theory]
     [InlineData("#>")]
     [InlineData("#>>")]
     [InlineData("#-")]
@@ -129,6 +144,9 @@ public sealed class SqlShapeExtractorTests
     [InlineData("SELECT 1 # this is a comment FROM Fake", null)]
     [InlineData("SELECT 1 # this is a comment FROM Fake\n FROM events", "events")]
     [InlineData("SELECT flags # lengthy human note JOIN Fake\n FROM events", "events")]
+    [InlineData("SELECT flags # 1 AS n, x FROM events", "events")]
+    [InlineData("SELECT flags # mask n, x FROM events", "events")]
+    [InlineData("SELECT flags # mask AS n, x FROM events", "events")]
     [InlineData("SELECT flags # mask AS total FROM events", "events")]
     [InlineData("SELECT flags # 1 total FROM events", "events")]
     [InlineData("SELECT flags # 1, mask FROM events", "events")]

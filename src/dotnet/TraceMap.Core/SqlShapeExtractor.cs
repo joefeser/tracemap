@@ -235,6 +235,8 @@ public static class SqlShapeExtractor
         return offset >= value.Length ? string.Empty : value[offset..];
     }
 
+    private enum HashContext { Comment, SelectList, Predicate }
+
     // Hash normalization is shared with the other adapters. A separate table-only
     // view can retain simple delimited components without exposing quoted literals
     // as column names or matching FROM/JOIN inside comments and string bodies.
@@ -246,7 +248,7 @@ public static class SqlShapeExtractor
         var result = new StringBuilder(text.Length);
         var arrayDepth = 0;
         var parenthesisDepth = 0;
-        var inSelectList = false;
+        var hashContext = HashContext.Comment;
         // Retain one significant token across whitespace and comments instead
         // of rescanning the accumulated prefix for every operator.
         ReadOnlySpan<char> previous = default;
@@ -256,7 +258,7 @@ public static class SqlShapeExtractor
             var next = i + 1 < text.Length ? text[i + 1] : '\0';
             // Treat hash comments conservatively. SQL Server #temp objects remain
             // unsupported and must not turn the next line into a table name.
-            if ((c == '-' && next == '-') || (c == '#' && (!inSelectList || !IsHashOperator(previous, text.AsSpan(i)))))
+            if ((c == '-' && next == '-') || (c == '#' && !IsHashOperator(hashContext, previous, text.AsSpan(i))))
             {
                 while (i < text.Length && text[i] is not ('\r' or '\n')) i++;
                 result.Append(c == '#' ? '?' : ' ');
@@ -333,15 +335,20 @@ public static class SqlShapeExtractor
                 var start = i;
                 while (i + 1 < text.Length && IsWord(text[i + 1])) i++;
                 var word = text.AsSpan(start, i - start + 1);
-                // Only operators within the SELECT list can obscure its FROM.
-                // Treat trailing hash text as a comment, even after a table name.
+                // A path in a predicate may precede another JOIN or UNION.
+                // Hash text immediately after a table still starts a comment.
                 if (operation == "SELECT" && arrayDepth == 0 && parenthesisDepth == 0)
                 {
                     if (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase))
-                        inSelectList = true;
-                    else if (word.Equals("FROM", StringComparison.OrdinalIgnoreCase)
-                        && !previous.Equals("DISTINCT", StringComparison.OrdinalIgnoreCase))
-                        inSelectList = false;
+                        hashContext = HashContext.SelectList;
+                    else if (word.Equals("JOIN", StringComparison.OrdinalIgnoreCase)
+                        || (word.Equals("FROM", StringComparison.OrdinalIgnoreCase)
+                            && !previous.Equals("DISTINCT", StringComparison.OrdinalIgnoreCase)))
+                        hashContext = HashContext.Comment;
+                    else if (word.Equals("ON", StringComparison.OrdinalIgnoreCase)
+                        || word.Equals("WHERE", StringComparison.OrdinalIgnoreCase)
+                        || word.Equals("HAVING", StringComparison.OrdinalIgnoreCase))
+                        hashContext = HashContext.Predicate;
                 }
                 previous = word;
                 result.Append(word);
@@ -351,7 +358,7 @@ public static class SqlShapeExtractor
                 result.Append(c);
                 if (c == '(') parenthesisDepth++;
                 else if (c == ')' && parenthesisDepth > 0) parenthesisDepth--;
-                else if (c == ';') inSelectList = false;
+                else if (c == ';') hashContext = HashContext.Comment;
                 if (!char.IsWhiteSpace(c)) previous = text.AsSpan(i, 1);
             }
         }
@@ -372,9 +379,10 @@ public static class SqlShapeExtractor
             return 0;
         }
 
-        static bool IsHashOperator(ReadOnlySpan<char> before, ReadOnlySpan<char> remaining)
+        static bool IsHashOperator(HashContext context, ReadOnlySpan<char> before, ReadOnlySpan<char> remaining)
         {
-            if (remaining.Length < 2) return false;
+            if (context == HashContext.Comment || remaining.Length < 2) return false;
+            if (context == HashContext.Predicate && remaining[1] is not ('>' or '-')) return false;
             var jsonRead = remaining[1] == '>';
             if (!EndsExpression(before) && (jsonRead || !IsInteger(before)))
                 return false;
@@ -404,7 +412,7 @@ public static class SqlShapeExtractor
             // A plain XOR operand can have an alias, but an arbitrary run of
             // words is likely comment prose. Stop at punctuation or FROM.
             return length != 1 || Regex.IsMatch(operand[end..],
-                @"^\s*(?:(?:AS\s+)?[A-Za-z_][A-Za-z0-9_$]*\s+)?(?:FROM\b|[^\w\s]|\z)",
+                @"^\s*(?:(?:AS\s+)?[A-Za-z_][A-Za-z0-9_$]*(?![\w$])\s*)?(?:FROM\b|[^\w\s]|\z)",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexBudget.LoadTolerant);
         }
 
