@@ -351,6 +351,14 @@ public static class SqlShapeExtractor
     private const string MaskedComponent = @"(?:[A-Za-z_][A-Za-z0-9_]*|\[[A-Za-z_][A-Za-z0-9_]*\]|`[A-Za-z_][A-Za-z0-9_]*`|"" "")";
     private const string QualifiedTable = @"(?>(?:ONLY\s+)?)(?!ONLY\b)(" + Component + @"(?:\s*\.\s*" + Component + @")*)(?=\s|[,;()]|$)(?!\s*\.)";
 
+    // A parenthesized suffix usually indicates a table-valued function. Accept
+    // only a separate, complete, single SQL Server hint without WITH.
+    // https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table
+    private const string BareTableHint = "(?:NOLOCK|READUNCOMMITTED|UPDLOCK|REPEATABLEREAD|SERIALIZABLE|READCOMMITTED|"
+        + "TABLOCK|TABLOCKX|PAGLOCK|ROWLOCK|NOWAIT|READPAST|XLOCK|SNAPSHOT|NOEXPAND)";
+    private const string SelectTable = QualifiedTable
+        + @"(?:(?!\s*\()|\s+\(\s*" + BareTableHint + @"\s*\)(?=\s|[,;]|$)(?!\s*[.()]))";
+
     private static IReadOnlyList<string> TableNames(string sql, string operation)
     {
         return Unique(TableNameCandidates(sql, operation).Select(CleanIdentifier));
@@ -362,8 +370,8 @@ public static class SqlShapeExtractor
         switch (operation)
         {
             case "SELECT":
-                candidates.AddRange(TopLevelMatches(sql, @"(?<!\bIS\s+(?:NOT\s+)?DISTINCT\s+)\bFROM\s+" + QualifiedTable + @"(?!\s*\()"));
-                candidates.AddRange(TopLevelMatches(sql, @"\bJOIN\s+" + QualifiedTable + @"(?!\s*\()"));
+                candidates.AddRange(TopLevelMatches(sql, @"(?<!\bIS\s+(?:NOT\s+)?DISTINCT\s+)\bFROM\s+" + SelectTable));
+                candidates.AddRange(TopLevelMatches(sql, @"\bJOIN\s+" + SelectTable));
                 break;
             case "INSERT":
                 candidates.AddRange(Matches(sql, @"\bINSERT\s+INTO\s+" + QualifiedTable));

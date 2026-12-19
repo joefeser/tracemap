@@ -6,6 +6,60 @@ namespace TraceMap.Tests;
 public sealed class SqlShapeExtractorTests
 {
     [Theory]
+    [InlineData("SELECT id FROM dbo.Orders (NOLOCK)")]
+    [InlineData("SELECT id FROM [dbo].[Orders] ( nolock );")]
+    [InlineData("SELECT id FROM [dbo].Orders /* hint */ (READUNCOMMITTED) WHERE id=1")]
+    [InlineData("SELECT id FROM dbo.[Orders] (UPDLOCK)")]
+    [InlineData("SELECT id FROM dbo.Orders (REPEATABLEREAD)")]
+    [InlineData("SELECT id FROM dbo.Orders (SERIALIZABLE)")]
+    [InlineData("SELECT id FROM dbo.Orders (READCOMMITTED)")]
+    [InlineData("SELECT id FROM dbo.Orders (TABLOCK)")]
+    [InlineData("SELECT id FROM dbo.Orders (TABLOCKX)")]
+    [InlineData("SELECT id FROM dbo.Orders (PAGLOCK)")]
+    [InlineData("SELECT id FROM dbo.Orders (NOWAIT)")]
+    [InlineData("SELECT id FROM dbo.Orders (READPAST)")]
+    [InlineData("SELECT id FROM dbo.Orders (XLOCK)")]
+    [InlineData("SELECT id FROM dbo.Orders (SNAPSHOT)")]
+    [InlineData("SELECT id FROM dbo.Orders (NOEXPAND)")]
+    [InlineData("SELECT id FROM dbo.Orders WITH (NOLOCK)")]
+    public void Single_table_hints_keep_the_qualified_primary_table(string sql)
+    {
+        var shape = SqlShapeExtractor.QueryShape(sql);
+        Assert.Equal("Orders", Assert.Single(shape.TableNames));
+        Assert.True(SqlShapeExtractor.TryPrimaryTableIdentity(sql, out var identity));
+        Assert.Equal("dbo.Orders", identity);
+        Assert.Equal(FactFactory.Hash(SqlShapeExtractor.NormalizeSql(sql), 32), shape.QueryShapeHash);
+    }
+
+    [Fact]
+    public void Joined_hinted_table_is_kept_but_a_function_is_not()
+    {
+        const string sql = "SELECT id FROM dbo.Orders (NOLOCK) JOIN [dbo].[Details] (ROWLOCK) ON 1=1 JOIN dbo.Lookup (id) ON 1=1";
+        Assert.Equal(["Orders", "Details"], SqlShapeExtractor.QueryShape(sql).TableNames);
+        Assert.True(SqlShapeExtractor.TryPrimaryTableIdentity(sql, out var identity));
+        Assert.Equal("dbo.Orders", identity);
+    }
+
+    [Theory]
+    [InlineData("dbo.Lookup(1)")]
+    [InlineData("[dbo].[Lookup] (id)")]
+    [InlineData("dbo.Lookup(NOLOCK)")]
+    [InlineData("dbo.Lookup ('NOLOCK')")]
+    [InlineData("dbo.Lookup (NOLOCK, id)")]
+    [InlineData("dbo.Lookup ((NOLOCK))")]
+    [InlineData("dbo.Lookup (NOLOCK")]
+    [InlineData("dbo.Lookup (NOLOCK))")]
+    [InlineData("dbo.Lookup (NOLOCK) (1)")]
+    [InlineData("dbo.Lookup (NOLOCK)suffix")]
+    public void Functions_and_malformed_hints_are_not_table_positions(string source)
+    {
+        var sql = $"SELECT id FROM {source}";
+        Assert.Empty(SqlShapeExtractor.QueryShape(sql).TableNames);
+        Assert.False(SqlShapeExtractor.TryPrimaryTableIdentity(sql, out var identity));
+        Assert.Null(identity);
+    }
+
+    [Theory]
     [InlineData("SELECT ARRAY['x] FROM \"Fake\" --'] FROM \"Real\"", "Real")]
     [InlineData("SELECT payload #>> '{key}' FROM Events", "Events")]
     [InlineData("SELECT payload #> '{key}' FROM \"Events\"", "Events")]
