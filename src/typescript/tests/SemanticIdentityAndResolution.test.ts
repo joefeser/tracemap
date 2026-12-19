@@ -807,4 +807,116 @@ describe("TypeScript semantic identity, alias resolution, and overload binding",
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("supports node16/preserve default interop, blocks default via export *, and keeps canonical file ID for merged declarations", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tracemap-ts-review-round3-"));
+    try {
+      const initGit = (repoDir: string) => {
+        execFileSync("git", ["init", "-q"], { cwd: repoDir });
+        execFileSync("git", ["add", "."], { cwd: repoDir });
+        execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"], { cwd: repoDir });
+      };
+
+      // 1) module: Preserve with interop options unset enables synthetic default imports for `export =`
+      const preserveRepo = path.join(root, "preserve-cjs");
+      fs.mkdirSync(path.join(preserveRepo, "src"), { recursive: true });
+      fs.writeFileSync(path.join(preserveRepo, "package.json"), JSON.stringify({ name: "demo", version: "1.0.0" }, null, 2));
+      fs.writeFileSync(
+        path.join(preserveRepo, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: { target: "ES2022", module: "Preserve", strict: true, noEmit: true, skipLibCheck: true },
+          include: ["src/**/*.ts"]
+        }, null, 2)
+      );
+      fs.writeFileSync(path.join(preserveRepo, "src/cjs-class.ts"), "class Box { id = 1; }\nexport = Box;\n");
+      fs.writeFileSync(path.join(preserveRepo, "src/cjs-fn.ts"), "function run(x: number): number { return x; }\nexport = run;\n");
+      fs.writeFileSync(
+        path.join(preserveRepo, "src/use.ts"),
+        [
+          'import Box from "./cjs-class";',
+          'import run from "./cjs-fn";',
+          "export const b = new Box();",
+          "export const v = run(1);"
+        ].join("\n")
+      );
+      initGit(preserveRepo);
+
+      const preserveRes = await runTsScan(preserveRepo, path.join(root, "out-preserve"));
+      const boxDecl = preserveRes.facts.find(
+        (f) => f.factType === FactTypes.TypeDeclared && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/cjs-class.ts" && f.contractElement === "Box"
+      );
+      const boxCreated = preserveRes.facts.find(
+        (f) => f.factType === FactTypes.ObjectCreated && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/use.ts" && f.evidence.startLine === 3
+      );
+      expect(boxDecl).toBeDefined();
+      expect(boxCreated).toBeDefined();
+      expect(boxCreated?.properties.targetSymbolId).toBe(boxDecl?.properties.targetSymbolId);
+
+      const fnDecl = preserveRes.facts.find(
+        (f) => f.factType === FactTypes.MethodDeclared && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/cjs-fn.ts" && f.contractElement === "run"
+      );
+      const fnCall = preserveRes.facts.find(
+        (f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/use.ts" && f.evidence.startLine === 4
+      );
+      expect(fnDecl).toBeDefined();
+      expect(fnCall).toBeDefined();
+      expect(fnCall?.properties.targetSymbolId).toBe(fnDecl?.properties.targetSymbolId);
+
+      // 2) `export *` must NOT forward `default` exports
+      const starDefaultRepo = createTsFixtureRepo(root, "star-default", {
+        "src/a.ts": "export default class Thing { tag = 't'; }\n",
+        "src/barrel.ts": 'export * from "./a";\n',
+        "src/use.ts": [
+          'import Thing from "./barrel";',
+          "export class Sub extends Thing {}",
+          "export const t = new Thing();"
+        ].join("\n")
+      });
+      const starDefaultRes = await runTsScan(starDefaultRepo, path.join(root, "out-star-default"));
+      expect(
+        starDefaultRes.facts.filter(
+          (f) => f.factType === FactTypes.ObjectCreated && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/use.ts"
+        )
+      ).toHaveLength(0);
+      expect(
+        starDefaultRes.facts.filter(
+          (f) => f.factType === FactTypes.SymbolRelationship && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/use.ts"
+        )
+      ).toHaveLength(0);
+      expect(
+        starDefaultRes.facts.some(
+          (f) => f.factType === FactTypes.AnalysisGap && f.properties.gapKind === "UnresolvedImportObjectCreation" && f.properties.localAlias === "Thing"
+        )
+      ).toBe(true);
+      expect(
+        starDefaultRes.facts.some(
+          (f) => f.factType === FactTypes.AnalysisGap && f.properties.gapKind === "UnresolvedImportHeritage" && f.properties.localAlias === "Thing"
+        )
+      ).toBe(true);
+
+      // 3) Cross-file merged interfaces share one canonical file identity across declarations and usages
+      const mergedRepo = createTsFixtureRepo(root, "cross-file-merged", {
+        "src/a.ts": "interface Shared { a: string; }\n",
+        "src/b.ts": "interface Shared { b: number; }\n",
+        "src/use.ts": "class Impl implements Shared { a = 'x'; b = 1; }\n"
+      });
+      const mergedRes = await runTsScan(mergedRepo, path.join(root, "out-merged"));
+      const declA = mergedRes.facts.find(
+        (f) => f.factType === FactTypes.TypeDeclared && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/a.ts" && f.contractElement === "Shared"
+      );
+      const declB = mergedRes.facts.find(
+        (f) => f.factType === FactTypes.TypeDeclared && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/b.ts" && f.contractElement === "Shared"
+      );
+      const implRel = mergedRes.facts.find(
+        (f) => f.factType === FactTypes.SymbolRelationship && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/use.ts" && f.properties.relationshipKind === "ImplementsInterface"
+      );
+      expect(declA).toBeDefined();
+      expect(declB).toBeDefined();
+      expect(implRel).toBeDefined();
+      expect(declB?.properties.targetSymbolId).toBe(declA?.properties.targetSymbolId);
+      expect(implRel?.properties.targetSymbolId).toBe(declA?.properties.targetSymbolId);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

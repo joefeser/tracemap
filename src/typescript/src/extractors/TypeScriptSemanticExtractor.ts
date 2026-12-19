@@ -833,9 +833,13 @@ function allowsSyntheticDefaultImports(options: ts.CompilerOptions | undefined):
   if (options.allowSyntheticDefaultImports !== undefined) {
     return Boolean(options.allowSyntheticDefaultImports);
   }
+  const mod = options.module;
+  const isNodeModule = mod !== undefined && mod >= ts.ModuleKind.Node16 && mod <= ts.ModuleKind.NodeNext;
+  const esModuleInterop = options.esModuleInterop ?? (isNodeModule || mod === ts.ModuleKind.Preserve);
   return Boolean(
-    options.esModuleInterop ||
-    options.module === ts.ModuleKind.System ||
+    esModuleInterop ||
+    mod === ts.ModuleKind.System ||
+    mod === ts.ModuleKind.Preserve ||
     options.moduleResolution === ts.ModuleResolutionKind.Bundler
   );
 }
@@ -1024,6 +1028,11 @@ function resolveModuleExport(
     if (exportName === "default" && allowsSyntheticDefaultImports(compilerOptions)) {
       return resolveExportSymbol(exportEquals, checker, compilerOptions, visited);
     }
+    return { targets: [], cyclic: false };
+  }
+
+  // ES module `export * from "..."` never re-exports `default`.
+  if (exportName === "default") {
     return { targets: [], cyclic: false };
   }
 

@@ -39,7 +39,8 @@ export class TypeScriptSymbolIdentityProvider {
       return this.localSymbolKey(sourceFile, node, name);
     }
     const declaration = selectDeclaration(symbol, node, options);
-    const declarationSourceFile = declaration.getSourceFile();
+    const identityDeclaration = selectIdentityDeclaration(symbol, declaration, this.repoPath);
+    const declarationSourceFile = identityDeclaration.getSourceFile();
     const identitySourceFile = isInsidePath(this.repoPath, declarationSourceFile.fileName) ? declarationSourceFile : sourceFile;
     const identity = await this.packageFor(identitySourceFile.fileName);
     const modulePath = normalizePath(path.relative(identity.rootPath, identitySourceFile.fileName).replace(/\.(tsx?|d\.ts)$/, ""));
@@ -55,7 +56,8 @@ export class TypeScriptSymbolIdentityProvider {
   ): Promise<string> {
     const name = moduleName(this.repoPath, symbol.getName()) || fallbackName;
     const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0] ?? node;
-    const declarationSourceFile = declaration.getSourceFile();
+    const identityDeclaration = selectIdentityDeclaration(symbol, declaration, this.repoPath);
+    const declarationSourceFile = identityDeclaration.getSourceFile();
     const identitySourceFile = isInsidePath(this.repoPath, declarationSourceFile.fileName) ? declarationSourceFile : sourceFile;
     const identity = await this.packageFor(identitySourceFile.fileName);
     const modulePath = normalizePath(path.relative(identity.rootPath, identitySourceFile.fileName).replace(/\.(tsx?|d\.ts)$/, ""));
@@ -72,6 +74,28 @@ export class TypeScriptSymbolIdentityProvider {
 export function localSymbolKey(repoPath: string, sourceFile: ts.SourceFile, node: ts.Node, name: string): string {
   const position = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
   return `typescript local ${repoRelative(repoPath, sourceFile.fileName)}:${position.line + 1}:${position.character + 1}:${name}`;
+}
+
+function selectIdentityDeclaration(symbol: ts.Symbol, selectedDeclaration: ts.Node, repoPath: string): ts.Node {
+  const declarations = symbol.declarations ?? [];
+  if (declarations.length <= 1) {
+    return selectedDeclaration;
+  }
+  const inRepoDeclarations = declarations.filter((decl) => isInsidePath(repoPath, decl.getSourceFile().fileName));
+  if (inRepoDeclarations.length === 0) {
+    return selectedDeclaration;
+  }
+  if (symbol.valueDeclaration && isInsidePath(repoPath, symbol.valueDeclaration.getSourceFile().fileName)) {
+    return symbol.valueDeclaration;
+  }
+  return [...inRepoDeclarations].sort((left, right) => {
+    const leftPath = normalizePath(repoRelative(repoPath, left.getSourceFile().fileName));
+    const rightPath = normalizePath(repoRelative(repoPath, right.getSourceFile().fileName));
+    if (leftPath !== rightPath) {
+      return leftPath < rightPath ? -1 : 1;
+    }
+    return left.pos - right.pos;
+  })[0];
 }
 
 function selectDeclaration(symbol: ts.Symbol, fallbackNode: ts.Node, options?: SymbolIdOptions): ts.Node {
