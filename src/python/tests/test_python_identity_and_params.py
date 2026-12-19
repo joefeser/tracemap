@@ -514,3 +514,50 @@ def test_class_body_compound_statements_do_not_crash_or_misbind(tmp_path: Path) 
     assert "targetSymbolId" not in by_line[29].properties
     # Line 34: `case step:` shadows `step` inside the match case body
     assert "targetSymbolId" not in by_line[34].properties
+
+
+def test_mixed_namespace_regular_layout_and_wildcard_import_invalidation(tmp_path: Path) -> None:
+    # 1) Mixed namespace/regular layout under src/: src/ns/regular/__init__.py + src/ns/helper.py
+    mixed = tmp_path / "repo-mixed-ns"
+    _write_files(
+        mixed,
+        {
+            "src/ns/regular/__init__.py": "def reg_fn() -> int:\n    return 1\n",
+            "src/ns/helper.py": "def help_fn() -> int:\n    return 2\n",
+        },
+    )
+    _, mixed_facts = scan(make_options(str(mixed), str(tmp_path / "out-mixed-ns")))
+    mixed_ids = {
+        f.evidence.file_path: f.properties["targetSymbolId"]
+        for f in mixed_facts
+        if f.fact_type == "MethodDeclared"
+    }
+    assert mixed_ids == {
+        "src/ns/regular/__init__.py": "py:function:ns.regular.reg_fn",
+        "src/ns/helper.py": "py:function:ns.helper.help_fn",
+    }
+
+    # 2) Wildcard import (`from replacement import *`) invalidates earlier callable bindings
+    wildcard_repo = tmp_path / "repo-wildcard"
+    _write_files(
+        wildcard_repo,
+        {
+            "mod.py": (
+                "def step() -> int:\n"
+                "    return 1\n\n"
+                "from replacement import *\n\n"
+                "def after_star() -> int:\n"
+                "    return 2\n\n"
+                "def caller() -> int:\n"
+                "    return step() + after_star()\n"
+            )
+        },
+    )
+    _, wildcard_facts = scan(make_options(str(wildcard_repo), str(tmp_path / "out-wildcard")))
+    call_edges = [f for f in wildcard_facts if f.fact_type == "CallEdge" and f.source_symbol == "mod.caller"]
+    step_edge = next(f for f in call_edges if f.contract_element == "step")
+    after_edge = next(f for f in call_edges if f.contract_element == "after_star")
+    # `step` was defined before `from replacement import *` -> must fail closed
+    assert "targetSymbolId" not in step_edge.properties
+    # `after_star` was defined unconditionally after `from replacement import *` -> still resolves
+    assert after_edge.properties.get("targetSymbolId") == "py:function:mod.after_star"

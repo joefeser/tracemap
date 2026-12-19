@@ -134,24 +134,35 @@ def create_scan_id(
 def package_roots(repo: Path, inventory: list[FileInventoryItem]) -> list[Path]:
     repo_resolved = repo.resolve()
     init_dirs: set[Path] = set()
+    manifest_dirs: set[Path] = set()
     for item in inventory:
         path = (repo_resolved / item.relative_path).resolve()
         if path.name == "__init__.py":
             init_dirs.add(path.parent)
+        elif path.name in {"pyproject.toml", "setup.py", "setup.cfg"}:
+            manifest_dirs.add(path.parent)
 
-    roots: set[Path] = set()
+    established_roots: set[Path] = set()
     src = (repo_resolved / "src").resolve()
     if src.is_dir() and src not in init_dirs:
-        roots.add(src)
+        established_roots.add(src)
+    for manifest_dir in manifest_dirs:
+        sub_src = (manifest_dir / "src").resolve()
+        if sub_src.is_dir() and sub_src not in init_dirs:
+            established_roots.add(sub_src)
+        elif manifest_dir not in init_dirs:
+            established_roots.add(manifest_dir)
 
+    roots: set[Path] = set(established_roots)
     for pkg_dir in init_dirs:
         top_pkg = pkg_dir
         while top_pkg != repo_resolved and top_pkg.parent in init_dirs:
             top_pkg = top_pkg.parent
-        if top_pkg != repo_resolved:
-            roots.add(top_pkg.parent)
-        else:
-            roots.add(repo_resolved)
+        candidate = top_pkg.parent if top_pkg != repo_resolved else repo_resolved
+        # Preserve PEP 420 namespace prefixes beneath an already-established source root.
+        if any(root == candidate or root in candidate.parents for root in established_roots):
+            continue
+        roots.add(candidate)
 
     return sorted(roots or {repo_resolved}, key=lambda p: str(p))
 

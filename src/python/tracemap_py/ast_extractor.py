@@ -180,14 +180,19 @@ class AstVisitor(ast.NodeVisitor):
     def _resolve_lexical_callable(self, name: str) -> tuple[str, str] | None:
         if self.scope_stack and self.scope_stack[-1].kind == "class":
             # Direct class-body execution consults the immediate class namespace before falling back.
-            if name in self.scope_stack[-1].local_defs:
-                return self.scope_stack[-1].local_defs[name]
+            class_defs = self.scope_stack[-1].local_defs
+            if name in class_defs:
+                return class_defs[name]
+            if "*" in class_defs:
+                return None
         for frame in reversed(self.scope_stack):
             # Per Python LEGB rules, enclosing class bodies are skipped for methods, closures, lambdas, and comprehensions.
             if frame.kind == "class":
                 continue
             if name in frame.local_defs:
                 return frame.local_defs[name]
+            if "*" in frame.local_defs:
+                return None
         if name in self.module_defs:
             return self.module_defs[name]
         return None
@@ -294,7 +299,13 @@ class AstVisitor(ast.NodeVisitor):
         *,
         force_shadow: bool = False,
     ) -> None:
+        if "*" in incoming:
+            for existing in list(target):
+                target[existing] = None
+            target["*"] = None
         for name, binding in incoming.items():
+            if name == "*":
+                continue
             if force_shadow or binding is None or name in target:
                 target[name] = None
             else:
@@ -1390,7 +1401,12 @@ def _collect_scope_bindings(
                     mark_shadow(alias.asname or alias.name.split(".")[0])
             elif isinstance(stmt, ast.ImportFrom):
                 for alias in stmt.names:
-                    if alias.name != "*":
+                    if alias.name == "*":
+                        # Wildcard imports can overwrite any prior binding in this scope with unknown targets.
+                        for existing in list(bindings):
+                            bindings[existing] = None
+                        bindings["*"] = None
+                    else:
                         mark_shadow(alias.asname or alias.name)
             elif isinstance(stmt, ast.If):
                 mark_expr_walrus(stmt.test)
