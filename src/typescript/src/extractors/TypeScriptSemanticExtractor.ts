@@ -62,11 +62,19 @@ async function addDeclarationFact(
   if (!symbol) {
     return;
   }
-  const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, node, named.name.text);
+  const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, node, named.name.text, {
+    declarationNode: node,
+    preferTypeDeclaration: factType === FactTypes.TypeDeclared
+  });
   const packageIdentity = await provider.packageFor(sourceFile.fileName);
   const displayName = moduleName(repoPath, project.checker.getFullyQualifiedName(symbol)).replace(/^".*"\./, "");
   const namespace = namespaceFor(displayName);
   const properties = symbolProperties("target", symbolId, named.name.text, symbolKind(node), displayName, packageIdentity);
+  const overloadProps: Record<string, string> = {};
+  if (factType === FactTypes.MethodDeclared && isOverloadedCallable(symbol, project.checker, node)) {
+    overloadProps.targetDeclarationSymbolId = await provider.declarationFamilySymbolId(symbol, sourceFile, node, named.name.text);
+    overloadProps.overloadKind = hasCallableBody(node) ? "implementation" : "overload";
+  }
   facts.push(
     createFact(
       manifest,
@@ -80,6 +88,7 @@ async function addDeclarationFact(
         contractElement: named.name.text,
         properties: {
           ...properties,
+          ...overloadProps,
           name: named.name.text,
           typeName: named.name.text,
           namespace,
@@ -106,12 +115,28 @@ async function addPropertyAccessFact(
   if (!ts.isPropertyAccessExpression(node)) {
     return;
   }
-  const symbol = project.checker.getSymbolAtLocation(node.name);
-  if (!symbol) {
+  const rawSymbol = project.checker.getSymbolAtLocation(node.name);
+  if (!rawSymbol) {
     return;
   }
   const propertyName = node.name.text;
-  const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, node.name, propertyName);
+  const resolution = resolveAliasedSymbol(rawSymbol, project.checker);
+  if (resolution.kind === "unresolved") {
+    facts.push(
+      createFact(manifest, FactTypes.AnalysisGap, RuleIds.TypeScriptImportCallGap, EvidenceTiers.Tier4Unknown, evidence(node, repoPath, sourceFile), {
+        projectPath: project.projectPath,
+        properties: {
+          ...invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node),
+          gapKind: "UnresolvedImportPropertyAccess",
+          localAlias: propertyName,
+          reason: resolution.reason
+        }
+      })
+    );
+    return;
+  }
+  const symbol = resolution.symbol;
+  const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, node.name, symbol.getName());
   const displayName = moduleName(repoPath, project.checker.getFullyQualifiedName(symbol)).replace(/^".*"\./, "");
   const packageIdentity = await provider.packageFor(sourceFile.fileName);
   const containingType = compilerText(repoPath, containingTypeName(symbol, project.checker, node));
@@ -130,6 +155,7 @@ async function addPropertyAccessFact(
         properties: {
           ...invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node),
           ...symbolProperties("target", symbolId, propertyName, "property", displayName, packageIdentity),
+          ...(resolution.kind === "resolved" ? { localAlias: propertyName } : {}),
           propertyName,
           memberName: propertyName,
           name: propertyName,
@@ -159,30 +185,81 @@ async function addCallFacts(
   const signature = project.checker.getResolvedSignature(node);
   const signatureDeclaration = signature?.getDeclaration();
   const declarationSymbol = signatureDeclaration ? (signatureDeclaration as ts.Declaration & { symbol?: ts.Symbol }).symbol : undefined;
-  const symbol = signatureDeclaration ? project.checker.getSymbolAtLocation(callNameNode(node)) ?? declarationSymbol : project.checker.getSymbolAtLocation(callNameNode(node));
+  const rawSymbol = signatureDeclaration ? project.checker.getSymbolAtLocation(callNameNode(node)) ?? declarationSymbol : project.checker.getSymbolAtLocation(callNameNode(node));
   const methodName = callName(node.expression, sourceFile);
-  if (!symbol && !signature) {
+  if (!rawSymbol && !signature) {
     return;
   }
   const occurrence = invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node);
-  // The checker also returns a recovery signature for a missing import.
+  // The checker also returns a recovery signature for missing, cyclic, or ambiguous imports.
   // A local alias alone cannot identify a callable declaration.
-  if (symbol && (symbol.flags & ts.SymbolFlags.Alias) &&
-      (!signatureDeclaration || !project.checker.getAliasedSymbol(symbol).declarations?.length)) {
-    facts.push(createFact(manifest, FactTypes.AnalysisGap, RuleIds.TypeScriptImportCallGap,
-      EvidenceTiers.Tier4Unknown, evidence(node, repoPath, sourceFile), {
+  let symbol = rawSymbol;
+  let localAlias: string | undefined;
+  if (rawSymbol) {
+    const resolution = resolveAliasedSymbol(rawSymbol, project.checker);
+    if (resolution.kind === "unresolved") {
+      facts.push(createFact(manifest, FactTypes.AnalysisGap, RuleIds.TypeScriptImportCallGap,
+        EvidenceTiers.Tier4Unknown, evidence(node, repoPath, sourceFile), {
+          projectPath: project.projectPath,
+          properties: { ...occurrence, gapKind: "UnresolvedImportCall", localAlias: methodName,
+            reason: resolution.reason }
+        }));
+      return;
+    }
+    if (resolution.kind === "resolved") {
+      if (!signatureDeclaration) {
+        facts.push(createFact(manifest, FactTypes.AnalysisGap, RuleIds.TypeScriptImportCallGap,
+          EvidenceTiers.Tier4Unknown, evidence(node, repoPath, sourceFile), {
+            projectPath: project.projectPath,
+            properties: { ...occurrence, gapKind: "UnresolvedImportCall", localAlias: methodName,
+              reason: "missing-target-or-call-signature" }
+          }));
+        return;
+      }
+      symbol = resolution.symbol;
+      localAlias = methodName;
+    }
+  }
+  const declaration = signatureDeclaration ?? node.expression;
+  const canonicalName = symbol ? moduleName(repoPath, symbol.getName()) : methodName;
+  const overloaded = Boolean(symbol && isOverloadedCallable(symbol, project.checker, declaration));
+  if (overloaded && symbol && hasUnmatchedOverloadDiagnostic(project.diagnostics, sourceFile, node)) {
+    const familyId = await provider.declarationFamilySymbolId(symbol, sourceFile, declaration, canonicalName);
+    facts.push(
+      createFact(manifest, FactTypes.AnalysisGap, RuleIds.TypeScriptSemanticCallGraph, EvidenceTiers.Tier4Unknown, evidence(node, repoPath, sourceFile), {
         projectPath: project.projectPath,
-        properties: { ...occurrence, gapKind: "UnresolvedImportCall", localAlias: methodName,
-          reason: "missing-target-or-call-signature" }
-      }));
+        sourceSymbol: await containingSymbol(repoPath, project, sourceFile, node, provider),
+        targetSymbol: moduleName(repoPath, project.checker.getFullyQualifiedName(symbol)).replace(/^".*"\./, ""),
+        contractElement: canonicalName,
+        properties: {
+          ...occurrence,
+          ...(localAlias ? { localAlias } : {}),
+          gapKind: "UnresolvedOverloadCall",
+          reason: "no-overload-matches-call",
+          targetDeclarationSymbolId: familyId
+        }
+      })
+    );
     return;
   }
-  const declaration = signature?.getDeclaration() ?? node.expression;
-  const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, declaration, methodName);
+  const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, declaration, canonicalName, {
+    resolvedSignature: signatureDeclaration ? signature : undefined
+  });
   const displayName = symbol ? moduleName(repoPath, project.checker.getFullyQualifiedName(symbol)).replace(/^".*"\./, "") : methodName;
   const packageIdentity = await provider.packageFor(sourceFile.fileName);
   const caller = await containingSymbol(repoPath, project, sourceFile, node, provider);
   const containingType = symbol ? compilerText(repoPath, containingTypeName(symbol, project.checker, node)) : "";
+  const overloadProps: Record<string, string> = {};
+  if (overloaded && symbol) {
+    overloadProps.targetDeclarationSymbolId = await provider.declarationFamilySymbolId(symbol, sourceFile, declaration, canonicalName);
+    if (signature && signatureDeclaration) {
+      const sigParams = signature.parameters
+        .map((param) => project.checker.typeToString(project.checker.getTypeOfSymbolAtLocation(param, signatureDeclaration)))
+        .join(",");
+      overloadProps.selectedOverloadSignature = compilerText(repoPath, `${canonicalName}(${sigParams})`);
+    }
+  }
+  const aliasProps: Record<string, string> = localAlias ? { localAlias } : {};
   facts.push(
     createFact(
       manifest,
@@ -194,13 +271,15 @@ async function addCallFacts(
         projectPath: project.projectPath,
         sourceSymbol: caller,
         targetSymbol: displayName,
-        contractElement: methodName,
+        contractElement: canonicalName,
         properties: {
           ...occurrence,
-          ...symbolProperties("target", symbolId, methodName, "method", displayName, packageIdentity),
-          methodName,
-          memberName: methodName,
-          name: methodName,
+          ...symbolProperties("target", symbolId, canonicalName, "method", displayName, packageIdentity),
+          ...aliasProps,
+          ...overloadProps,
+          methodName: canonicalName,
+          memberName: canonicalName,
+          name: canonicalName,
           containingType,
           targetSymbol: displayName,
           argumentCount: node.arguments.length,
@@ -221,11 +300,13 @@ async function addCallFacts(
         projectPath: project.projectPath,
         sourceSymbol: caller,
         targetSymbol: displayName,
-        contractElement: methodName,
+        contractElement: canonicalName,
         properties: {
           ...occurrence,
-          ...symbolProperties("target", symbolId, methodName, "method", displayName, packageIdentity),
-          methodName,
+          ...symbolProperties("target", symbolId, canonicalName, "method", displayName, packageIdentity),
+          ...aliasProps,
+          ...overloadProps,
+          methodName: canonicalName,
           callKind: "method",
           containingType,
           packageName: packageIdentity.name,
@@ -313,9 +394,34 @@ async function addObjectCreationFact(
     return;
   }
   const type = project.checker.getTypeAtLocation(node.expression);
-  const symbol = type.symbol ?? project.checker.getSymbolAtLocation(node.expression);
+  const rawSymbol = type.symbol ?? project.checker.getSymbolAtLocation(node.expression);
   const createdType = safeExpressionName(node.expression) ?? `new-${ts.SyntaxKind[node.expression.kind]}`;
-  const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, node.expression, createdType);
+  let symbol = rawSymbol;
+  let localAlias: string | undefined;
+  if (rawSymbol) {
+    const resolution = resolveAliasedSymbol(rawSymbol, project.checker);
+    if (resolution.kind === "unresolved") {
+      facts.push(
+        createFact(manifest, FactTypes.AnalysisGap, RuleIds.TypeScriptImportCallGap, EvidenceTiers.Tier4Unknown, evidence(node, repoPath, sourceFile), {
+          projectPath: project.projectPath,
+          properties: {
+            ...invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node),
+            gapKind: "UnresolvedImportObjectCreation",
+            localAlias: createdType,
+            reason: resolution.reason
+          }
+        })
+      );
+      return;
+    }
+    if (resolution.kind === "resolved") {
+      symbol = resolution.symbol;
+      localAlias = createdType;
+    }
+  }
+  const symbolId = await provider.symbolId(symbol, project.checker, sourceFile, node.expression, createdType, {
+    preferTypeDeclaration: true
+  });
   const packageIdentity = await provider.packageFor(sourceFile.fileName);
   const target = symbol ? moduleName(repoPath, project.checker.getFullyQualifiedName(symbol)).replace(/^".*"\./, "") : createdType;
   facts.push(
@@ -333,6 +439,7 @@ async function addObjectCreationFact(
         properties: {
           ...invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node),
           ...symbolProperties("target", symbolId, createdType, "type", target, packageIdentity),
+          ...(localAlias ? { localAlias } : {}),
           name: createdType,
           typeName: createdType,
           expressionHash: hash(node.expression.getText(sourceFile)),
@@ -359,10 +466,15 @@ async function addLocalAliasFact(
     return;
   }
   const aliasSymbol = project.checker.getSymbolAtLocation(node.name);
-  const originSymbol = project.checker.getSymbolAtLocation(node.initializer);
-  if (!aliasSymbol || !originSymbol) {
+  const rawOriginSymbol = project.checker.getSymbolAtLocation(node.initializer);
+  if (!aliasSymbol || !rawOriginSymbol) {
     return;
   }
+  const originResolution = resolveAliasedSymbol(rawOriginSymbol, project.checker);
+  if (originResolution.kind === "unresolved") {
+    return;
+  }
+  const originSymbol = originResolution.symbol;
   const aliasId = await provider.symbolId(aliasSymbol, project.checker, sourceFile, node.name, node.name.text);
   const originId = await provider.symbolId(originSymbol, project.checker, sourceFile, node.initializer, originSymbol.getName());
   facts.push(
@@ -385,6 +497,7 @@ async function addLocalAliasFact(
           aliasType: compilerText(repoPath, project.checker.typeToString(project.checker.getTypeAtLocation(node.name))),
           originSymbol: moduleName(repoPath, originSymbol.getName()),
           originSymbolId: originId,
+          ...(originResolution.kind === "resolved" ? { originLocalAlias: rawOriginSymbol.getName() } : {}),
           originSymbolKind: "symbol",
           originType: compilerText(repoPath, project.checker.typeToString(project.checker.getTypeAtLocation(node.initializer))),
           expressionHash: hash(node.initializer.getText(sourceFile))
@@ -413,7 +526,10 @@ async function addRelationshipFacts(
   if (!sourceSymbol) {
     return;
   }
-  const sourceId = await provider.symbolId(sourceSymbol, project.checker, sourceFile, node.name, node.name.text);
+  const sourceId = await provider.symbolId(sourceSymbol, project.checker, sourceFile, node.name, node.name.text, {
+    declarationNode: node,
+    preferTypeDeclaration: true
+  });
   for (const clause of node.heritageClauses ?? []) {
     const relationshipKind = clause.token === ts.SyntaxKind.ExtendsKeyword
       ? ts.isInterfaceDeclaration(node)
@@ -421,12 +537,33 @@ async function addRelationshipFacts(
         : "ExtendsClass"
       : "ImplementsInterface";
     for (const typeNode of clause.types) {
-      const targetSymbol = project.checker.getSymbolAtLocation(typeNode.expression);
-      if (!targetSymbol) {
+      const rawTargetSymbol = project.checker.getSymbolAtLocation(typeNode.expression);
+      if (!rawTargetSymbol) {
         continue;
       }
-      const targetName = safeExpressionName(typeNode.expression) ?? targetSymbol.getName();
-      const targetId = await provider.symbolId(targetSymbol, project.checker, sourceFile, typeNode.expression, targetName);
+      const targetName = safeExpressionName(typeNode.expression) ?? rawTargetSymbol.getName();
+      const resolution = resolveAliasedSymbol(rawTargetSymbol, project.checker);
+      if (resolution.kind === "unresolved") {
+        facts.push(
+          createFact(manifest, FactTypes.AnalysisGap, RuleIds.TypeScriptImportCallGap, EvidenceTiers.Tier4Unknown, evidence(typeNode, repoPath, sourceFile), {
+            projectPath: project.projectPath,
+            sourceSymbol: sourceSymbol.getName(),
+            properties: {
+              ...invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, typeNode),
+              gapKind: "UnresolvedImportHeritage",
+              localAlias: targetName,
+              relationshipKind,
+              reason: resolution.reason
+            }
+          })
+        );
+        continue;
+      }
+      const targetSymbol = resolution.symbol;
+      const targetId = await provider.symbolId(targetSymbol, project.checker, sourceFile, typeNode.expression, targetSymbol.getName(), {
+        preferTypeDeclaration: true
+      });
+      const canonicalTargetName = targetSymbol.getName();
       facts.push(
         createFact(
           manifest,
@@ -437,15 +574,16 @@ async function addRelationshipFacts(
           {
             projectPath: project.projectPath,
             sourceSymbol: sourceSymbol.getName(),
-            targetSymbol: targetSymbol.getName(),
-            contractElement: targetSymbol.getName(),
+            targetSymbol: canonicalTargetName,
+            contractElement: canonicalTargetName,
             properties: {
               relationshipKind,
               sourceSymbol: sourceSymbol.getName(),
-              targetSymbol: targetSymbol.getName(),
+              targetSymbol: canonicalTargetName,
               sourceSymbolId: sourceId,
               targetSymbolId: targetId,
-              name: targetSymbol.getName()
+              ...(resolution.kind === "resolved" ? { localAlias: targetName } : {}),
+              name: canonicalTargetName
             }
           }
         )
@@ -567,7 +705,7 @@ async function containingSymbol(
     const named = current as { name?: ts.Node };
     if ((ts.isFunctionDeclaration(current) || ts.isMethodDeclaration(current) || ts.isConstructorDeclaration(current) || ts.isArrowFunction(current) || ts.isFunctionExpression(current)) && named.name && ts.isIdentifier(named.name)) {
       const symbol = project.checker.getSymbolAtLocation(named.name);
-      return symbol ? provider.symbolId(symbol, project.checker, sourceFile, named.name, named.name.text) : named.name.text;
+      return symbol ? provider.symbolId(symbol, project.checker, sourceFile, named.name, named.name.text, { declarationNode: current }) : named.name.text;
     }
     if (ts.isConstructorDeclaration(current)) {
       const containingClass = current.parent;
@@ -648,4 +786,206 @@ function childrenOf(node: ts.Node): ts.Node[] {
     children.push(child);
   });
   return children;
+}
+
+type AliasResolution =
+  | { kind: "not-alias"; symbol: ts.Symbol }
+  | { kind: "resolved"; symbol: ts.Symbol; localAlias: string }
+  | { kind: "unresolved"; localAlias: string; reason: "missing-target-or-call-signature" | "cyclic-import-alias" | "ambiguous-import-alias" };
+
+function resolveAliasedSymbol(symbol: ts.Symbol, checker: ts.TypeChecker): AliasResolution {
+  if (!(symbol.flags & ts.SymbolFlags.Alias)) {
+    return { kind: "not-alias", symbol };
+  }
+  const localAlias = symbol.getName();
+  const traced = traceAliasSymbol(symbol, checker, new Set<string>());
+  if (traced.cyclic && traced.targets.length === 0) {
+    return { kind: "unresolved", localAlias, reason: "cyclic-import-alias" };
+  }
+  if (traced.targets.length > 1) {
+    return { kind: "unresolved", localAlias, reason: "ambiguous-import-alias" };
+  }
+  if (traced.targets.length === 1) {
+    const target = traced.targets[0];
+    if (isValidResolvedSymbol(target, symbol)) {
+      return { kind: "resolved", symbol: target, localAlias };
+    }
+    return { kind: "unresolved", localAlias, reason: "missing-target-or-call-signature" };
+  }
+  // Fallback for ambient/CommonJS alias forms (e.g. import = require, export = ...)
+  // where explicit ES module specifier tracing had no AST edge.
+  if (!traced.handled) {
+    const aliased = checker.getAliasedSymbol(symbol);
+    if (isValidResolvedSymbol(aliased, symbol)) {
+      return { kind: "resolved", symbol: aliased, localAlias };
+    }
+  }
+  return { kind: "unresolved", localAlias, reason: "missing-target-or-call-signature" };
+}
+
+function isValidResolvedSymbol(candidate: ts.Symbol | undefined, original: ts.Symbol): candidate is ts.Symbol {
+  if (!candidate || candidate === original) {
+    return false;
+  }
+  if (candidate.flags === 0 || (candidate.flags & ts.SymbolFlags.Alias) !== 0) {
+    return false;
+  }
+  if (candidate.escapedName === "unknown") {
+    return false;
+  }
+  return Boolean(candidate.declarations && candidate.declarations.length > 0);
+}
+
+function traceAliasSymbol(
+  symbol: ts.Symbol,
+  checker: ts.TypeChecker,
+  visited: Set<string>
+): { targets: ts.Symbol[]; cyclic: boolean; handled: boolean } {
+  const declarations = symbol.declarations ?? [];
+  if (declarations.length === 0) {
+    return { targets: [], cyclic: false, handled: false };
+  }
+  const targets: ts.Symbol[] = [];
+  let cyclic = false;
+  let handled = false;
+  const addTarget = (candidate: ts.Symbol) => {
+    if (!targets.includes(candidate)) {
+      targets.push(candidate);
+    }
+  };
+  for (const decl of declarations) {
+    if (ts.isImportSpecifier(decl)) {
+      handled = true;
+      const exportName = decl.propertyName?.text ?? decl.name.text;
+      const moduleSpecifier = decl.parent.parent.parent.moduleSpecifier;
+      const res = resolveModuleExport(moduleSpecifier, exportName, checker, new Set(visited));
+      res.targets.forEach(addTarget);
+      cyclic = cyclic || res.cyclic;
+    } else if (ts.isImportClause(decl) && decl.name) {
+      handled = true;
+      const moduleSpecifier = decl.parent.moduleSpecifier;
+      const res = resolveModuleExport(moduleSpecifier, "default", checker, new Set(visited));
+      res.targets.forEach(addTarget);
+      cyclic = cyclic || res.cyclic;
+    } else if (ts.isNamespaceImport(decl)) {
+      handled = true;
+      const modSym = checker.getSymbolAtLocation(decl.parent.parent.moduleSpecifier);
+      if (modSym && modSym.declarations?.length) {
+        addTarget(modSym);
+      }
+    } else if (ts.isExportSpecifier(decl)) {
+      handled = true;
+      const exportDecl = decl.parent.parent;
+      const exportName = decl.propertyName?.text ?? decl.name.text;
+      if (exportDecl.moduleSpecifier) {
+        const res = resolveModuleExport(exportDecl.moduleSpecifier, exportName, checker, new Set(visited));
+        res.targets.forEach(addTarget);
+        cyclic = cyclic || res.cyclic;
+      } else {
+        const localSym = checker.getAliasedSymbol(symbol);
+        if (localSym && localSym !== symbol && !(localSym.flags & ts.SymbolFlags.Alias) && localSym.declarations?.length) {
+          addTarget(localSym);
+        }
+      }
+    }
+  }
+  return { targets, cyclic, handled };
+}
+
+function resolveModuleExport(
+  moduleSpecifier: ts.Expression,
+  exportName: string,
+  checker: ts.TypeChecker,
+  visited: Set<string>
+): { targets: ts.Symbol[]; cyclic: boolean } {
+  const modSym = checker.getSymbolAtLocation(moduleSpecifier);
+  if (!modSym) {
+    return { targets: [], cyclic: false };
+  }
+  const modFile = (modSym.valueDeclaration ?? modSym.declarations?.[0])?.getSourceFile();
+  if (!modFile) {
+    return { targets: [], cyclic: false };
+  }
+  const visitKey = `${modFile.fileName}::${exportName}`;
+  if (visited.has(visitKey)) {
+    return { targets: [], cyclic: true };
+  }
+  visited.add(visitKey);
+
+  // Explicit named export takes precedence over `export *` in TypeScript.
+  const explicit = modSym.exports?.get(ts.escapeLeadingUnderscores(exportName));
+  if (explicit) {
+    if (explicit.flags & ts.SymbolFlags.Alias) {
+      const next = traceAliasSymbol(explicit, checker, visited);
+      if (next.handled) {
+        return { targets: next.targets, cyclic: next.cyclic };
+      }
+      const aliased = checker.getAliasedSymbol(explicit);
+      return isValidResolvedSymbol(aliased, explicit)
+        ? { targets: [aliased], cyclic: false }
+        : { targets: [], cyclic: false };
+    }
+    return explicit.declarations?.length ? { targets: [explicit], cyclic: false } : { targets: [], cyclic: false };
+  }
+
+  // Otherwise inspect `export * from "..."` declarations; multiple distinct targets are ambiguous (TS2308).
+  const targets: ts.Symbol[] = [];
+  let cyclic = false;
+  const statements = ts.isModuleDeclaration(modSym.valueDeclaration ?? modFile)
+    ? ((modSym.valueDeclaration as ts.ModuleDeclaration).body && ts.isModuleBlock((modSym.valueDeclaration as ts.ModuleDeclaration).body!)
+      ? ((modSym.valueDeclaration as ts.ModuleDeclaration).body as ts.ModuleBlock).statements
+      : [])
+    : modFile.statements;
+  for (const stmt of statements) {
+    if (ts.isExportDeclaration(stmt) && !stmt.exportClause && stmt.moduleSpecifier) {
+      const branch = resolveModuleExport(stmt.moduleSpecifier, exportName, checker, new Set(visited));
+      for (const candidate of branch.targets) {
+        if (!targets.includes(candidate)) {
+          targets.push(candidate);
+        }
+      }
+      cyclic = cyclic || branch.cyclic;
+    }
+  }
+  return { targets, cyclic };
+}
+
+function isOverloadedCallable(symbol: ts.Symbol, checker: ts.TypeChecker, declaration: ts.Node): boolean {
+  const callableDecls = (symbol.declarations ?? []).filter(
+    (decl) =>
+      ts.isFunctionDeclaration(decl) ||
+      ts.isMethodDeclaration(decl) ||
+      ts.isMethodSignature(decl) ||
+      ts.isConstructorDeclaration(decl) ||
+      ts.isCallSignatureDeclaration(decl)
+  );
+  if (callableDecls.length > 1) {
+    return true;
+  }
+  if (ts.isFunctionDeclaration(declaration) || ts.isMethodDeclaration(declaration) || ts.isMethodSignature(declaration)) {
+    const type = checker.getTypeOfSymbolAtLocation(symbol, declaration);
+    return checker.getSignaturesOfType(type, ts.SignatureKind.Call).length > 1;
+  }
+  return false;
+}
+
+function hasCallableBody(node: ts.Node): boolean {
+  return (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node)) && Boolean(node.body);
+}
+
+function hasUnmatchedOverloadDiagnostic(
+  diagnostics: readonly ts.Diagnostic[],
+  sourceFile: ts.SourceFile,
+  node: ts.CallExpression
+): boolean {
+  const start = node.getStart(sourceFile);
+  const end = node.getEnd();
+  return diagnostics.some(
+    (diagnostic) =>
+      diagnostic.code === 2769 &&
+      diagnostic.file?.fileName === sourceFile.fileName &&
+      diagnostic.start !== undefined &&
+      diagnostic.start >= start &&
+      diagnostic.start <= end
+  );
 }
