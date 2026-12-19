@@ -245,6 +245,8 @@ public static class SqlShapeExtractor
 
         var result = new StringBuilder(text.Length);
         var arrayDepth = 0;
+        var parenthesisDepth = 0;
+        var inSelectList = false;
         // Retain one significant token across whitespace and comments instead
         // of rescanning the accumulated prefix for every operator.
         ReadOnlySpan<char> previous = default;
@@ -254,7 +256,7 @@ public static class SqlShapeExtractor
             var next = i + 1 < text.Length ? text[i + 1] : '\0';
             // Treat hash comments conservatively. SQL Server #temp objects remain
             // unsupported and must not turn the next line into a table name.
-            if ((c == '-' && next == '-') || (c == '#' && !IsJsonPathOperator(previous, text.AsSpan(i))))
+            if ((c == '-' && next == '-') || (c == '#' && (!inSelectList || !IsHashOperator(previous, text.AsSpan(i)))))
             {
                 while (i < text.Length && text[i] is not ('\r' or '\n')) i++;
                 result.Append(c == '#' ? '?' : ' ');
@@ -330,12 +332,26 @@ public static class SqlShapeExtractor
             {
                 var start = i;
                 while (i + 1 < text.Length && IsWord(text[i + 1])) i++;
-                previous = text.AsSpan(start, i - start + 1);
-                result.Append(previous);
+                var word = text.AsSpan(start, i - start + 1);
+                // Only operators within the SELECT list can obscure its FROM.
+                // Treat trailing hash text as a comment, even after a table name.
+                if (operation == "SELECT" && arrayDepth == 0 && parenthesisDepth == 0)
+                {
+                    if (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase))
+                        inSelectList = true;
+                    else if (word.Equals("FROM", StringComparison.OrdinalIgnoreCase)
+                        && !previous.Equals("DISTINCT", StringComparison.OrdinalIgnoreCase))
+                        inSelectList = false;
+                }
+                previous = word;
+                result.Append(word);
             }
             else
             {
                 result.Append(c);
+                if (c == '(') parenthesisDepth++;
+                else if (c == ')' && parenthesisDepth > 0) parenthesisDepth--;
+                else if (c == ';') inSelectList = false;
                 if (!char.IsWhiteSpace(c)) previous = text.AsSpan(i, 1);
             }
         }
@@ -356,29 +372,44 @@ public static class SqlShapeExtractor
             return 0;
         }
 
-        static bool IsJsonPathOperator(ReadOnlySpan<char> before, ReadOnlySpan<char> remaining)
+        static bool IsHashOperator(ReadOnlySpan<char> before, ReadOnlySpan<char> remaining)
         {
-            if (remaining.Length < 2 || remaining[1] is not ('>' or '-') || !EndsExpression(before))
+            if (remaining.Length < 2) return false;
+            var jsonRead = remaining[1] == '>';
+            if (!EndsExpression(before) && (jsonRead || !IsInteger(before)))
                 return false;
 
-            var length = remaining.StartsWith("#>>", StringComparison.Ordinal) ? 3 : 2;
-            var path = remaining[length..].TrimStart();
+            // #- can introduce JSON deletion or an adjacent negative XOR operand.
+            var length = remaining.StartsWith("#>>", StringComparison.Ordinal) ? 3
+                : jsonRead || remaining[1] == '-' ? 2 : 1;
+            var operand = remaining[length..].TrimStart();
             // Check the first operand token only. The main pass still masks
             // literal contents and handles nested expressions and comments.
-            while (!path.IsEmpty && (path[0] == '(' || path.StartsWith("/*", StringComparison.Ordinal)))
+            while (!operand.IsEmpty && (operand[0] == '(' || operand.StartsWith("/*", StringComparison.Ordinal)))
             {
-                var skip = path[0] == '(' ? 1 : BlockCommentLength(path);
+                var skip = operand[0] == '(' ? 1 : BlockCommentLength(operand);
                 if (skip == 0) return false;
-                path = path[skip..].TrimStart();
+                operand = operand[skip..].TrimStart();
             }
-            if (path.IsEmpty) return false;
-            if (path[0] == '"') return path.Length > 1 && path[1] != '"';
-            if (path[0] == '\'') return path.StartsWith("'{", StringComparison.Ordinal);
-            if (path[0] is '@' or ':' or '$') return path.Length > 1 && IsWord(path[1]);
+            if (operand.IsEmpty) return false;
+            if (operand[0] == '"') return operand.Length > 1 && operand[1] != '"';
+            if (operand[0] == '\'') return length > 1 && operand.StartsWith("'{", StringComparison.Ordinal);
+            if (operand[0] is '@' or ':' or '$') return operand.Length > 1 && IsWord(operand[1]);
+            if (!jsonRead && operand[0] is '+' or '-') operand = operand[1..].TrimStart();
             var end = 0;
-            while (end < path.Length && IsWord(path[end])) end++;
-            return IsOperandName(path[..end]);
+            while (end < operand.Length && IsWord(operand[end])) end++;
+            if (!IsOperandName(operand[..end]) && (jsonRead || !IsInteger(operand[..end])))
+                return false;
+
+            // A plain XOR operand can have an alias, but an arbitrary run of
+            // words is likely comment prose. Stop at punctuation or FROM.
+            return length != 1 || Regex.IsMatch(operand[end..],
+                @"^\s*(?:(?:AS\s+)?[A-Za-z_][A-Za-z0-9_$]*\s+)?(?:FROM\b|[^\w\s]|\z)",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexBudget.LoadTolerant);
         }
+
+        static bool IsInteger(ReadOnlySpan<char> token) =>
+            !token.IsEmpty && !token.ContainsAnyExceptInRange('0', '9');
 
         static bool IsArrayExpression(ReadOnlySpan<char> before, ReadOnlySpan<char> remaining)
         {
@@ -423,11 +454,11 @@ public static class SqlShapeExtractor
 
     private const string FromKeyword = @"(?<!\bIS\s+(?:NOT\s+)?DISTINCT\s+)\bFROM\b";
 
-    // A MySQL hash comment may look like a PostgreSQL path expression. Two
+    // A MySQL hash comment may look like a PostgreSQL expression. Two
     // outer FROM clauses in one SELECT make either table attribution unsafe.
     private static bool HasAmbiguousHashSource(string sql)
     {
-        // Only recognized path operators keep a hash in the masked projection.
+        // Only recognized infix operators keep a hash in the masked projection.
         if (!sql.Contains('#')) return false;
         const string tokens = @"\[[A-Za-z_][A-Za-z0-9_]*\]|[()]|\b(?:SELECT|JOIN)\b|" + FromKeyword;
         var depth = 0;
