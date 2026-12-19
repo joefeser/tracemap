@@ -919,4 +919,58 @@ describe("TypeScript semantic identity, alias resolution, and overload binding",
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("preserves dependency identity across local augmentations and traces local re-exports of ambiguous barrels", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tracemap-ts-review-round4-"));
+    try {
+      // 1) Local module augmentation (`src/a-aug.d.ts`) must not hijack `node_modules/ext-lib` symbol identity
+      const augRepo = createTsFixtureRepo(root, "dep-aug", {
+        "node_modules/ext-lib/package.json": JSON.stringify({ name: "ext-lib", version: "2.3.4", types: "index.d.ts" }, null, 2),
+        "node_modules/ext-lib/index.d.ts": "export interface ExtThing { id: string; }\n",
+        "src/a-aug.d.ts": [
+          "export {};",
+          'declare module "ext-lib" {',
+          "  interface ExtThing {",
+          "    extra: number;",
+          "  }",
+          "}"
+        ].join("\n"),
+        "src/use.ts": [
+          'import type { ExtThing } from "ext-lib";',
+          "export class LocalImpl implements ExtThing {",
+          "  id = 'a';",
+          "  extra = 1;",
+          "}"
+        ].join("\n")
+      });
+      const augRes = await runTsScan(augRepo, path.join(root, "out-dep-aug"));
+      const implRel = augRes.facts.find(
+        (f) => f.factType === FactTypes.SymbolRelationship && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/use.ts" && f.properties.relationshipKind === "ImplementsInterface"
+      );
+      expect(implRel).toBeDefined();
+      expect(implRel?.properties.targetSymbolId).toBe("typescript package ext-lib 2.3.4 index ExtThing#");
+
+      // 2) Forwarding an ambiguous barrel through `import { work } from "./barrel"; export { work };` must fail closed
+      const fwdRepo = createTsFixtureRepo(root, "forward-ambiguous", {
+        "src/a.ts": "export function work(): number { return 1; }\n",
+        "src/b.ts": "export function work(): number { return 2; }\n",
+        "src/barrel.ts": 'export * from "./a";\nexport * from "./b";\n',
+        "src/forward.ts": 'import { work } from "./barrel";\nexport { work };\n',
+        "src/use.ts": 'import { work } from "./forward";\nexport const out = work();\n'
+      });
+      const fwdRes = await runTsScan(fwdRepo, path.join(root, "out-forward-ambig"));
+      expect(
+        fwdRes.facts.filter(
+          (f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/use.ts" && f.evidence.startLine === 2
+        )
+      ).toHaveLength(0);
+      expect(
+        fwdRes.facts.some(
+          (f) => f.factType === FactTypes.AnalysisGap && f.properties.gapKind === "UnresolvedImportCall" && f.properties.localAlias === "work" && f.properties.reason === "ambiguous-import-alias"
+        )
+      ).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

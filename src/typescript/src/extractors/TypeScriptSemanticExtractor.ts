@@ -938,9 +938,13 @@ function traceAliasSymbol(
         res.targets.forEach(addTarget);
         cyclic = cyclic || res.cyclic;
       } else {
-        const localSym = checker.getAliasedSymbol(symbol);
-        if (localSym && localSym !== symbol && !(localSym.flags & ts.SymbolFlags.Alias) && localSym.declarations?.length) {
-          addTarget(localSym);
+        // Resolve the export specifier's immediate local binding so `import { x } from "./ambig"; export { x };`
+        // traces through the import chain instead of collapsing to TypeScript's recovery target.
+        const localTarget = checker.getExportSpecifierLocalTargetSymbol(decl);
+        if (localTarget && localTarget !== symbol) {
+          const res = resolveExportSymbol(localTarget, checker, compilerOptions, new Set(visited));
+          res.targets.forEach(addTarget);
+          cyclic = cyclic || res.cyclic;
         }
       }
     }

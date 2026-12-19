@@ -1,4 +1,5 @@
 import { compilerText, moduleName } from "./CompilerText";
+import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { PackageIdentity, findNearestPackageIdentity } from "../extractors/PackageJsonExtractor";
@@ -12,16 +13,20 @@ export interface SymbolIdOptions {
 
 export class TypeScriptSymbolIdentityProvider {
   private readonly packageCache = new Map<string, PackageIdentity>();
+  private readonly realRepoPath: string;
 
-  constructor(private readonly repoPath: string) {}
+  constructor(private readonly repoPath: string) {
+    this.realRepoPath = safeRealpath(repoPath);
+  }
 
   async packageFor(filePath: string): Promise<PackageIdentity> {
-    const directory = path.dirname(filePath);
+    const scoped = toRepoScopedPath(this.repoPath, this.realRepoPath, filePath) ?? filePath;
+    const directory = path.dirname(scoped);
     const cached = this.packageCache.get(directory);
     if (cached) {
       return cached;
     }
-    const identity = await findNearestPackageIdentity(this.repoPath, filePath);
+    const identity = await findNearestPackageIdentity(this.repoPath, scoped);
     this.packageCache.set(directory, identity);
     return identity;
   }
@@ -39,11 +44,12 @@ export class TypeScriptSymbolIdentityProvider {
       return this.localSymbolKey(sourceFile, node, name);
     }
     const declaration = selectDeclaration(symbol, node, options);
-    const identityDeclaration = selectIdentityDeclaration(symbol, declaration, this.repoPath);
+    const identityDeclaration = selectIdentityDeclaration(symbol, declaration, this.repoPath, this.realRepoPath);
     const declarationSourceFile = identityDeclaration.getSourceFile();
-    const identitySourceFile = isInsidePath(this.repoPath, declarationSourceFile.fileName) ? declarationSourceFile : sourceFile;
-    const identity = await this.packageFor(identitySourceFile.fileName);
-    const modulePath = normalizePath(path.relative(identity.rootPath, identitySourceFile.fileName).replace(/\.(tsx?|d\.ts)$/, ""));
+    const scopedDeclPath = toRepoScopedPath(this.repoPath, this.realRepoPath, declarationSourceFile.fileName);
+    const identityFilePath = scopedDeclPath ?? (toRepoScopedPath(this.repoPath, this.realRepoPath, sourceFile.fileName) ?? sourceFile.fileName);
+    const identity = await this.packageFor(identityFilePath);
+    const modulePath = normalizePath(path.relative(identity.rootPath, identityFilePath).replace(/\.(tsx?|d\.ts)$/, ""));
     const descriptor = compilerText(this.repoPath, descriptorFor(symbol, checker, declaration, name, options?.resolvedSignature));
     return `typescript package ${identity.name} ${identity.version} ${modulePath} ${descriptor}`;
   }
@@ -56,11 +62,12 @@ export class TypeScriptSymbolIdentityProvider {
   ): Promise<string> {
     const name = moduleName(this.repoPath, symbol.getName()) || fallbackName;
     const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0] ?? node;
-    const identityDeclaration = selectIdentityDeclaration(symbol, declaration, this.repoPath);
+    const identityDeclaration = selectIdentityDeclaration(symbol, declaration, this.repoPath, this.realRepoPath);
     const declarationSourceFile = identityDeclaration.getSourceFile();
-    const identitySourceFile = isInsidePath(this.repoPath, declarationSourceFile.fileName) ? declarationSourceFile : sourceFile;
-    const identity = await this.packageFor(identitySourceFile.fileName);
-    const modulePath = normalizePath(path.relative(identity.rootPath, identitySourceFile.fileName).replace(/\.(tsx?|d\.ts)$/, ""));
+    const scopedDeclPath = toRepoScopedPath(this.repoPath, this.realRepoPath, declarationSourceFile.fileName);
+    const identityFilePath = scopedDeclPath ?? (toRepoScopedPath(this.repoPath, this.realRepoPath, sourceFile.fileName) ?? sourceFile.fileName);
+    const identity = await this.packageFor(identityFilePath);
+    const modulePath = normalizePath(path.relative(identity.rootPath, identityFilePath).replace(/\.(tsx?|d\.ts)$/, ""));
     const qualified = compilerText(this.repoPath, qualifyName(declaration, name));
     return `typescript package ${identity.name} ${identity.version} ${modulePath} ${qualified}(*).`;
   }
@@ -76,19 +83,20 @@ export function localSymbolKey(repoPath: string, sourceFile: ts.SourceFile, node
   return `typescript local ${repoRelative(repoPath, sourceFile.fileName)}:${position.line + 1}:${position.character + 1}:${name}`;
 }
 
-function selectIdentityDeclaration(symbol: ts.Symbol, selectedDeclaration: ts.Node, repoPath: string): ts.Node {
-  const declarations = symbol.declarations ?? [];
-  if (declarations.length <= 1) {
-    return selectedDeclaration;
+function isDependencyFile(fileName: string): boolean {
+  const normalized = normalizePath(fileName);
+  return normalized.includes("/node_modules/") || normalized.startsWith("node_modules/");
+}
+
+function canonicalFromDeclarations(
+  declarations: readonly ts.Declaration[],
+  valueDeclaration: ts.Declaration | undefined,
+  repoPath: string
+): ts.Declaration {
+  if (valueDeclaration && declarations.includes(valueDeclaration)) {
+    return valueDeclaration;
   }
-  const inRepoDeclarations = declarations.filter((decl) => isInsidePath(repoPath, decl.getSourceFile().fileName));
-  if (inRepoDeclarations.length === 0) {
-    return selectedDeclaration;
-  }
-  if (symbol.valueDeclaration && isInsidePath(repoPath, symbol.valueDeclaration.getSourceFile().fileName)) {
-    return symbol.valueDeclaration;
-  }
-  return [...inRepoDeclarations].sort((left, right) => {
+  return [...declarations].sort((left, right) => {
     const leftPath = normalizePath(repoRelative(repoPath, left.getSourceFile().fileName));
     const rightPath = normalizePath(repoRelative(repoPath, right.getSourceFile().fileName));
     if (leftPath !== rightPath) {
@@ -96,6 +104,30 @@ function selectIdentityDeclaration(symbol: ts.Symbol, selectedDeclaration: ts.No
     }
     return left.pos - right.pos;
   })[0];
+}
+
+function selectIdentityDeclaration(
+  symbol: ts.Symbol,
+  selectedDeclaration: ts.Node,
+  repoPath: string,
+  realRepoPath: string
+): ts.Node {
+  const declarations = symbol.declarations ?? [];
+  if (declarations.length <= 1) {
+    return selectedDeclaration;
+  }
+  const inRepoDeclarations = declarations.filter(
+    (decl) => toRepoScopedPath(repoPath, realRepoPath, decl.getSourceFile().fileName) !== null
+  );
+  if (inRepoDeclarations.length === 0) {
+    return selectedDeclaration;
+  }
+  // Never let a local module augmentation hijack an external `node_modules` dependency declaration.
+  const dependencyDeclarations = inRepoDeclarations.filter((decl) => isDependencyFile(decl.getSourceFile().fileName));
+  if (dependencyDeclarations.length > 0) {
+    return canonicalFromDeclarations(dependencyDeclarations, symbol.valueDeclaration, repoPath);
+  }
+  return canonicalFromDeclarations(inRepoDeclarations, symbol.valueDeclaration, repoPath);
 }
 
 function selectDeclaration(symbol: ts.Symbol, fallbackNode: ts.Node, options?: SymbolIdOptions): ts.Node {
@@ -224,8 +256,32 @@ function callableOwnerName(node: ts.Node): string {
   return qualifyName(node, localName);
 }
 
+function safeRealpath(targetPath: string): string {
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
 function isInsidePath(rootPath: string, filePath: string): boolean {
   const root = path.resolve(rootPath);
   const candidate = path.resolve(filePath);
   return candidate === root || candidate.startsWith(root + path.sep);
+}
+
+function toRepoScopedPath(repoPath: string, realRepoPath: string, filePath: string): string | null {
+  const resolvedRoot = path.resolve(repoPath);
+  const resolvedCandidate = path.resolve(filePath);
+  if (isInsidePath(resolvedRoot, resolvedCandidate)) {
+    return resolvedCandidate;
+  }
+  if (isInsidePath(realRepoPath, resolvedCandidate)) {
+    return path.join(resolvedRoot, path.relative(realRepoPath, resolvedCandidate));
+  }
+  const realCandidate = safeRealpath(resolvedCandidate);
+  if (isInsidePath(realRepoPath, realCandidate)) {
+    return path.join(resolvedRoot, path.relative(realRepoPath, realCandidate));
+  }
+  return null;
 }
