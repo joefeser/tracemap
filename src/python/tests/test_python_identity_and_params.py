@@ -1,0 +1,317 @@
+from __future__ import annotations
+
+import inspect
+import sqlite3
+import subprocess
+from pathlib import Path
+
+from tracemap_py.engine import make_options, scan
+
+
+def _git_init(repo: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"],
+        cwd=repo,
+        check=True,
+    )
+
+
+def _write_files(repo: Path, files: dict[str, str]) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    _git_init(repo)
+
+
+def test_tm_py_1_src_and_regular_package_roots_avoid_collisions_and_leading_dots(tmp_path: Path) -> None:
+    for layout, prefix in (("src", "src/"), ("regular", "")):
+        repo = tmp_path / f"repo-{layout}"
+        files = {
+            "pyproject.toml": '[project]\nname = "demo"\nversion = "1.0.0"\n',
+            f"{prefix}demo/__init__.py": "def init_fn() -> int:\n    return 1\n",
+            f"{prefix}demo/alpha/__init__.py": "def init_fn() -> int:\n    return 2\n",
+            f"{prefix}demo/alpha/util.py": "def run() -> int:\n    return 10\n",
+            f"{prefix}demo/beta/__init__.py": "",
+            f"{prefix}demo/beta/util.py": "def run() -> int:\n    return 20\n",
+            f"{prefix}standalone.py": "def run() -> int:\n    return 30\n",
+        }
+        _write_files(repo, files)
+        _, facts = scan(make_options(str(repo), str(tmp_path / f"out-{layout}")))
+
+        by_file = {
+            f.evidence.file_path: f.properties["targetSymbolId"]
+            for f in facts
+            if f.fact_type == "MethodDeclared"
+        }
+        assert by_file[f"{prefix}demo/__init__.py"] == "py:function:demo.init_fn"
+        assert by_file[f"{prefix}demo/alpha/__init__.py"] == "py:function:demo.alpha.init_fn"
+        assert by_file[f"{prefix}demo/alpha/util.py"] == "py:function:demo.alpha.util.run"
+        assert by_file[f"{prefix}demo/beta/util.py"] == "py:function:demo.beta.util.run"
+        assert by_file[f"{prefix}standalone.py"] == "py:function:standalone.run"
+        assert all(":." not in sid for sid in by_file.values())
+
+
+def test_tm_py_1_namespace_packages_src_package_and_ambiguous_roots(tmp_path: Path) -> None:
+    # PEP 420 namespace packages under src/ and flat root
+    ns_src = tmp_path / "ns-src"
+    _write_files(
+        ns_src,
+        {
+            "src/ns/alpha/util.py": "def run() -> int:\n    return 1\n",
+            "src/ns/beta/util.py": "def run() -> int:\n    return 2\n",
+        },
+    )
+    _, ns_src_facts = scan(make_options(str(ns_src), str(tmp_path / "out-ns-src")))
+    ns_ids = {f.evidence.file_path: f.properties["targetSymbolId"] for f in ns_src_facts if f.fact_type == "MethodDeclared"}
+    assert ns_ids == {
+        "src/ns/alpha/util.py": "py:function:ns.alpha.util.run",
+        "src/ns/beta/util.py": "py:function:ns.beta.util.run",
+    }
+
+    # Package literally named `src` (src/__init__.py exists) must not produce leading-dot IDs
+    pkg_src = tmp_path / "pkg-src"
+    _write_files(
+        pkg_src,
+        {
+            "src/__init__.py": "def init_fn() -> int:\n    return 1\n",
+            "src/sub.py": "def run() -> int:\n    return 2\n",
+        },
+    )
+    _, pkg_src_facts = scan(make_options(str(pkg_src), str(tmp_path / "out-pkg-src")))
+    pkg_src_ids = {f.evidence.file_path: f.properties["targetSymbolId"] for f in pkg_src_facts if f.fact_type == "MethodDeclared"}
+    assert pkg_src_ids == {
+        "src/__init__.py": "py:function:src.init_fn",
+        "src/sub.py": "py:function:src.sub.run",
+    }
+
+    # Ambiguous duplicate module across src/demo/util.py and demo/util.py must surface uncertainty
+    ambig = tmp_path / "ambig"
+    _write_files(
+        ambig,
+        {
+            "src/demo/__init__.py": "",
+            "src/demo/util.py": "def run() -> int:\n    return 1\n",
+            "demo/__init__.py": "",
+            "demo/util.py": "def run() -> int:\n    return 2\n",
+        },
+    )
+    _, ambig_facts = scan(make_options(str(ambig), str(tmp_path / "out-ambig")))
+    assert any(
+        f.fact_type == "AnalysisGap"
+        and f.evidence_tier == "Tier4Unknown"
+        and f.properties.get("gapKind") == "PythonAmbiguousModuleRoot"
+        for f in ambig_facts
+    )
+
+    # Root-level __init__.py must avoid leading-dot IDs and surface ambiguity
+    root_init = tmp_path / "root-init"
+    _write_files(root_init, {"__init__.py": "def init_fn() -> int:\n    return 1\n"})
+    _, root_init_facts = scan(make_options(str(root_init), str(tmp_path / "out-root-init")))
+    root_fn = next(f for f in root_init_facts if f.fact_type == "MethodDeclared")
+    assert root_fn.properties["targetSymbolId"] == "py:function:__init__.init_fn"
+    assert ":." not in root_fn.properties["targetSymbolId"]
+    assert any(
+        f.fact_type == "AnalysisGap"
+        and f.evidence_tier == "Tier4Unknown"
+        and f.properties.get("gapKind") == "PythonRootPackageInitAmbiguous"
+        for f in root_init_facts
+    )
+
+
+def test_tm_py_2_tracks_all_parameter_kinds_defaults_receivers_ordinals_and_field_aliases(tmp_path: Path) -> None:
+    source = (
+        "class Box:\n"
+        "    def __init__(self, a: int, /, b: str = 'x', *args: int, flag: bool, opt: str = 'y', **kwargs: object) -> None:\n"
+        "        local_val = 42\n"
+        "        self.a = a\n"
+        "        self.b = b\n"
+        "        self.args = args\n"
+        "        self.flag = flag\n"
+        "        self.opt = opt\n"
+        "        self.kwargs = kwargs\n"
+        "        self.other = local_val\n\n"
+        "    @classmethod\n"
+        "    def build(cls, key: str, /, *, strict: bool = True) -> None:\n"
+        "        pass\n\n"
+        "    @staticmethod\n"
+        "    def helper(first: int, /, second: int = 1) -> int:\n"
+        "        return first + second\n\n"
+        "def standalone_fn(a: int, /, b: str = 'z', *, flag: bool = False) -> None:\n"
+        "    alias_a = a\n"
+        "    alias_flag = flag\n"
+        "    sink(a, b)\n"
+    )
+    # Independent Python runtime inspect.signature oracle
+    ns: dict[str, object] = {}
+    exec(source, ns)
+    oracle_params = list(inspect.signature(ns["Box"].__init__).parameters.values())  # type: ignore[attr-defined]
+
+    repo = tmp_path / "repo-params"
+    _write_files(repo, {"standalone.py": source})
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out-params")))
+
+    init_params = sorted(
+        [f for f in facts if f.fact_type == "ParameterDeclared" and f.source_symbol == "standalone.Box.__init__"],
+        key=lambda f: int(f.properties["parameterOrdinal"]),
+    )
+    assert [f.properties["parameterName"] for f in init_params] == [p.name for p in oracle_params]
+    assert [int(f.properties["parameterOrdinal"]) for f in init_params] == list(range(len(oracle_params)))
+    assert [f.properties["parameterKind"] for f in init_params] == [p.kind.name.lower() for p in oracle_params]
+    assert [f.properties["hasDefault"] for f in init_params] == [
+        "true" if p.default is not inspect.Parameter.empty else "false" for p in oracle_params
+    ]
+    assert [f.properties["isReceiver"] for f in init_params] == ["true", "false", "false", "false", "false", "false", "false"]
+
+    aliases = {
+        f.properties["originSymbol"]: f.properties["originSymbolKind"]
+        for f in facts
+        if f.fact_type == "FieldAlias" and f.source_symbol == "standalone.Box.__init__"
+    }
+    assert aliases == {
+        "a": "parameter",
+        "b": "parameter",
+        "args": "parameter",
+        "flag": "parameter",
+        "opt": "parameter",
+        "kwargs": "parameter",
+        "local_val": "name",
+    }
+
+    # @classmethod receiver vs @staticmethod non-receiver vs top-level function non-receiver
+    cls_params = sorted(
+        [f for f in facts if f.fact_type == "ParameterDeclared" and f.source_symbol == "standalone.Box.build"],
+        key=lambda f: int(f.properties["parameterOrdinal"]),
+    )
+    assert [(f.properties["parameterName"], f.properties["isReceiver"]) for f in cls_params] == [
+        ("cls", "true"),
+        ("key", "false"),
+        ("strict", "false"),
+    ]
+    static_params = sorted(
+        [f for f in facts if f.fact_type == "ParameterDeclared" and f.source_symbol == "standalone.Box.helper"],
+        key=lambda f: int(f.properties["parameterOrdinal"]),
+    )
+    assert [(f.properties["parameterName"], f.properties["isReceiver"]) for f in static_params] == [
+        ("first", "false"),
+        ("second", "false"),
+    ]
+    fn_params = sorted(
+        [f for f in facts if f.fact_type == "ParameterDeclared" and f.source_symbol == "standalone.standalone_fn"],
+        key=lambda f: int(f.properties["parameterOrdinal"]),
+    )
+    assert [(f.properties["parameterName"], f.properties["parameterKind"], f.properties["hasDefault"], f.properties["isReceiver"]) for f in fn_params] == [
+        ("a", "positional_only", "false", "false"),
+        ("b", "positional_or_keyword", "true", "false"),
+        ("flag", "keyword_only", "true", "false"),
+    ]
+    local_aliases = {
+        f.properties["aliasSymbol"]: f.properties["originSymbolKind"]
+        for f in facts
+        if f.fact_type == "LocalAlias" and f.source_symbol == "standalone.standalone_fn"
+    }
+    assert local_aliases == {"alias_a": "parameter", "alias_flag": "parameter"}
+
+
+def test_tm_py_3_lexical_scoping_mixed_nesting_joins_and_shadowing_controls(tmp_path: Path) -> None:
+    source = (
+        "class TopBox:\n"
+        "    pass\n\n"
+        "def step() -> int:\n"
+        "    return 0\n\n"
+        "def outer_one() -> int:\n"
+        "    class LocalBox:\n"
+        "        def tag(self) -> int:\n"
+        "            return 1\n"
+        "    def step() -> int:\n"
+        "        return 1\n"
+        "    box = LocalBox()\n"
+        "    return step() + box.tag()\n\n"
+        "def outer_two() -> int:\n"
+        "    class LocalBox:\n"
+        "        def tag(self) -> int:\n"
+        "            return 2\n"
+        "    def step() -> int:\n"
+        "        return 2\n"
+        "    box = LocalBox()\n"
+        "    return step() + box.tag()\n\n"
+        "class Service:\n"
+        "    def make(self) -> int:\n"
+        "        class LocalBox:\n"
+        "            def build(self) -> int:\n"
+        "                def inner() -> int:\n"
+        "                    return 3\n"
+        "                return inner()\n"
+        "        return LocalBox().build()\n\n"
+        "def calls_module_step() -> int:\n"
+        "    return step()\n\n"
+        "def param_shadows_step(step) -> int:\n"
+        "    return step()\n\n"
+        "def local_shadows_step() -> int:\n"
+        "    step = get_other()\n"
+        "    return step()\n\n"
+        "def conditional_redef(flag: bool) -> int:\n"
+        "    if flag:\n"
+        "        def step() -> int:\n"
+        "            return 10\n"
+        "    else:\n"
+        "        def step() -> int:\n"
+        "            return 20\n"
+        "    return step()\n"
+    )
+    # Independent Python runtime __qualname__ oracle
+    ns: dict[str, object] = {}
+    exec(source, ns)
+    assert ns["TopBox"].__qualname__ == "TopBox"  # type: ignore[attr-defined]
+    assert ns["Service"].make.__qualname__ == "Service.make"  # type: ignore[attr-defined]
+
+    repo = tmp_path / "repo-locals"
+    _write_files(repo, {"standalone.py": source})
+    out = tmp_path / "out-locals"
+    _, facts = scan(make_options(str(repo), str(out)))
+
+    # Module-level IDs preserved unchanged
+    type_ids = {f.properties["targetSymbolId"] for f in facts if f.fact_type == "TypeDeclared"}
+    method_ids = {f.properties["targetSymbolId"] for f in facts if f.fact_type == "MethodDeclared"}
+    assert "py:class:standalone.TopBox" in type_ids
+    assert "py:function:standalone.step" in method_ids
+    assert "py:function:standalone.Service.make" in method_ids
+
+    # Local classes and functions include enclosing lexical owners matching PEP 3155 __qualname__
+    assert "py:class:standalone.outer_one.<locals>.LocalBox" in type_ids
+    assert "py:class:standalone.outer_two.<locals>.LocalBox" in type_ids
+    assert "py:class:standalone.Service.make.<locals>.LocalBox" in type_ids
+    assert "py:function:standalone.outer_one.<locals>.step" in method_ids
+    assert "py:function:standalone.outer_two.<locals>.step" in method_ids
+    assert "py:function:standalone.outer_one.<locals>.LocalBox.tag" in method_ids
+    assert "py:function:standalone.outer_two.<locals>.LocalBox.tag" in method_ids
+    assert "py:function:standalone.Service.make.<locals>.LocalBox.build.<locals>.inner" in method_ids
+
+    # Call joins respect lexical scoping and shadowing controls
+    call_edges = [f for f in facts if f.fact_type == "CallEdge"]
+    call_from = lambda src, callee: next(f for f in call_edges if f.source_symbol == src and f.contract_element == callee)
+
+    assert call_from("standalone.outer_one", "step").properties.get("targetSymbolId") == "py:function:standalone.outer_one.<locals>.step"
+    assert call_from("standalone.outer_two", "step").properties.get("targetSymbolId") == "py:function:standalone.outer_two.<locals>.step"
+    assert call_from("standalone.outer_one", "LocalBox").properties.get("targetSymbolId") == "py:class:standalone.outer_one.<locals>.LocalBox"
+    assert call_from("standalone.outer_two", "LocalBox").properties.get("targetSymbolId") == "py:class:standalone.outer_two.<locals>.LocalBox"
+    assert call_from("standalone.Service.make.<locals>.LocalBox.build", "inner").properties.get("targetSymbolId") == "py:function:standalone.Service.make.<locals>.LocalBox.build.<locals>.inner"
+    assert call_from("standalone.calls_module_step", "step").properties.get("targetSymbolId") == "py:function:standalone.step"
+    # Shadowed by parameter or local variable must NOT falsely join module-level step
+    assert "targetSymbolId" not in call_from("standalone.param_shadows_step", "step").properties
+    assert "targetSymbolId" not in call_from("standalone.local_shadows_step", "step").properties
+    assert "targetSymbolId" not in call_from("standalone.conditional_redef", "step").properties
+
+    # Verify SQLite persisted symbol joins
+    with sqlite3.connect(out / "index.sqlite") as con:
+        occ_kinds = {
+            row[0]
+            for row in con.execute(
+                "select occurrence_kind from symbol_occurrences where symbol_id = ?",
+                ("py:function:standalone.outer_one.<locals>.step",),
+            )
+        }
+        assert {"MethodDeclared", "CallEdge"} <= occ_kinds
