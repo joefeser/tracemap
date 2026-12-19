@@ -381,6 +381,41 @@ public sealed class OpenGenericStaticDispatchTests
     }
 
     [Fact]
+    public void Non_generic_service_registered_with_closed_open_generic_implementation_retains_candidate_context()
+    {
+        var workerInterfaceTypeId = $"csharp type {Uri.EscapeDataString("Sample@1.0.0.0")} {Uri.EscapeDataString("Demo.IWorker")}";
+        var openWorkerImplTypeId = $"csharp type {Uri.EscapeDataString("Sample@1.0.0.0")} {Uri.EscapeDataString("Demo.GenericWorker<T>")}";
+        var workerMethodId = $"csharp method v3 {Uri.EscapeDataString(workerInterfaceTypeId)} Run`0()->void";
+        var implMethodId = $"csharp method v3 {Uri.EscapeDataString(openWorkerImplTypeId)} Run`0()->void";
+
+        var nodes = new Dictionary<string, StaticDispatchCandidateNode>(StringComparer.Ordinal)
+        {
+            ["node:iface-worker"] = new("node:iface-worker", "Method", "global::Demo.IWorker.Run()", "src:1", "app", "abc1234", "Sample.cs", 3, 3),
+            ["node:impl-worker"] = new("node:impl-worker", "Method", "global::Demo.GenericWorker<T>.Run()", "src:1", "app", "abc1234", "Sample.cs", 8, 8)
+        };
+
+        var relationships = new[]
+        {
+            new StaticDispatchRelationshipEdge(
+                "edge:impl-worker", "implements", "ImplementsInterfaceMember", "node:impl-worker", "node:iface-worker",
+                EvidenceTiers.Tier1Semantic, ["fact:impl-worker"], ["edge:impl-worker"], "Sample.cs", 8, 8,
+                openWorkerImplTypeId, workerInterfaceTypeId, implMethodId, workerMethodId, "csharp-semantic/0.25.0")
+        };
+
+        var registration = new StaticDispatchRegistrationFact(
+            "fact:reg-worker-int", "src:1", "app", "global::Demo.IWorker", "global::Demo.GenericWorker<int>",
+            workerInterfaceTypeId, openWorkerImplTypeId, "Scoped", StaticDispatchRegistrationShapes.ClosedTypePair,
+            EvidenceTiers.Tier1Semantic, RuleIds.CSharpSemanticRuntimeEvidence, "Startup.cs", 12, 12, "abc1234", "csharp-semantic/0.25.0");
+
+        var result = StaticDispatchCandidateBuilder.Build(nodes, relationships, registrations: [registration]);
+
+        var candidate = Assert.Single(result.Edges, e => e.AbstractionSymbolId == "node:iface-worker" && e.CandidateSymbolId == "node:impl-worker");
+        Assert.Equal(StaticDispatchRegistrationContexts.Candidate, candidate.RegistrationContext);
+        Assert.Contains("fact:reg-worker-int", candidate.SupportingRegistrationFactIds);
+        Assert.DoesNotContain(result.Gaps, g => g.GapKind == "RegistrationCompatibilityUnproven");
+    }
+
+    [Fact]
     public void Reverse_impact_open_declaration_seed_preserves_id_connected_hops_while_constructed_seed_preserves_raw_endpoint()
     {
         const string source = """

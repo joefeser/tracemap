@@ -1288,19 +1288,24 @@ internal static class StaticDispatchCandidateBuilder
 
         var normalizedOpenService = NormalizeDisplayName(openServiceType);
         var normalizedConcreteService = NormalizeDisplayName(concreteServiceType);
-        if (!TryExtractDisplayGenericArgs(normalizedOpenService, out var openServiceArgs)
-            || !TryExtractDisplayGenericArgs(normalizedConcreteService, out var concreteServiceArgs)
-            || openServiceArgs.Count != concreteServiceArgs.Count)
-        {
-            return false;
-        }
-
         var bindings = new Dictionary<string, string>(StringComparer.Ordinal);
-        for (var i = 0; i < openServiceArgs.Count; i++)
+        var openServiceIsGeneric = ContainsGenericArguments(normalizedOpenService);
+        var concreteServiceIsGeneric = ContainsGenericArguments(normalizedConcreteService);
+        if (openServiceIsGeneric || concreteServiceIsGeneric)
         {
-            if (!TryUnifyDisplayArg(openServiceArgs[i], concreteServiceArgs[i], bindings))
+            if (!TryExtractDisplayGenericArgs(normalizedOpenService, out var openServiceArgs)
+                || !TryExtractDisplayGenericArgs(normalizedConcreteService, out var concreteServiceArgs)
+                || openServiceArgs.Count != concreteServiceArgs.Count)
             {
                 return false;
+            }
+
+            for (var i = 0; i < openServiceArgs.Count; i++)
+            {
+                if (!TryUnifyDisplayArg(openServiceArgs[i], concreteServiceArgs[i], bindings))
+                {
+                    return false;
+                }
             }
         }
 
