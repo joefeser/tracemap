@@ -245,13 +245,16 @@ public static class SqlShapeExtractor
 
         var result = new StringBuilder(text.Length);
         var arrayDepth = 0;
+        // Retain one significant token across whitespace and comments instead
+        // of rescanning the accumulated prefix for every operator.
+        ReadOnlySpan<char> previous = default;
         for (var i = 0; i < text.Length; i++)
         {
             var c = text[i];
             var next = i + 1 < text.Length ? text[i + 1] : '\0';
             // Treat hash comments conservatively. SQL Server #temp objects remain
             // unsupported and must not turn the next line into a table name.
-            if ((c == '-' && next == '-') || (c == '#' && !IsJsonPathOperator(text, i)))
+            if ((c == '-' && next == '-') || (c == '#' && !IsJsonPathOperator(previous, text.AsSpan(i))))
             {
                 while (i < text.Length && text[i] is not ('\r' or '\n')) i++;
                 result.Append(c == '#' ? '?' : ' ');
@@ -277,6 +280,7 @@ public static class SqlShapeExtractor
                 if (end == text.Length || text[end] != '$')
                 {
                     result.Append(c);
+                    previous = text.AsSpan(i, 1);
                     continue;
                 }
                 var tag = text[i..(end + 1)];
@@ -284,17 +288,20 @@ public static class SqlShapeExtractor
                 if (close < 0) return string.Empty;
                 i = close + tag.Length - 1;
                 result.Append('?');
+                previous = "?";
             }
-            else if (c == '[' && (arrayDepth > 0 || IsArrayExpression(text, i)))
+            else if (c == '[' && (arrayDepth > 0 || IsArrayExpression(previous, text.AsSpan(i + 1))))
             {
                 // ARRAY constructors and subscripts can contain strings. Read
                 // their contents normally, including brackets inside literals.
                 result.Append('(');
+                previous = "(";
                 arrayDepth++;
             }
             else if (c == ']' && arrayDepth > 0)
             {
                 result.Append(')');
+                previous = ")";
                 arrayDepth--;
             }
             else if (c is '\'' or '"' or '[' or '`')
@@ -322,19 +329,26 @@ public static class SqlShapeExtractor
                     result.Append('[').Append(component).Append(']');
                 else
                     result.Append('?');
+                previous = "?";
+            }
+            else if (IsWord(c))
+            {
+                var start = i;
+                while (i + 1 < text.Length && IsWord(text[i + 1])) i++;
+                previous = text.AsSpan(start, i - start + 1);
+                result.Append(previous);
             }
             else
             {
                 result.Append(c);
+                if (!char.IsWhiteSpace(c)) previous = text.AsSpan(i, 1);
             }
         }
         return result.ToString();
 
-        static bool IsJsonPathOperator(string sql, int index)
+        static bool IsJsonPathOperator(ReadOnlySpan<char> before, ReadOnlySpan<char> remaining)
         {
-            var remaining = sql.AsSpan(index);
-            if (!remaining.StartsWith("#>", StringComparison.Ordinal)
-                || !EndsExpression(sql.AsSpan(0, index).TrimEnd()))
+            if (!remaining.StartsWith("#>", StringComparison.Ordinal) || !EndsExpression(before))
                 return false;
 
             var length = remaining.StartsWith("#>>", StringComparison.Ordinal) ? 3 : 2;
@@ -347,27 +361,19 @@ public static class SqlShapeExtractor
             return IsOperandName(path[..end]);
         }
 
-        static bool IsArrayExpression(string sql, int bracket)
+        static bool IsArrayExpression(ReadOnlySpan<char> before, ReadOnlySpan<char> remaining)
         {
-            var before = sql.AsSpan(0, bracket).TrimEnd();
-            if (before.EndsWith("ARRAY", StringComparison.OrdinalIgnoreCase)
-                && (before.Length == 5 || !IsWord(before[^6])))
+            if (before.Equals("ARRAY", StringComparison.OrdinalIgnoreCase))
                 return true;
 
             // Keep bracketed SQL Server names and aliases on the identifier path.
-            var subscript = sql.AsSpan(bracket + 1).TrimStart();
+            var subscript = remaining.TrimStart();
             return !subscript.IsEmpty && (subscript[0] == '\'' || char.IsAsciiDigit(subscript[0]))
                 && EndsExpression(before);
         }
 
-        static bool EndsExpression(ReadOnlySpan<char> before)
-        {
-            if (before.IsEmpty) return false;
-            if (before[^1] is ')' or ']' or '"' or '\'') return true;
-            var start = before.Length;
-            while (start > 0 && IsWord(before[start - 1])) start--;
-            return IsOperandName(before[start..]);
-        }
+        static bool EndsExpression(ReadOnlySpan<char> token) =>
+            token is ")" or "?" || IsOperandName(token);
 
         static bool IsOperandName(ReadOnlySpan<char> word)
         {
@@ -396,13 +402,42 @@ public static class SqlShapeExtractor
         return Unique(TableNameCandidates(sql, operation).Select(CleanIdentifier));
     }
 
+    private const string FromKeyword = @"(?<!\bIS\s+(?:NOT\s+)?DISTINCT\s+)\bFROM\b";
+
+    // A MySQL hash comment may look like a PostgreSQL path expression. Two
+    // outer FROM clauses in one SELECT make either table attribution unsafe.
+    private static bool HasAmbiguousHashSource(string sql)
+    {
+        if (!sql.Contains("#>", StringComparison.Ordinal)) return false;
+        const string tokens = @"\[[A-Za-z_][A-Za-z0-9_]*\]|[()]|\bSELECT\b|" + FromKeyword;
+        var depth = 0;
+        var seenFrom = false;
+        foreach (var match in Regex.EnumerateMatches(sql, tokens, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, RegexBudget.LoadTolerant))
+        {
+            var c = sql[match.Index];
+            if (c == '(') depth++;
+            else if (c == ')') depth = Math.Max(0, depth - 1);
+            else if (depth == 0 && c != '[')
+            {
+                if (c is 'F' or 'f')
+                {
+                    if (seenFrom) return true;
+                    seenFrom = true;
+                }
+                else seenFrom = false;
+            }
+        }
+        return false;
+    }
+
     private static IReadOnlyList<string> TableNameCandidates(string sql, string operation)
     {
         var candidates = new List<string>();
         switch (operation)
         {
             case "SELECT":
-                candidates.AddRange(TopLevelMatches(sql, @"(?<!\bIS\s+(?:NOT\s+)?DISTINCT\s+)\bFROM\s+" + SelectTable));
+                if (HasAmbiguousHashSource(sql)) return [];
+                candidates.AddRange(TopLevelMatches(sql, FromKeyword + @"\s+" + SelectTable));
                 candidates.AddRange(TopLevelMatches(sql, @"\bJOIN\s+" + SelectTable));
                 break;
             case "INSERT":
