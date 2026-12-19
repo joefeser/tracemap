@@ -244,13 +244,14 @@ public static class SqlShapeExtractor
             return normalized;
 
         var result = new StringBuilder(text.Length);
+        var arrayDepth = 0;
         for (var i = 0; i < text.Length; i++)
         {
             var c = text[i];
             var next = i + 1 < text.Length ? text[i + 1] : '\0';
             // Treat hash comments conservatively. SQL Server #temp objects remain
             // unsupported and must not turn the next line into a table name.
-            if ((c == '-' && next == '-') || c == '#')
+            if ((c == '-' && next == '-') || (c == '#' && !IsJsonPathOperator(text.AsSpan(i))))
             {
                 while (i < text.Length && text[i] is not ('\r' or '\n')) i++;
                 result.Append(c == '#' ? '?' : ' ');
@@ -284,13 +285,33 @@ public static class SqlShapeExtractor
                 i = close + tag.Length - 1;
                 result.Append('?');
             }
+            else if (c == '[' && (arrayDepth > 0 || IsArrayConstructor(text, i)))
+            {
+                // PostgreSQL ARRAY[...] is an expression. Process strings inside
+                // it normally, including any closing brackets in literal values.
+                result.Append('(');
+                arrayDepth++;
+            }
+            else if (c == ']' && arrayDepth > 0)
+            {
+                result.Append(')');
+                arrayDepth--;
+            }
             else if (c is '\'' or '"' or '[' or '`')
             {
                 var delimiter = c == '[' ? ']' : c;
                 var start = ++i;
                 for (; i < text.Length; i++)
                 {
-                    if (c != '[' && text[i] == '\\') { i++; continue; }
+                    // A backslash before a quote may or may not escape it.
+                    // Preserve already visible tables and stop before uncertain SQL.
+                    if (c != '[' && text[i] == '\\' && i + 1 < text.Length)
+                    {
+                        if (text[i + 1] == delimiter) return result.Append('?').ToString();
+                        if (text[i + 1] == '\\') i++;
+                        continue;
+                    }
+                    if (c == '[' && text[i] is '\'' or '"') return result.Append('?').ToString();
                     if (text[i] != delimiter) continue;
                     if (i + 1 == text.Length || text[i + 1] != delimiter) break;
                     i++;
@@ -308,6 +329,20 @@ public static class SqlShapeExtractor
             }
         }
         return result.ToString();
+
+        static bool IsJsonPathOperator(ReadOnlySpan<char> remaining)
+        {
+            var length = remaining.StartsWith("#>>", StringComparison.Ordinal) ? 3 : 2;
+            return remaining.StartsWith("#>", StringComparison.Ordinal)
+                && remaining[length..].TrimStart().StartsWith("'{", StringComparison.Ordinal);
+        }
+
+        static bool IsArrayConstructor(string sql, int bracket)
+        {
+            var before = sql.AsSpan(0, bracket).TrimEnd();
+            return before.EndsWith("ARRAY", StringComparison.OrdinalIgnoreCase)
+                && (before.Length == 5 || !IsWord(before[^6]));
+        }
 
         static bool IsWord(char c) => char.IsLetterOrDigit(c) || c is '_' or '$';
     }
@@ -327,7 +362,7 @@ public static class SqlShapeExtractor
         switch (operation)
         {
             case "SELECT":
-                candidates.AddRange(TopLevelMatches(sql, @"\bFROM\s+" + QualifiedTable + @"(?!\s*\()"));
+                candidates.AddRange(TopLevelMatches(sql, @"(?<!\bIS\s+(?:NOT\s+)?DISTINCT\s+)\bFROM\s+" + QualifiedTable + @"(?!\s*\()"));
                 candidates.AddRange(TopLevelMatches(sql, @"\bJOIN\s+" + QualifiedTable + @"(?!\s*\()"));
                 break;
             case "INSERT":

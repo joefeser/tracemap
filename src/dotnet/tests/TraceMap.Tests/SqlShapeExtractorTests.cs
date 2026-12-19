@@ -6,6 +6,27 @@ namespace TraceMap.Tests;
 public sealed class SqlShapeExtractorTests
 {
     [Theory]
+    [InlineData("SELECT ARRAY['x] FROM \"Fake\" --'] FROM \"Real\"", "Real")]
+    [InlineData("SELECT payload #>> '{key}' FROM Events", "Events")]
+    [InlineData("SELECT payload #> '{key}' FROM \"Events\"", "Events")]
+    [InlineData("SELECT * FROM \"Users\" WHERE a IS DISTINCT FROM \"Secret\"", "Users")]
+    [InlineData("SELECT * FROM \"Users\" WHERE a IS NOT DISTINCT /* comment */ FROM [Secret]", "Users")]
+    [InlineData("SELECT a IS DISTINCT FROM \"Secret\" FROM [Real]", "Real")]
+    [InlineData("SELECT 'C:\\', ' FROM [Secret] --' FROM [Real]", null)]
+    [InlineData("SELECT 'C:\\', ' FROM [Secret] --' FROM [Real]\n JOIN [Decoy] ON 1=1", null)]
+    public void Table_positions_exclude_expression_operands_and_ambiguous_literal_contents(string sql, string? expected)
+    {
+        var shape = SqlShapeExtractor.QueryShape(sql);
+        Assert.Equal(FactFactory.Hash(SqlShapeExtractor.NormalizeSql(sql), 32), shape.QueryShapeHash);
+        if (expected is null)
+            Assert.Empty(shape.TableNames);
+        else
+            Assert.Equal(expected, Assert.Single(shape.TableNames));
+        SqlShapeExtractor.TryPrimaryTableIdentity(sql, out var primary);
+        Assert.Equal(expected, primary);
+    }
+
+    [Theory]
     [InlineData("SELECT id FROM [dbo].[Orders]", "dbo.Orders")]
     [InlineData("SELECT id FROM \"App\".\"Orders\"", "App.Orders")]
     [InlineData("SELECT id FROM `App`.`Orders`", "App.Orders")]
