@@ -61,6 +61,7 @@ public static class CSharpSymbolIdentityProvider
         var declaration = symbol switch
         {
             IMethodSymbol method => (method.ReducedFrom ?? method).OriginalDefinition,
+            IFieldSymbol field => (field.CorrespondingTupleField ?? field).OriginalDefinition,
             _ => symbol.OriginalDefinition
         };
         return TryCreate(declaration);
@@ -90,7 +91,7 @@ public static class CSharpSymbolIdentityProvider
         return $"csharp type {Escape(AssemblyKey(definition.ContainingAssembly))} {Escape(definition.ToDisplayString(DisplayFormat))}";
     }
 
-    private static string CreateMethodContainingTypeId(INamedTypeSymbol type)
+    private static string CreateMemberContainingTypeId(INamedTypeSymbol type)
     {
         if (type.IsUnboundGenericType || SymbolEqualityComparer.Default.Equals(type, type.OriginalDefinition))
         {
@@ -108,7 +109,7 @@ public static class CSharpSymbolIdentityProvider
         // overloads such as Box<int>.Take(T) and Box<int>.Take(int) stay disjoint.
         method = method.ConstructedFrom;
         var definition = method.OriginalDefinition;
-        var containingTypeId = method.ContainingType is null ? string.Empty : CreateMethodContainingTypeId(method.ContainingType);
+        var containingTypeId = method.ContainingType is null ? string.Empty : CreateMemberContainingTypeId(method.ContainingType);
         var parameterTypes = string.Join(",", definition.Parameters.Select(parameter => $"{parameter.RefKind}:{TypeKey(parameter.Type)}"));
         var returnType = definition.ReturnsVoid ? "void" : TypeKey(definition.ReturnType);
         return FormattableString.Invariant($"csharp method v3 {Escape(containingTypeId)} {Escape(definition.MetadataName)}`{definition.Arity}({Escape(parameterTypes)})->{Escape(returnType)}");
@@ -116,39 +117,61 @@ public static class CSharpSymbolIdentityProvider
 
     private static string? TryCreateDeclarationSymbolId(ISymbol symbol, string symbolId)
     {
-        if (symbol is not IMethodSymbol method)
+        string? declarationId = symbol switch
         {
-            return null;
-        }
+            IMethodSymbol method => TryCreateMethodDeclarationId(method),
+            IPropertySymbol property => TryCreateMemberDeclarationId(property, property.OriginalDefinition, CreatePropertyId),
+            IFieldSymbol field => TryCreateFieldDeclarationId(field),
+            IEventSymbol eventSymbol => TryCreateMemberDeclarationId(eventSymbol, eventSymbol.OriginalDefinition, CreateEventId),
+            _ => null
+        };
 
+        return string.IsNullOrWhiteSpace(declarationId) || string.Equals(declarationId, symbolId, StringComparison.Ordinal)
+            ? null
+            : declarationId;
+    }
+
+    private static string? TryCreateMethodDeclarationId(IMethodSymbol method)
+    {
         var normalized = (method.ReducedFrom ?? method).ConstructedFrom;
         var original = normalized.OriginalDefinition;
-        if (SymbolEqualityComparer.Default.Equals(normalized, original))
-        {
-            return null;
-        }
+        return SymbolEqualityComparer.Default.Equals(normalized, original) ? null : CreateMethodId(original);
+    }
 
-        var declarationId = CreateMethodId(original);
-        return string.Equals(declarationId, symbolId, StringComparison.Ordinal) ? null : declarationId;
+    private static string? TryCreateFieldDeclarationId(IFieldSymbol field)
+    {
+        var normalized = field.CorrespondingTupleField ?? field;
+        var original = normalized.OriginalDefinition;
+        return SymbolEqualityComparer.Default.Equals(normalized, original) ? null : CreateFieldId(original);
+    }
+
+    private static string? TryCreateMemberDeclarationId<TSymbol>(TSymbol member, TSymbol original, Func<TSymbol, string> createId)
+        where TSymbol : ISymbol
+    {
+        return SymbolEqualityComparer.Default.Equals(member, original) ? null : createId(original);
     }
 
     private static string CreatePropertyId(IPropertySymbol property)
     {
-        var containingTypeId = property.ContainingType is null ? string.Empty : CreateNamedTypeId(property.ContainingType);
-        var parameterTypes = string.Join(",", property.Parameters.Select(parameter => TypeKey(parameter.Type)));
-        return $"csharp property {Escape(containingTypeId)} {Escape(property.MetadataName)}({Escape(parameterTypes)}):{Escape(TypeKey(property.Type))}";
+        var definition = property.OriginalDefinition;
+        var containingTypeId = property.ContainingType is null ? string.Empty : CreateMemberContainingTypeId(property.ContainingType);
+        var parameterTypes = string.Join(",", definition.Parameters.Select(parameter => $"{parameter.RefKind}:{TypeKey(parameter.Type)}"));
+        return $"csharp property v2 {Escape(containingTypeId)} {Escape(definition.MetadataName)}({Escape(parameterTypes)}):{Escape(TypeKey(definition.Type))}";
     }
 
     private static string CreateFieldId(IFieldSymbol field)
     {
-        var containingTypeId = field.ContainingType is null ? string.Empty : CreateNamedTypeId(field.ContainingType);
-        return $"csharp field {Escape(containingTypeId)} {Escape(field.MetadataName)}:{Escape(TypeKey(field.Type))}";
+        field = field.CorrespondingTupleField ?? field;
+        var definition = field.OriginalDefinition;
+        var containingTypeId = field.ContainingType is null ? string.Empty : CreateMemberContainingTypeId(field.ContainingType);
+        return $"csharp field v2 {Escape(containingTypeId)} {Escape(definition.MetadataName)}:{Escape(TypeKey(definition.Type))}";
     }
 
     private static string CreateEventId(IEventSymbol eventSymbol)
     {
-        var containingTypeId = eventSymbol.ContainingType is null ? string.Empty : CreateNamedTypeId(eventSymbol.ContainingType);
-        return $"csharp event {Escape(containingTypeId)} {Escape(eventSymbol.MetadataName)}:{Escape(TypeKey(eventSymbol.Type))}";
+        var definition = eventSymbol.OriginalDefinition;
+        var containingTypeId = eventSymbol.ContainingType is null ? string.Empty : CreateMemberContainingTypeId(eventSymbol.ContainingType);
+        return $"csharp event v2 {Escape(containingTypeId)} {Escape(definition.MetadataName)}:{Escape(TypeKey(definition.Type))}";
     }
 
     private static string CreateParameterId(IParameterSymbol parameter)
@@ -194,21 +217,74 @@ public static class CSharpSymbolIdentityProvider
         return containing is null ? null : CreateSymbolId(containing);
     }
 
-    private static string TypeKey(ITypeSymbol type)
+    private static string TypeKey(ITypeSymbol type) => TypeKey(type, includeTypeParameterOwner: false);
+
+    private static string TypeKey(ITypeSymbol type, bool includeTypeParameterOwner)
     {
         return type switch
         {
-            IArrayTypeSymbol array => $"{TypeKey(array.ElementType)}[{new string(',', Math.Max(0, array.Rank - 1))}]",
-            IPointerTypeSymbol pointer => $"{TypeKey(pointer.PointedAtType)}*",
-            ITypeParameterSymbol typeParameter => $"typeParameter:{typeParameter.Ordinal}:{typeParameter.Name}",
+            IArrayTypeSymbol array => $"{TypeKey(array.ElementType, includeTypeParameterOwner)}[{new string(',', Math.Max(0, array.Rank - 1))}]",
+            IPointerTypeSymbol pointer => $"{TypeKey(pointer.PointedAtType, includeTypeParameterOwner)}*",
+            ITypeParameterSymbol typeParameter => FormatTypeParameterKey(typeParameter, includeTypeParameterOwner),
             INamedTypeSymbol named when named.IsGenericType =>
-                $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{FormatConstructedTypeName(named)}",
+                $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{FormatConstructedTypeName(named, includeTypeParameterOwner)}",
             INamedTypeSymbol named => $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{named.OriginalDefinition.ToDisplayString(DisplayFormat)}",
             _ => type.ToDisplayString(DisplayFormat)
         };
     }
 
-    private static string FormatConstructedTypeName(INamedTypeSymbol named)
+    private static string FormatTypeParameterKey(ITypeParameterSymbol typeParameter, bool includeTypeParameterOwner)
+    {
+        var kind = typeParameter.TypeParameterKind switch
+        {
+            TypeParameterKind.Method => "method",
+            TypeParameterKind.Type => "type",
+            TypeParameterKind.Cref => "cref",
+            _ => typeParameter.TypeParameterKind.ToString().ToLowerInvariant()
+        };
+        var ordinal = typeParameter.Ordinal;
+        if (typeParameter.TypeParameterKind == TypeParameterKind.Type)
+        {
+            for (var enclosing = typeParameter.DeclaringType?.ContainingType; enclosing is not null; enclosing = enclosing.ContainingType)
+            {
+                ordinal += enclosing.Arity;
+            }
+        }
+        else if (typeParameter.TypeParameterKind == TypeParameterKind.Method)
+        {
+            for (var enclosing = typeParameter.DeclaringMethod?.ContainingSymbol as IMethodSymbol; enclosing is not null; enclosing = enclosing.ContainingSymbol as IMethodSymbol)
+            {
+                ordinal += enclosing.Arity;
+            }
+        }
+
+        var key = $"typeParameter:{kind}:{ordinal}:{typeParameter.Name}";
+        return includeTypeParameterOwner
+            ? $"{key}@{Escape(FormatTypeParameterOwnerKey(typeParameter))}"
+            : key;
+    }
+
+    private static string FormatTypeParameterOwnerKey(ITypeParameterSymbol typeParameter)
+    {
+        if (typeParameter.DeclaringMethod is { } declaringMethod)
+        {
+            var definition = (declaringMethod.ReducedFrom ?? declaringMethod).OriginalDefinition;
+            var ownerType = definition.ContainingType is null
+                ? AssemblyKey(definition.ContainingAssembly)
+                : $"{AssemblyKey(definition.ContainingType.OriginalDefinition.ContainingAssembly)}:{definition.ContainingType.OriginalDefinition.ToDisplayString(DisplayFormat)}";
+            return FormattableString.Invariant($"{ownerType}.{definition.MetadataName}`{definition.Arity}({definition.Parameters.Length})");
+        }
+
+        if (typeParameter.DeclaringType is { } declaringType)
+        {
+            var definition = declaringType.OriginalDefinition;
+            return $"{AssemblyKey(definition.ContainingAssembly)}:{definition.ToDisplayString(DisplayFormat)}";
+        }
+
+        return typeParameter.TypeParameterKind.ToString().ToLowerInvariant();
+    }
+
+    private static string FormatConstructedTypeName(INamedTypeSymbol named, bool includeTypeParameterOwner = true)
     {
         if (named.IsTupleType && named.TupleUnderlyingType is { } underlying)
         {
@@ -233,7 +309,7 @@ public static class CSharpSymbolIdentityProvider
             {
                 var args = isUnbound || level.IsUnboundGenericType
                     ? "<>"
-                    : $"<{string.Join(",", level.TypeArguments.Select(TypeKey))}>";
+                    : $"<{string.Join(",", level.TypeArguments.Select(arg => TypeKey(arg, includeTypeParameterOwner)))}>";
                 parts.Add($"{name}{args}");
             }
             else

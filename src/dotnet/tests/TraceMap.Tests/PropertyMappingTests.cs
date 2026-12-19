@@ -11,12 +11,12 @@ public sealed class PropertyMappingTests
     private static readonly HashSet<string> FactPropertySchema = new(StringComparer.Ordinal)
     {
         "containerMethodAssemblyName", "containerMethodAssemblyVersion", "containerMethodContainingSymbolId",
-        "containerMethodSymbolId", "containerMethodSymbolKind", "coverageLabel", "direction", "limitations",
+        "containerMethodDeclarationSymbolId", "containerMethodSymbolId", "containerMethodSymbolKind", "coverageLabel", "direction", "limitations",
         "mappingShape", "sanitization", "sourcePropertyAssemblyName", "sourcePropertyAssemblyVersion",
-        "sourcePropertyContainingSymbolId", "sourcePropertySymbolId", "sourcePropertySymbolKind",
+        "sourcePropertyContainingSymbolId", "sourcePropertyDeclarationSymbolId", "sourcePropertySymbolId", "sourcePropertySymbolKind",
         "sourceTypeAssemblyName", "sourceTypeAssemblyVersion", "sourceTypeContainingSymbolId",
         "sourceTypeSymbolId", "sourceTypeSymbolKind", "targetPropertyAssemblyName", "targetPropertyAssemblyVersion",
-        "targetPropertyContainingSymbolId", "targetPropertySymbolId", "targetPropertySymbolKind",
+        "targetPropertyContainingSymbolId", "targetPropertyDeclarationSymbolId", "targetPropertySymbolId", "targetPropertySymbolKind",
         "targetTypeAssemblyName", "targetTypeAssemblyVersion", "targetTypeContainingSymbolId",
         "targetTypeSymbolId", "targetTypeSymbolKind"
     };
@@ -25,11 +25,11 @@ public sealed class PropertyMappingTests
     {
         "coverageEffect", "coverageLabel", "gapKind", "limitations", "occurrenceCount", "sanitization",
         "shapeState", "suppressedFactCount", "suppressedGapCount",
-        "scopeAssemblyName", "scopeAssemblyVersion", "scopeContainingSymbolId", "scopeSymbolId", "scopeSymbolKind",
+        "scopeAssemblyName", "scopeAssemblyVersion", "scopeContainingSymbolId", "scopeDeclarationSymbolId", "scopeSymbolId", "scopeSymbolKind",
         "sourceEndpointAssemblyName", "sourceEndpointAssemblyVersion", "sourceEndpointContainingSymbolId",
-        "sourceEndpointSymbolId", "sourceEndpointSymbolKind",
+        "sourceEndpointDeclarationSymbolId", "sourceEndpointSymbolId", "sourceEndpointSymbolKind",
         "targetEndpointAssemblyName", "targetEndpointAssemblyVersion", "targetEndpointContainingSymbolId",
-        "targetEndpointSymbolId", "targetEndpointSymbolKind"
+        "targetEndpointDeclarationSymbolId", "targetEndpointSymbolId", "targetEndpointSymbolKind"
     };
 
     private const string SupportedFixture = """
@@ -94,7 +94,7 @@ public sealed class PropertyMappingTests
             Assert.StartsWith("Fixt.", fact.TargetSymbol, StringComparison.Ordinal);
             Assert.Equal(fact.ContractElement, Prop(fact)["mappingShape"]);
             Assert.Equal("CSharpPropertyMappingExtractor", fact.Evidence.ExtractorId);
-            Assert.Equal("csharp-property-mapping/0.3.0", fact.Evidence.ExtractorVersion);
+            Assert.Equal("csharp-property-mapping/0.5.0", fact.Evidence.ExtractorVersion);
             Assert.True(Prop(fact).ContainsKey("sourcePropertySymbolId"));
             Assert.True(Prop(fact).ContainsKey("targetPropertySymbolId"));
             Assert.True(Prop(fact).ContainsKey("containerMethodSymbolId"));
@@ -555,13 +555,22 @@ public sealed class PropertyMappingTests
             """;
 
         var extraction = ExtractOne(source);
-        var collision = Assert.Single(extraction.Gaps, gap =>
+        // Under csharp property v2, Box<string>.Count and Box<int>.Count have distinct
+        // constructed receiver identities while sharing the same DeclarationSymbolId.
+        Assert.DoesNotContain(extraction.Gaps, gap =>
             Prop(gap).GetValueOrDefault("shapeState") == "canonical-identity-collision");
-        Assert.Equal("PropertyMappingTargetAmbiguous", collision.Properties!["gapKind"]);
-        Assert.Contains("Collapse", collision.Properties.GetValueOrDefault("scopeSymbolId"), StringComparison.Ordinal);
 
-        // Different generic instantiations of the same property collapse to one
-        // canonical ID pair; no fact may carry identical source and target IDs.
+        var crossConstruction = Assert.Single(extraction.Facts, fact =>
+            (Prop(fact).GetValueOrDefault("containerMethodSymbolId") ?? string.Empty).Contains("Collapse", StringComparison.Ordinal));
+        Assert.NotEqual(
+            Prop(crossConstruction)["sourcePropertySymbolId"],
+            Prop(crossConstruction)["targetPropertySymbolId"]);
+        Assert.Equal(
+            Prop(crossConstruction)["sourcePropertyDeclarationSymbolId"],
+            Prop(crossConstruction)["targetPropertyDeclarationSymbolId"]);
+        Assert.False(string.IsNullOrWhiteSpace(Prop(crossConstruction)["sourcePropertyDeclarationSymbolId"]));
+
+        // No emitted fact may carry identical source and target IDs.
         Assert.DoesNotContain(extraction.Facts, fact =>
             Prop(fact).GetValueOrDefault("sourcePropertySymbolId") ==
             Prop(fact).GetValueOrDefault("targetPropertySymbolId"));
@@ -877,7 +886,7 @@ public sealed class PropertyMappingTests
     {
         Assert.Equal("csharp.semantic.propertymapping.v1", RuleIds.CSharpSemanticPropertyMapping);
         Assert.Equal("csharp.semantic.propertymapping-gap.v1", RuleIds.CSharpSemanticPropertyMappingGap);
-        Assert.Equal("csharp-property-mapping/0.3.0", ScannerVersions.CSharpPropertyMappingExtractor);
+        Assert.Equal("csharp-property-mapping/0.5.0", ScannerVersions.CSharpPropertyMappingExtractor);
         var catalog = File.ReadAllText(Path.Combine(FindRepoRoot(), "rules", "rule-catalog.yml"));
         Assert.Contains($"id: {RuleIds.CSharpSemanticPropertyMapping}", catalog, StringComparison.Ordinal);
         Assert.Contains($"id: {RuleIds.CSharpSemanticPropertyMappingGap}", catalog, StringComparison.Ordinal);

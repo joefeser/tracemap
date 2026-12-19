@@ -278,7 +278,9 @@ public static class ReverseImpactTraversal
             var message = resolutionKind == ReverseImpactResolutions.NotFound
                 ? $"Selector `{selector}` did not exactly match a canonical symbol id or display name."
                 : $"Selector `{selector}` matched {resolution.Candidates.Count} canonical symbols; traversal was not performed.";
-            var candidateIds = resolution.Candidates.Select(candidate => candidate.SymbolId).ToHashSet(StringComparer.Ordinal);
+            var candidateIds = ExpandDeclarationAliases(
+                resolution.Candidates.Select(candidate => candidate.SymbolId),
+                declarationToConstructed);
             var applicableGaps = ApplicableAnalysisGaps(
                 facts,
                 candidateIds,
@@ -417,7 +419,10 @@ public static class ReverseImpactTraversal
                     var capacity = Math.Max(0, options.MaxFrontierSize - frontier.Count);
                     var containedMembers = symbols.Values
                         .Where(candidate => string.Equals(candidate.ContainingSymbolId, edge.SourceSymbolId, StringComparison.Ordinal)
-                            && MemberKinds.Contains(candidate.SymbolKind))
+                            && MemberKinds.Contains(candidate.SymbolKind)
+                            && !(constructedToDeclaration.TryGetValue(candidate.SymbolId, out var memberDeclId)
+                                && symbols.TryGetValue(memberDeclId, out var memberDeclSymbol)
+                                && string.Equals(memberDeclSymbol.ContainingSymbolId, edge.SourceSymbolId, StringComparison.Ordinal)))
                         .OrderBy(candidate => candidate.SymbolId, StringComparer.Ordinal)
                         .ToArray();
                     foreach (var member in containedMembers.Take(capacity))
@@ -473,9 +478,10 @@ public static class ReverseImpactTraversal
             }
         }
 
-        var gaps = ApplicableAnalysisGaps(facts, visitedSymbols, includeUnscoped: false)
+        var gapScopeSymbols = ExpandDeclarationAliases(visitedSymbols, declarationToConstructed);
+        var gaps = ApplicableAnalysisGaps(facts, gapScopeSymbols, includeUnscoped: false)
             .Concat(relationshipGaps.Where(gap =>
-                gap.RelatedSymbolIds.Any(visitedSymbols.Contains)
+                gap.RelatedSymbolIds.Any(gapScopeSymbols.Contains)
                 || (gap.GapKind == ReverseImpactGapKinds.RelationshipMissingCanonicalIdentity && gap.RelatedSymbolIds.Count == 0)))
             .Concat(truncationGaps)
             .ToArray();
@@ -504,6 +510,22 @@ public static class ReverseImpactTraversal
                 .ThenBy(gap => gap.GapId, StringComparer.Ordinal)
                 .ToArray(),
             Limitations());
+    }
+
+    private static HashSet<string> ExpandDeclarationAliases(
+        IEnumerable<string> symbolIds,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> declarationToConstructed)
+    {
+        var expanded = new HashSet<string>(symbolIds, StringComparer.Ordinal);
+        foreach (var symbolId in expanded.ToArray())
+        {
+            if (declarationToConstructed.TryGetValue(symbolId, out var constructedIds))
+            {
+                expanded.UnionWith(constructedIds);
+            }
+        }
+
+        return expanded;
     }
 
     private static IReadOnlyList<string> NormalizeFilters(IReadOnlyList<string>? requested)
