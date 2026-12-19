@@ -3256,7 +3256,18 @@ public static class VaultExporter
             limitations.Add("Unknown evidence tier preserved from source evidence.");
         }
 
-        return limitations.OrderBy(value => value, StringComparer.Ordinal).ToArray();
+        if (edge.Limitations is { Count: > 0 })
+        {
+            foreach (var limitation in edge.Limitations)
+            {
+                if (!string.IsNullOrWhiteSpace(limitation))
+                {
+                    limitations.Add(limitation);
+                }
+            }
+        }
+
+        return limitations.Distinct(StringComparer.Ordinal).OrderBy(value => value, StringComparer.Ordinal).ToArray();
     }
 
     private static VaultGraphGap CreateGap(

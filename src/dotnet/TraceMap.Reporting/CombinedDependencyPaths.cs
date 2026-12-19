@@ -3910,6 +3910,9 @@ public static partial class CombinedDependencyPathReporter
         return normalized.StartsWith("Global.", StringComparison.OrdinalIgnoreCase) ? normalized[7..] : normalized;
     }
 
+    private static string? NullIfWhiteSpace(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value;
+
     private static void AddDispatchCandidateEdges(
         EvidenceGraph graph,
         IReadOnlyList<CombinedFactRow> facts,
@@ -3964,7 +3967,8 @@ public static partial class CombinedDependencyPathReporter
                 fact.StartLine,
                 fact.EndLine,
                 fact.CommitSha,
-                fact.ExtractorVersion))
+                fact.ExtractorVersion,
+                NullIfWhiteSpace(fact.Properties.GetValueOrDefault("targetDeclarationSymbolId"))))
             .OrderBy(call => call.FactId, StringComparer.Ordinal)
             .ToArray();
         var sourceContexts = sources
@@ -4001,7 +4005,9 @@ public static partial class CombinedDependencyPathReporter
                     relationshipFact?.Properties.GetValueOrDefault("targetContainingSymbolId"),
                     relationshipFact?.Properties.GetValueOrDefault("sourceSymbolId"),
                     relationshipFact?.Properties.GetValueOrDefault("targetSymbolId"),
-                    relationshipFact?.ExtractorVersion);
+                    relationshipFact?.ExtractorVersion,
+                    NullIfWhiteSpace(relationshipFact?.Properties.GetValueOrDefault("sourceDeclarationSymbolId")),
+                    NullIfWhiteSpace(relationshipFact?.Properties.GetValueOrDefault("targetDeclarationSymbolId")));
             }),
             graph.ScannerVersionFor,
             registrations: registrations,
@@ -4028,7 +4034,10 @@ public static partial class CombinedDependencyPathReporter
                 candidate.SupportingRegistrationFactIds.Count == 0 ? null : candidate.SupportingRegistrationFactIds,
                 candidate.State,
                 candidate.BridgeKind,
-                candidate.SupportingRelationshipIds));
+                candidate.SupportingRelationshipIds)
+            {
+                CustomLimitations = StaticDispatchCandidateBuilder.NonDefaultLimitations(candidate.Limitations)
+            });
         }
 
         foreach (var gap in candidates.Gaps)
@@ -7343,8 +7352,21 @@ public static partial class CombinedDependencyPathReporter
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool SuppressTargetDispatch { get; init; }
         public string? CompiledAttachmentLinkSha256 { get; init; }
+        public IReadOnlyList<string>? CustomLimitations { get; init; }
         public CombinedPathEdge ToReportEdge()
         {
+            var ruleLimitations = CompiledEdgeLimitations.ForRule(RuleId);
+            IReadOnlyList<string>? limitations = ruleLimitations;
+            if (CustomLimitations is { Count: > 0 })
+            {
+                limitations = (ruleLimitations ?? [])
+                    .Concat(CustomLimitations)
+                    .Where(value => !string.IsNullOrWhiteSpace(value))
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(value => value, StringComparer.Ordinal)
+                    .ToArray();
+            }
+
             return new CombinedPathEdge(
                 EdgeId,
                 EdgeKind,
@@ -7364,7 +7386,7 @@ public static partial class CombinedDependencyPathReporter
                 CandidateBridgeKind: CandidateBridgeKind,
                 SupportingRelationshipIds: SupportingRelationshipIds?.OrderBy(value => value, StringComparer.Ordinal).ToArray())
             { CompiledAttachmentLinkSha256 = CompiledAttachmentLinkSha256,
-                Limitations = CompiledEdgeLimitations.ForRule(RuleId) };
+                Limitations = limitations };
         }
     }
 }
