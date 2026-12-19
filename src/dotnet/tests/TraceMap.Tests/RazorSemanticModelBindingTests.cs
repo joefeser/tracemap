@@ -16,16 +16,16 @@ public sealed class RazorSemanticModelBindingTests
         "pageModelName", "parameterAssemblyName", "parameterAssemblyVersion", "parameterContainingSymbolId", "parameterName",
         "parameterOrdinal", "parameterSource", "parameterSymbolId", "parameterSymbolKind", "propertyName", "propertyPath",
         "propertyType", "reconciliationProfileVersion", "supportsGet", "targetAssemblyName", "targetAssemblyVersion", "tier3ReconciliationState",
-        "targetContainingSymbolId", "targetSymbolId", "targetSymbolKind", "uiFramework", "valueStored"
+        "targetContainingSymbolId", "targetDeclarationSymbolId", "targetSymbolId", "targetSymbolKind", "uiFramework", "valueStored"
     };
 
     private static readonly HashSet<string> GapPropertySchema = new(StringComparer.Ordinal)
     {
         "bindingKind", "coverageEffect", "coverageLabel", "frameworkState", "gapKind", "limitations", "occurrenceCount", "ownerState", "sanitization",
-        "endpointMethodAssemblyName", "endpointMethodAssemblyVersion", "endpointMethodContainingSymbolId", "endpointMethodSymbolId", "endpointMethodSymbolKind",
+        "endpointMethodAssemblyName", "endpointMethodAssemblyVersion", "endpointMethodContainingSymbolId", "endpointMethodDeclarationSymbolId", "endpointMethodSymbolId", "endpointMethodSymbolKind",
         "ownerAssemblyName", "ownerAssemblyVersion", "ownerContainingSymbolId", "ownerSymbolId", "ownerSymbolKind", "parameterAssemblyName",
         "parameterAssemblyVersion", "parameterContainingSymbolId", "parameterOrdinal", "parameterSymbolId", "parameterSymbolKind",
-        "scopeAssemblyName", "scopeAssemblyVersion", "scopeContainingSymbolId", "scopeSymbolId", "scopeSymbolKind",
+        "scopeAssemblyName", "scopeAssemblyVersion", "scopeContainingSymbolId", "scopeDeclarationSymbolId", "scopeSymbolId", "scopeSymbolKind",
         "targetTypeAssemblyName", "targetTypeAssemblyVersion", "targetTypeContainingSymbolId", "targetTypeSymbolId", "targetTypeSymbolKind", "typeState"
     };
 
@@ -586,7 +586,7 @@ public sealed class RazorSemanticModelBindingTests
     {
         Assert.Equal("csharp.razor.semantic-model-binding.v1", RuleIds.CSharpRazorSemanticModelBinding);
         Assert.Equal("csharp.razor.semantic-model-binding-gap.v1", RuleIds.CSharpRazorSemanticModelBindingGap);
-        Assert.Equal("csharp-semantic/0.25.0", ScannerVersions.CSharpSemanticExtractor);
+        Assert.Equal("csharp-semantic/0.26.0", ScannerVersions.CSharpSemanticExtractor);
         var catalog = File.ReadAllText(Path.Combine(FindRepoRoot(), "rules", "rule-catalog.yml"));
         Assert.Contains($"id: {RuleIds.CSharpRazorSemanticModelBinding}", catalog, StringComparison.Ordinal);
         Assert.Contains($"id: {RuleIds.CSharpRazorSemanticModelBindingGap}", catalog, StringComparison.Ordinal);

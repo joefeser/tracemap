@@ -417,7 +417,10 @@ public static class ReverseImpactTraversal
                     var capacity = Math.Max(0, options.MaxFrontierSize - frontier.Count);
                     var containedMembers = symbols.Values
                         .Where(candidate => string.Equals(candidate.ContainingSymbolId, edge.SourceSymbolId, StringComparison.Ordinal)
-                            && MemberKinds.Contains(candidate.SymbolKind))
+                            && MemberKinds.Contains(candidate.SymbolKind)
+                            && !(constructedToDeclaration.TryGetValue(candidate.SymbolId, out var memberDeclId)
+                                && symbols.TryGetValue(memberDeclId, out var memberDeclSymbol)
+                                && string.Equals(memberDeclSymbol.ContainingSymbolId, edge.SourceSymbolId, StringComparison.Ordinal)))
                         .OrderBy(candidate => candidate.SymbolId, StringComparer.Ordinal)
                         .ToArray();
                     foreach (var member in containedMembers.Take(capacity))

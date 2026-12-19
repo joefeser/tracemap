@@ -201,6 +201,28 @@ vs `new Nested<string>()`).
   paths.
 - **Scope boundary (related member paths):** Constructors go through
   `CreateMethodId` and gain constructed-receiver disambiguation automatically.
-  Analogous property, field, event, and VB `TypeKey` generic-receiver behaviors
-  remain tracked separately so existing property-mapping fail-closed contracts
-  are not altered silently.
+
+## C# constructed generic receiver identity for properties, fields, and events in milestone 19
+
+Starting in milestone 19 (`csharp-semantic/0.26.0`, `csharp-property-mapping/0.4.0`,
+`source-metadata-reconciliation/0.4.0`), `CSharpSymbolIdentityProvider` writes
+`csharp property v2`, `csharp field v2`, and `csharp event v2` IDs using the
+same constructed-receiver + `OriginalDefinition`-signature + `DeclarationSymbolId`
+contract introduced for methods in milestone 18:
+
+- `CreatePropertyId` encodes the constructed generic receiver chain on
+  `ContainingType` and formats indexer parameters (including `RefKind`) and
+  property type from `property.OriginalDefinition`, keeping `Box<int>.Count`
+  vs `Box<string>.Count` and `Box<int>.this[T]` vs `Box<int>.this[int]`
+  disjoint.
+- `CreateFieldId` normalizes named tuple elements via `CorrespondingTupleField`
+  and encodes the constructed generic receiver chain with `OriginalDefinition`
+  field type, preserving distinct identities for `Box<int>.SharedField`,
+  static/const fields, and nested enum fields (`Outer<int>.Mode.A`).
+- `CreateEventId` encodes the constructed generic receiver chain with
+  `OriginalDefinition` event type.
+- `TryCreateDeclarationSymbolId` emits `DeclarationSymbolId` for constructed
+  properties, fields, and events so `ReverseImpactTraversal` and SQLite
+  `symbols.declaration_symbol_id` navigate back to the open generic declaration.
+- `CombinedDependencyDiff` advances to generation 4 (`milestone >= 19`) and
+  refuses edge/path comparisons across milestone 18 and milestone 19.

@@ -298,7 +298,7 @@ public static class CombinedDependencyDiffer
             return null;
         }
 
-        return milestone >= 18 ? 3 : milestone >= 17 ? 2 : 1;
+        return milestone >= 19 ? 4 : milestone >= 18 ? 3 : milestone >= 17 ? 2 : 1;
     }
 
     public static async Task<CombinedDependencyDiffReport> BuildReportAsync(CombinedDependencyDiffOptions options, CancellationToken cancellationToken = default)
