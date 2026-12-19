@@ -617,6 +617,23 @@ public sealed class PostgresSchemaMigrationExtractorTests
         Assert.DoesNotContain("sentinel-secret", json, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("café")]
+    [InlineData("Key")]
+    public void Non_ascii_columns_do_not_hide_supported_create_table_evidence(string unsupported)
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "mixed.sql"), $"CREATE TABLE T (Id int, {unsupported} int);");
+
+        var facts = Extract(temp.Path);
+        Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresMigrationFileDeclared);
+        Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresMigrationOperation);
+        Assert.Equal("t", Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresSchemaTableDeclared).TargetSymbol);
+        Assert.Equal("t.id", Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresSchemaColumnDeclared).TargetSymbol);
+        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap);
+        Assert.Equal("CreateTableClauseUnsupported", gap.Properties["classification"]);
+    }
+
     [Fact]
     public void Extract_labels_mixed_supported_and_unsupported_create_table_clauses_as_reduced()
     {

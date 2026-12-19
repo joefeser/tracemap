@@ -43,13 +43,13 @@ public static partial class PostgresSchemaMigrationExtractor
 
                 // StructuralText already masks quoted identifiers and literals.
                 // Keep original statement hashes and spans, fold only the parser input.
-                if (!System.Text.Ascii.IsValid(structural))
+                // Mask non-ASCII code units in place so an unsupported column
+                // neither hides adjacent declarations nor folds into an ASCII name.
+                structural = string.Create(structural.Length, structural, static (output, input) =>
                 {
-                    fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "UnsupportedSchemaDdlShape", statementHash));
-                    AddUnsupportedSnapshotDdlFamily(snapshotFormat, structural, unsupportedSnapshotDdlFamilies);
-                    continue;
-                }
-                structural = structural.ToLowerInvariant();
+                    for (var i = 0; i < input.Length; i++)
+                        output[i] = char.IsAscii(input[i]) ? char.ToLowerInvariant(input[i]) : '?';
+                });
 
                 if (TryCreateTable(structural, out var schema, out var table, out var columns, out var constraints, out var hasUnsupportedClauses))
                 {
