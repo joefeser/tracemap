@@ -94,7 +94,7 @@ public sealed class PropertyMappingTests
             Assert.StartsWith("Fixt.", fact.TargetSymbol, StringComparison.Ordinal);
             Assert.Equal(fact.ContractElement, Prop(fact)["mappingShape"]);
             Assert.Equal("CSharpPropertyMappingExtractor", fact.Evidence.ExtractorId);
-            Assert.Equal("csharp-property-mapping/0.4.0", fact.Evidence.ExtractorVersion);
+            Assert.Equal("csharp-property-mapping/0.5.0", fact.Evidence.ExtractorVersion);
             Assert.True(Prop(fact).ContainsKey("sourcePropertySymbolId"));
             Assert.True(Prop(fact).ContainsKey("targetPropertySymbolId"));
             Assert.True(Prop(fact).ContainsKey("containerMethodSymbolId"));
@@ -886,7 +886,7 @@ public sealed class PropertyMappingTests
     {
         Assert.Equal("csharp.semantic.propertymapping.v1", RuleIds.CSharpSemanticPropertyMapping);
         Assert.Equal("csharp.semantic.propertymapping-gap.v1", RuleIds.CSharpSemanticPropertyMappingGap);
-        Assert.Equal("csharp-property-mapping/0.4.0", ScannerVersions.CSharpPropertyMappingExtractor);
+        Assert.Equal("csharp-property-mapping/0.5.0", ScannerVersions.CSharpPropertyMappingExtractor);
         var catalog = File.ReadAllText(Path.Combine(FindRepoRoot(), "rules", "rule-catalog.yml"));
         Assert.Contains($"id: {RuleIds.CSharpSemanticPropertyMapping}", catalog, StringComparison.Ordinal);
         Assert.Contains($"id: {RuleIds.CSharpSemanticPropertyMappingGap}", catalog, StringComparison.Ordinal);

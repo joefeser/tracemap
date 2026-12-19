@@ -27,8 +27,9 @@ public sealed class CombinedDependencyDiffTests
         var milestone16 = await Combined("tracemap-milestone16");
         var milestone17 = await Combined("tracemap-milestone17");
         var milestone18 = await Combined("tracemap-milestone18");
-        var milestone19 = await Combined(ScannerVersions.TraceMap);
-        foreach (var (before, after) in new[] { (milestone16, milestone19), (milestone17, milestone19), (milestone18, milestone19), (milestone16, milestone17), (milestone17, milestone18) })
+        var milestone19 = await Combined("tracemap-milestone19");
+        var milestone20 = await Combined(ScannerVersions.TraceMap);
+        foreach (var (before, after) in new[] { (milestone16, milestone20), (milestone17, milestone20), (milestone18, milestone20), (milestone19, milestone20), (milestone16, milestone17), (milestone17, milestone18), (milestone18, milestone19) })
         {
             var error = await Assert.ThrowsAsync<InvalidDataException>(() => CombinedDependencyDiffer.BuildReportAsync(
                 new(before, after, temp.Path, Scope: "edges", AllowIdentityMismatch: true)));

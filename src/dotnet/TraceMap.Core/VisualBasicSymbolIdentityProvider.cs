@@ -158,7 +158,7 @@ public static class VisualBasicSymbolIdentityProvider
         {
             IArrayTypeSymbol array => $"{TypeKey(array.ElementType)}[{new string(',', Math.Max(0, array.Rank - 1))}]",
             IPointerTypeSymbol pointer => $"{TypeKey(pointer.PointedAtType)}*",
-            ITypeParameterSymbol typeParameter => $"typeParameter:{typeParameter.Ordinal}:{typeParameter.Name}",
+            ITypeParameterSymbol typeParameter => FormatTypeParameterKey(typeParameter),
             INamedTypeSymbol named when named.IsGenericType && HasEnclosingGenericType(named) =>
                 $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{FormatConstructedTypeName(named)}",
             INamedTypeSymbol named when named.IsGenericType && !named.IsUnboundGenericType =>
@@ -166,6 +166,34 @@ public static class VisualBasicSymbolIdentityProvider
             INamedTypeSymbol named => $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{named.OriginalDefinition.ToDisplayString(DisplayFormat)}",
             _ => type.ToDisplayString(DisplayFormat)
         };
+    }
+
+    private static string FormatTypeParameterKey(ITypeParameterSymbol typeParameter)
+    {
+        var kind = typeParameter.TypeParameterKind switch
+        {
+            TypeParameterKind.Method => "method",
+            TypeParameterKind.Type => "type",
+            TypeParameterKind.Cref => "cref",
+            _ => typeParameter.TypeParameterKind.ToString().ToLowerInvariant()
+        };
+        var ordinal = typeParameter.Ordinal;
+        if (typeParameter.TypeParameterKind == TypeParameterKind.Type)
+        {
+            for (var enclosing = typeParameter.DeclaringType?.ContainingType; enclosing is not null; enclosing = enclosing.ContainingType)
+            {
+                ordinal += enclosing.Arity;
+            }
+        }
+        else if (typeParameter.TypeParameterKind == TypeParameterKind.Method)
+        {
+            for (var enclosing = typeParameter.DeclaringMethod?.ContainingSymbol as IMethodSymbol; enclosing is not null; enclosing = enclosing.ContainingSymbol as IMethodSymbol)
+            {
+                ordinal += enclosing.Arity;
+            }
+        }
+
+        return $"typeParameter:{kind}:{ordinal}:{typeParameter.Name}";
     }
 
     private static bool HasEnclosingGenericType(INamedTypeSymbol type)

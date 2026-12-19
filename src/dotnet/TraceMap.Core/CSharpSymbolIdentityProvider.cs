@@ -225,14 +225,43 @@ public static class CSharpSymbolIdentityProvider
         {
             IArrayTypeSymbol array => $"{TypeKey(array.ElementType, includeTypeParameterOwner)}[{new string(',', Math.Max(0, array.Rank - 1))}]",
             IPointerTypeSymbol pointer => $"{TypeKey(pointer.PointedAtType, includeTypeParameterOwner)}*",
-            ITypeParameterSymbol typeParameter => includeTypeParameterOwner
-                ? $"typeParameter:{typeParameter.Ordinal}:{typeParameter.Name}@{Escape(FormatTypeParameterOwnerKey(typeParameter))}"
-                : $"typeParameter:{typeParameter.Ordinal}:{typeParameter.Name}",
+            ITypeParameterSymbol typeParameter => FormatTypeParameterKey(typeParameter, includeTypeParameterOwner),
             INamedTypeSymbol named when named.IsGenericType =>
                 $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{FormatConstructedTypeName(named, includeTypeParameterOwner)}",
             INamedTypeSymbol named => $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{named.OriginalDefinition.ToDisplayString(DisplayFormat)}",
             _ => type.ToDisplayString(DisplayFormat)
         };
+    }
+
+    private static string FormatTypeParameterKey(ITypeParameterSymbol typeParameter, bool includeTypeParameterOwner)
+    {
+        var kind = typeParameter.TypeParameterKind switch
+        {
+            TypeParameterKind.Method => "method",
+            TypeParameterKind.Type => "type",
+            TypeParameterKind.Cref => "cref",
+            _ => typeParameter.TypeParameterKind.ToString().ToLowerInvariant()
+        };
+        var ordinal = typeParameter.Ordinal;
+        if (typeParameter.TypeParameterKind == TypeParameterKind.Type)
+        {
+            for (var enclosing = typeParameter.DeclaringType?.ContainingType; enclosing is not null; enclosing = enclosing.ContainingType)
+            {
+                ordinal += enclosing.Arity;
+            }
+        }
+        else if (typeParameter.TypeParameterKind == TypeParameterKind.Method)
+        {
+            for (var enclosing = typeParameter.DeclaringMethod?.ContainingSymbol as IMethodSymbol; enclosing is not null; enclosing = enclosing.ContainingSymbol as IMethodSymbol)
+            {
+                ordinal += enclosing.Arity;
+            }
+        }
+
+        var key = $"typeParameter:{kind}:{ordinal}:{typeParameter.Name}";
+        return includeTypeParameterOwner
+            ? $"{key}@{Escape(FormatTypeParameterOwnerKey(typeParameter))}"
+            : key;
     }
 
     private static string FormatTypeParameterOwnerKey(ITypeParameterSymbol typeParameter)
