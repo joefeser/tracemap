@@ -281,13 +281,24 @@ public static class CombinedDependencyDiffer
     private static int? MethodIdentityGeneration(string version)
     {
         const string prefix = "tracemap-milestone";
-        if (!version.StartsWith(prefix, StringComparison.Ordinal)
-            || !int.TryParse(version.AsSpan(prefix.Length), out var milestone))
+        if (!version.StartsWith(prefix, StringComparison.Ordinal))
         {
             return null;
         }
 
-        return milestone >= 17 ? 2 : 1;
+        var remainder = version.AsSpan(prefix.Length);
+        var digitsLength = 0;
+        while (digitsLength < remainder.Length && char.IsAsciiDigit(remainder[digitsLength]))
+        {
+            digitsLength++;
+        }
+
+        if (digitsLength == 0 || !int.TryParse(remainder[..digitsLength], out var milestone))
+        {
+            return null;
+        }
+
+        return milestone >= 18 ? 3 : milestone >= 17 ? 2 : 1;
     }
 
     public static async Task<CombinedDependencyDiffReport> BuildReportAsync(CombinedDependencyDiffOptions options, CancellationToken cancellationToken = default)
@@ -310,7 +321,7 @@ public static class CombinedDependencyDiffer
                 if (MethodIdentityGeneration(pair.left.ScannerVersion) is int left
                     && MethodIdentityGeneration(pair.right.ScannerVersion) is int right && left != right)
                 {
-                    throw new InvalidDataException("C# method identity changed at milestone 17. Rescan both revisions with the same scanner before comparing edges or paths.");
+                    throw new InvalidDataException($"C# method identity generation changed between {pair.left.ScannerVersion} (v{left}) and {pair.right.ScannerVersion} (v{right}). Rescan both revisions with the same scanner before comparing edges or paths.");
                 }
             }
         }

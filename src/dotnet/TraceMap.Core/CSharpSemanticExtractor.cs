@@ -4460,6 +4460,11 @@ public static class CSharpSemanticExtractor
         properties[$"{prefix}SymbolAssemblyPublicKeyToken"] = symbol?.ContainingAssembly is { } assembly
             ? Convert.ToHexStringLower(assembly.Identity.PublicKeyToken.ToArray()) : string.Empty;
         properties[$"{prefix}ContainingSymbolId"] = identity.ContainingSymbolId ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(identity.DeclarationSymbolId)
+            && !string.Equals(identity.DeclarationSymbolId, identity.SymbolId, StringComparison.Ordinal))
+        {
+            properties[$"{prefix}DeclarationSymbolId"] = identity.DeclarationSymbolId;
+        }
         return properties;
     }
 

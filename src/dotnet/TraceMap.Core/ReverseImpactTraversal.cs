@@ -269,7 +269,7 @@ public static class ReverseImpactTraversal
         var limits = new ReverseImpactLimits(options.MaxTraversalStates, options.MaxFrontierSize, options.MaxResults);
         var selector = options.Selector.Trim();
         var snapshot = Snapshot(facts);
-        var symbols = BuildSymbolInventory(facts);
+        var (symbols, declarationToConstructed, constructedToDeclaration) = BuildSymbolInventory(facts);
         var resolution = ResolveSelector(selector, symbols);
         if (resolution.Seed is null)
         {
@@ -313,7 +313,10 @@ public static class ReverseImpactTraversal
             var memberCapacity = options.MaxFrontierSize - 1;
             var boundedMembers = symbols.Values
                 .Where(symbol => string.Equals(symbol.ContainingSymbolId, seed.SymbolId, StringComparison.Ordinal)
-                    && MemberKinds.Contains(symbol.SymbolKind))
+                    && MemberKinds.Contains(symbol.SymbolKind)
+                    && !(constructedToDeclaration.TryGetValue(symbol.SymbolId, out var declId)
+                        && symbols.TryGetValue(declId, out var declSymbol)
+                        && string.Equals(declSymbol.ContainingSymbolId, seed.SymbolId, StringComparison.Ordinal)))
                 .Take(memberCapacity + 1)
                 .ToArray();
             traversalSeeds.AddRange(boundedMembers.Take(memberCapacity));
@@ -372,7 +375,13 @@ public static class ReverseImpactTraversal
 
             var state = frontier.Dequeue();
             traversedStates++;
-            if (state.Path.Count >= options.MaxDepth || !incoming.TryGetValue(state.SymbolId, out var candidates))
+            if (state.Path.Count >= options.MaxDepth)
+            {
+                continue;
+            }
+
+            var candidates = IncomingEdgesFor(state.SymbolId, incoming, declarationToConstructed);
+            if (candidates.Length == 0)
             {
                 continue;
             }
@@ -443,7 +452,7 @@ public static class ReverseImpactTraversal
                     PathId(state.TraversalSeedSymbolId, path),
                     state.TraversalSeedSymbolId,
                     path.Select(ToHop).ToArray()));
-                if (path.Length < options.MaxDepth && incoming.ContainsKey(edge.SourceSymbolId))
+                if (path.Length < options.MaxDepth && HasIncomingEdges(edge.SourceSymbolId, incoming, declarationToConstructed))
                 {
                     if (frontier.Count >= options.MaxFrontierSize)
                     {
@@ -591,6 +600,15 @@ public static class ReverseImpactTraversal
                         $"Reverse-impact input fact `{fact.FactId}` at index {index} has a blank `{propertyName}` value.",
                         "inputFacts");
                 }
+
+                var declarationPropertyName = $"{role}DeclarationSymbolId";
+                if (fact.Properties.TryGetValue(declarationPropertyName, out var declarationId) && string.IsNullOrWhiteSpace(declarationId))
+                {
+                    throw new ReverseImpactInputException(
+                        "InvalidCanonicalEndpoint",
+                        $"Reverse-impact input fact `{fact.FactId}` at index {index} has a blank `{declarationPropertyName}` value.",
+                        "inputFacts");
+                }
             }
 
             if (fact.Evidence is not null)
@@ -685,9 +703,54 @@ public static class ReverseImpactTraversal
             .ToArray();
     }
 
-    private static IReadOnlyDictionary<string, ReverseImpactSymbol> BuildSymbolInventory(IReadOnlyList<CodeFact> facts)
+    private static bool HasIncomingEdges(
+        string symbolId,
+        IReadOnlyDictionary<string, ImpactEdge[]> incoming,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> declarationToConstructed)
+    {
+        if (incoming.ContainsKey(symbolId))
+        {
+            return true;
+        }
+
+        return declarationToConstructed.TryGetValue(symbolId, out var constructedIds)
+            && constructedIds.Any(incoming.ContainsKey);
+    }
+
+    private static ImpactEdge[] IncomingEdgesFor(
+        string symbolId,
+        IReadOnlyDictionary<string, ImpactEdge[]> incoming,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> declarationToConstructed)
+    {
+        incoming.TryGetValue(symbolId, out var direct);
+        if (!declarationToConstructed.TryGetValue(symbolId, out var constructedIds) || constructedIds.Count == 0)
+        {
+            return direct ?? [];
+        }
+
+        var combined = new List<ImpactEdge>(direct ?? []);
+        foreach (var constructedId in constructedIds)
+        {
+            if (incoming.TryGetValue(constructedId, out var constructedEdges))
+            {
+                combined.AddRange(constructedEdges);
+            }
+        }
+
+        return combined
+            .DistinctBy(edge => $"{edge.Fact.FactId}\u001f{edge.SourceSymbolId}\u001f{edge.TargetSymbolId}\u001f{edge.RelationshipKind}", StringComparer.Ordinal)
+            .OrderBy(EdgeSortKey, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private static (
+        IReadOnlyDictionary<string, ReverseImpactSymbol> Symbols,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> DeclarationToConstructed,
+        IReadOnlyDictionary<string, string> ConstructedToDeclaration) BuildSymbolInventory(IReadOnlyList<CodeFact> facts)
     {
         var occurrences = new Dictionary<string, List<ReverseImpactSymbol>>(StringComparer.Ordinal);
+        var declarationToConstructed = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        var constructedToDeclaration = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var fact in facts)
         {
             foreach (var role in SymbolRoles)
@@ -713,6 +776,34 @@ public static class ReverseImpactTraversal
                 }
 
                 candidates.Add(candidate);
+
+                var declarationId = NullIfEmpty(Property(fact, $"{role}DeclarationSymbolId"));
+                if (declarationId is not null && !string.Equals(declarationId, id, StringComparison.Ordinal))
+                {
+                    if (!declarationToConstructed.TryGetValue(declarationId, out var constructedSet))
+                    {
+                        constructedSet = new SortedSet<string>(StringComparer.Ordinal);
+                        declarationToConstructed[declarationId] = constructedSet;
+                    }
+
+                    constructedSet.Add(id);
+                    constructedToDeclaration.TryAdd(id, declarationId);
+
+                    if (!occurrences.TryGetValue(declarationId, out var declarationCandidates))
+                    {
+                        declarationCandidates = [];
+                        occurrences[declarationId] = declarationCandidates;
+                    }
+
+                    declarationCandidates.Add(new ReverseImpactSymbol(
+                        declarationId,
+                        declarationId,
+                        candidate.SymbolKind,
+                        candidate.Language,
+                        candidate.AssemblyName,
+                        candidate.AssemblyVersion,
+                        candidate.ContainingSymbolId));
+                }
 
                 if (!string.IsNullOrWhiteSpace(candidate.ContainingSymbolId))
                 {
@@ -741,7 +832,11 @@ public static class ReverseImpactTraversal
             symbols[symbolId] = MergeSymbolOccurrences(symbolId, candidates);
         }
 
-        return symbols;
+        var readonlyDeclarationMap = declarationToConstructed.ToDictionary(
+            pair => pair.Key,
+            pair => (IReadOnlyList<string>)pair.Value.ToArray(),
+            StringComparer.Ordinal);
+        return (symbols, readonlyDeclarationMap, constructedToDeclaration);
     }
 
     private static ReverseImpactSymbol MergeSymbolOccurrences(string symbolId, IReadOnlyList<ReverseImpactSymbol> occurrences)
@@ -1009,6 +1104,7 @@ public static class ReverseImpactTraversal
         "Results include only the explicit impact-relevant relationship families requested by the query; other fact types are not traversed.",
         "Canonical endpoints require existing semantic identity properties. Syntax-only relationships without canonical IDs are reported as gaps and are not name-matched.",
         "Recognized type queries expand only directly contained method/function, property, field, event, initializer, and subscript symbols proven by existing containing-symbol identity.",
+        "Queries targeting or traversing an open generic declaration also include incoming edges whose explicit declarationSymbolId points to that declaration; queries targeting a specific constructed receiver symbol remain scoped to that constructed receiver.",
         "A query accepts facts from exactly one scan, repository, and commit snapshot; mixed snapshots fail closed before selector resolution or graph construction.",
         "Resolved queries include only gaps tied by canonical identity to the seed or visited path. Unscoped analysis gaps are retained only when a selector is not found because reduced coverage may explain the missing seed.",
         $"Traversal is bounded by depth and configurable state, frontier, and result limits (defaults: {ReverseImpactContract.DefaultMaxTraversalStates}, {ReverseImpactContract.DefaultMaxFrontierSize}, and {ReverseImpactContract.DefaultMaxResults}); truncation emits an evidence-backed TruncatedByLimit gap.",

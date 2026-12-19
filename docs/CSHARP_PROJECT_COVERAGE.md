@@ -161,3 +161,46 @@ boundary, including when source mismatch is allowed. Source-only comparison
 remains available. Other readers and exports, and inputs with unknown scanner
 provenance, require the caller to verify matching profiles. A missing match
 across schemes cannot establish removal.
+
+## C# constructed generic receiver identity in milestone 18
+
+Starting in milestone 18, the Roslyn provider writes `csharp method v3` IDs so
+constructed generic receivers remain distinct even when parameter and return
+types do not mention the enclosing type parameter (for example,
+`Nested<int>.Touch()` vs `Nested<string>.Touch()`, `Outer<int>.Inner.Touch()` vs
+`Outer<string>.Inner.Touch()`, and parameterless constructors `new Nested<int>()`
+vs `new Nested<string>()`).
+
+- **Receiver chain + unsubstituted declaration signature:** `CreateMethodId`
+  normalizes method-level type arguments via `ConstructedFrom` (so
+  `Nested<int>.Map<string>` and `Nested<int>.Map<bool>` still share one ID),
+  encodes the full outer-to-inner constructed generic receiver chain on the
+  containing type when constructed (fixing nested generic containing types in
+  both receiver keys and `TypeKey`), and encodes parameter/return types from
+  `OriginalDefinition` so same-receiver overloads such as `Box<int>.Take(T)` and
+  `Box<int>.Take(int)` cannot collide. Non-generic methods and open generic
+  declarations retain the canonical `OriginalDefinition` containing type key.
+- **Navigation back to the generic declaration:** `CreateNamedTypeId` and
+  `ContainingSymbolId` continue to normalize to `OriginalDefinition` (such as
+  `Outer.Nested<T>`). For constructed generic-receiver methods whose `SymbolId`
+  differs from `OriginalDefinition`, `SymbolIdentity.DeclarationSymbolId` (and
+  fact property `{role}DeclarationSymbolId`, persisted in nullable SQLite
+  column `symbols.declaration_symbol_id`) points directly to the open generic
+  declaration ID (`Outer.Nested<T>.Touch()` / `Outer.Nested<T>.Take(T)`).
+  `ReverseImpactTraversal` uses this explicit declaration linkage so queries
+  seeded on an open generic declaration (or multi-hop paths traversing one)
+  include callers across constructed receivers, while queries seeded on a
+  specific constructed receiver stay scoped to that receiver.
+- **Compatibility:** Bumps `ToolVersion` to `tracemap-milestone18` and bumps
+  `CSharpSemanticExtractor` (`0.25.0`), `CSharpPropertyMappingExtractor`
+  (`0.3.0`), `FrameworkMigrationEvidenceExtractor` (`0.3.0`), and
+  `SourceMetadataReconciliationExtractor` (`0.3.0`). Combined edge and path
+  comparisons refuse paired scans crossing any C# method identity generation
+  (milestone < 17 `v1`, milestone 17 `v2`, milestone >= 18 `v3`), even under
+  `--allow-identity-mismatch`. Rescan both revisions before comparing edges or
+  paths.
+- **Scope boundary (related member paths):** Constructors go through
+  `CreateMethodId` and gain constructed-receiver disambiguation automatically.
+  Analogous property, field, event, and VB `TypeKey` generic-receiver behaviors
+  remain tracked separately so existing property-mapping fail-closed contracts
+  are not altered silently.

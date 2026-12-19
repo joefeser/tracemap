@@ -37,6 +37,7 @@ public static class CSharpSymbolIdentityProvider
         }
 
         var containingSymbolId = TryCreateContainingSymbolId(symbol);
+        var declarationSymbolId = TryCreateDeclarationSymbolId(symbol, symbolId);
         return new SymbolIdentity(
             symbolId,
             "csharp",
@@ -44,7 +45,23 @@ public static class CSharpSymbolIdentityProvider
             symbol.ToDisplayString(DisplayFormat),
             symbol.ContainingAssembly?.Identity.Name,
             symbol.ContainingAssembly?.Identity.Version?.ToString(),
-            containingSymbolId);
+            containingSymbolId,
+            declarationSymbolId);
+    }
+
+    public static SymbolIdentity? TryCreateDeclaration(ISymbol? symbol)
+    {
+        if (symbol is null)
+        {
+            return null;
+        }
+
+        var declaration = symbol switch
+        {
+            IMethodSymbol method => (method.ReducedFrom ?? method).OriginalDefinition,
+            _ => symbol.OriginalDefinition
+        };
+        return TryCreate(declaration);
     }
 
     private static string CreateSymbolId(ISymbol symbol)
@@ -71,15 +88,46 @@ public static class CSharpSymbolIdentityProvider
         return $"csharp type {Escape(AssemblyKey(definition.ContainingAssembly))} {Escape(definition.ToDisplayString(DisplayFormat))}";
     }
 
+    private static string CreateMethodContainingTypeId(INamedTypeSymbol type)
+    {
+        if (type.IsUnboundGenericType || SymbolEqualityComparer.Default.Equals(type, type.OriginalDefinition))
+        {
+            return CreateNamedTypeId(type);
+        }
+
+        return $"csharp type {Escape(AssemblyKey(type.OriginalDefinition.ContainingAssembly))} {Escape(FormatConstructedTypeName(type))}";
+    }
+
     private static string CreateMethodId(IMethodSymbol method)
     {
-        // Normalize method arguments but retain type substitutions on the receiver.
-        // Every method gets the marker: an old by-ref key also named its value overload.
+        // Normalize method-level type arguments (ConstructedFrom) while encoding
+        // any constructed generic receiver chain on ContainingType and keeping
+        // parameter/return signatures on OriginalDefinition so same-receiver
+        // overloads such as Box<int>.Take(T) and Box<int>.Take(int) stay disjoint.
         method = method.ConstructedFrom;
-        var containingTypeId = method.ContainingType is null ? string.Empty : CreateNamedTypeId(method.ContainingType);
-        var parameterTypes = string.Join(",", method.Parameters.Select(parameter => $"{parameter.RefKind}:{TypeKey(parameter.Type)}"));
-        var returnType = method.ReturnsVoid ? "void" : TypeKey(method.ReturnType);
-        return FormattableString.Invariant($"csharp method v2 {Escape(containingTypeId)} {Escape(method.MetadataName)}`{method.Arity}({Escape(parameterTypes)})->{Escape(returnType)}");
+        var definition = method.OriginalDefinition;
+        var containingTypeId = method.ContainingType is null ? string.Empty : CreateMethodContainingTypeId(method.ContainingType);
+        var parameterTypes = string.Join(",", definition.Parameters.Select(parameter => $"{parameter.RefKind}:{TypeKey(parameter.Type)}"));
+        var returnType = definition.ReturnsVoid ? "void" : TypeKey(definition.ReturnType);
+        return FormattableString.Invariant($"csharp method v3 {Escape(containingTypeId)} {Escape(definition.MetadataName)}`{definition.Arity}({Escape(parameterTypes)})->{Escape(returnType)}");
+    }
+
+    private static string? TryCreateDeclarationSymbolId(ISymbol symbol, string symbolId)
+    {
+        if (symbol is not IMethodSymbol method)
+        {
+            return null;
+        }
+
+        var normalized = (method.ReducedFrom ?? method).ConstructedFrom;
+        var original = normalized.OriginalDefinition;
+        if (SymbolEqualityComparer.Default.Equals(normalized, original))
+        {
+            return null;
+        }
+
+        var declarationId = CreateMethodId(original);
+        return string.Equals(declarationId, symbolId, StringComparison.Ordinal) ? null : declarationId;
     }
 
     private static string CreatePropertyId(IPropertySymbol property)
@@ -151,11 +199,51 @@ public static class CSharpSymbolIdentityProvider
             IArrayTypeSymbol array => $"{TypeKey(array.ElementType)}[{new string(',', Math.Max(0, array.Rank - 1))}]",
             IPointerTypeSymbol pointer => $"{TypeKey(pointer.PointedAtType)}*",
             ITypeParameterSymbol typeParameter => $"typeParameter:{typeParameter.Ordinal}:{typeParameter.Name}",
-            INamedTypeSymbol named when named.IsGenericType && !named.IsUnboundGenericType =>
-                $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{named.OriginalDefinition.ToDisplayString(DisplayFormat)}<{string.Join(",", named.TypeArguments.Select(TypeKey))}>",
+            INamedTypeSymbol named when named.IsGenericType =>
+                $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{FormatConstructedTypeName(named)}",
             INamedTypeSymbol named => $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{named.OriginalDefinition.ToDisplayString(DisplayFormat)}",
             _ => type.ToDisplayString(DisplayFormat)
         };
+    }
+
+    private static string FormatConstructedTypeName(INamedTypeSymbol named)
+    {
+        if (named.IsTupleType && named.TupleUnderlyingType is { } underlying)
+        {
+            named = underlying;
+        }
+
+        var chain = new Stack<INamedTypeSymbol>();
+        INamedTypeSymbol? outermost = null;
+        for (var current = named; current is not null; current = current.ContainingType)
+        {
+            chain.Push(current);
+            outermost = current;
+        }
+
+        var parts = new List<string>(chain.Count);
+        var isUnbound = named.IsUnboundGenericType;
+        while (chain.Count > 0)
+        {
+            var level = chain.Pop();
+            var name = !string.IsNullOrEmpty(level.MetadataName) ? level.MetadataName : level.Name;
+            if (level.Arity > 0)
+            {
+                var args = isUnbound || level.IsUnboundGenericType
+                    ? "<>"
+                    : $"<{string.Join(",", level.TypeArguments.Select(TypeKey))}>";
+                parts.Add($"{name}{args}");
+            }
+            else
+            {
+                parts.Add(name);
+            }
+        }
+
+        var namespacePrefix = outermost?.ContainingNamespace is { IsGlobalNamespace: false } ns
+            ? $"{ns.ToDisplayString(DisplayFormat)}."
+            : string.Empty;
+        return $"{namespacePrefix}{string.Join(".", parts)}";
     }
 
     private static string AssemblyKey(IAssemblySymbol? assembly)
