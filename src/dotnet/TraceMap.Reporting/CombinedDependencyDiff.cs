@@ -278,6 +278,18 @@ public static class CombinedDependencyDiffer
         return new CombinedDependencyDiffResult(report, markdownPath, jsonPath, diffCount > 0);
     }
 
+    private static int? MethodIdentityGeneration(string version)
+    {
+        const string prefix = "tracemap-milestone";
+        if (!version.StartsWith(prefix, StringComparison.Ordinal)
+            || !int.TryParse(version.AsSpan(prefix.Length), out var milestone))
+        {
+            return null;
+        }
+
+        return milestone >= 17 ? 2 : 1;
+    }
+
     public static async Task<CombinedDependencyDiffReport> BuildReportAsync(CombinedDependencyDiffOptions options, CancellationToken cancellationToken = default)
     {
         ValidateOptions(options);
@@ -288,6 +300,20 @@ public static class CombinedDependencyDiffer
         var after = await ReadSnapshotAsync("after", options.AfterPath, options, scopes, endpointSelector, cancellationToken);
         var gaps = before.Gaps.Concat(after.Gaps).ToList();
         var sourceIdentity = ValidateSourceIdentity(before.Read.Sources, after.Read.Sources, options.AllowIdentityMismatch, gaps);
+        if (scopes.Contains("edges") || scopes.Contains("paths"))
+        {
+            // Paths can cross the selected source boundary. Do not compare a lossy
+            // legacy key with its replacements, even under --allow-identity-mismatch.
+            foreach (var pair in before.Read.Sources.Join(after.Read.Sources, s => s.Label, s => s.Label,
+                         (left, right) => (left, right), StringComparer.Ordinal))
+            {
+                if (MethodIdentityGeneration(pair.left.ScannerVersion) is int left
+                    && MethodIdentityGeneration(pair.right.ScannerVersion) is int right && left != right)
+                {
+                    throw new InvalidDataException("C# method identity changed at milestone 17. Rescan both revisions with the same scanner before comparing edges or paths.");
+                }
+            }
+        }
         var sourceDiffs = CompareRecords(before.Sources, after.Sources, SourceRuleId, options.MaxDiffRows, sourceIdentity, gaps);
         var coverageDiffs = CompareRecords(before.Coverages, after.Coverages, CoverageRuleId, options.MaxDiffRows, sourceIdentity, gaps);
         var endpointDiffs = scopes.Contains("endpoints") ? CompareRecords(before.Endpoints, after.Endpoints, EndpointRuleId, options.MaxDiffRows, sourceIdentity, gaps) : [];

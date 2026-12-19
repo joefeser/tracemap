@@ -98,7 +98,7 @@ public sealed class CSharpIdentityReceiverFixtureTests
         Assert.Contains("One.Widget", TargetId(pingCalls[1]), StringComparison.Ordinal);
         Assert.Contains(":string)->void", Uri.UnescapeDataString(TargetId(pingCalls[1])), StringComparison.Ordinal);
         Assert.Contains("Two.Widget", TargetId(pingCalls[2]), StringComparison.Ordinal);
-        Assert.EndsWith("Ping()->void", TargetId(pingCalls[2]), StringComparison.Ordinal);
+        Assert.EndsWith("Ping`0()->void", TargetId(pingCalls[2]), StringComparison.Ordinal);
 
         var takeCalls = calls.Where(fact => fact.ContractElement == "Take").OrderBy(fact => fact.Evidence.StartLine).ToArray();
         Assert.Equal(2, takeCalls.Length);

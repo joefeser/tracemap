@@ -30,7 +30,11 @@ public sealed partial class SourceMetadataReconciliationTests
             result = integer;
         }
         var sourceType = tag + " type " + Uri.EscapeDataString(assembly + "@1.0.0.0") + " " + ns + "." + owner;
-        var declaration = tag + " method " + Uri.EscapeDataString(sourceType) + " " + name
+        // The C# fixtures here are non-generic and pass every argument by value.
+        if (!vb)
+            parameters = parameters.Select(parameter => "None:" + parameter).ToArray();
+        var declaration = tag + (vb ? " method " : " method v2 ") + Uri.EscapeDataString(sourceType) + " " + name
+            + (vb ? "" : "`0")
             + "(" + Uri.EscapeDataString(string.Join(",", parameters)) + ")->" + Uri.EscapeDataString(result);
         var signature = owner switch
         {

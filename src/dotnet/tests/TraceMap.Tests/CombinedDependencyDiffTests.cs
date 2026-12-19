@@ -11,6 +11,30 @@ namespace TraceMap.Tests;
 public sealed class CombinedDependencyDiffTests
 {
     [Fact]
+    public async Task Method_identity_transition_requires_rescan_for_graph_but_allows_source_review()
+    {
+        using var temp = new TempDirectory();
+        async Task<string> Combined(string version)
+        {
+            var index = Path.Combine(temp.Path, version + ".sqlite");
+            var output = index + ".combined";
+            var manifest = Manifest("api", version);
+            SqliteIndexWriter.Write(index, manifest, [RouteFact(manifest, "GET", "/orders", "/orders", "Orders.cs", 1)]);
+            await CombinedIndexBuilder.CombineAsync(new CombineOptions([index], output, ["api"]));
+            return output;
+        }
+
+        var before = await Combined("tracemap-milestone16");
+        var after = await Combined(ScannerVersions.TraceMap);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => CombinedDependencyDiffer.BuildReportAsync(
+            new(before, after, temp.Path, Scope: "edges", AllowIdentityMismatch: true)));
+        Assert.Contains("method identity", error.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotDiffReporter.BuildReportAsync(
+            new(after, before, temp.Path, Scope: "graph")));
+        await CombinedDependencyDiffer.BuildReportAsync(new(before, after, temp.Path, Scope: "sources"));
+    }
+
+    [Fact]
     public async Task Diff_writes_markdown_json_and_reports_added_endpoint_surface_without_raw_values()
     {
         using var temp = new TempDirectory();

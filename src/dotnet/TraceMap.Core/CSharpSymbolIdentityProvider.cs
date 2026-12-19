@@ -73,10 +73,13 @@ public static class CSharpSymbolIdentityProvider
 
     private static string CreateMethodId(IMethodSymbol method)
     {
+        // Normalize method arguments but retain type substitutions on the receiver.
+        // Every method gets the marker: an old by-ref key also named its value overload.
+        method = method.ConstructedFrom;
         var containingTypeId = method.ContainingType is null ? string.Empty : CreateNamedTypeId(method.ContainingType);
-        var parameterTypes = string.Join(",", method.Parameters.Select(parameter => TypeKey(parameter.Type)));
+        var parameterTypes = string.Join(",", method.Parameters.Select(parameter => $"{parameter.RefKind}:{TypeKey(parameter.Type)}"));
         var returnType = method.ReturnsVoid ? "void" : TypeKey(method.ReturnType);
-        return $"csharp method {Escape(containingTypeId)} {Escape(method.MetadataName)}({Escape(parameterTypes)})->{Escape(returnType)}";
+        return FormattableString.Invariant($"csharp method v2 {Escape(containingTypeId)} {Escape(method.MetadataName)}`{method.Arity}({Escape(parameterTypes)})->{Escape(returnType)}");
     }
 
     private static string CreatePropertyId(IPropertySymbol property)
