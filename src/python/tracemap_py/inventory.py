@@ -150,8 +150,6 @@ def package_roots(repo: Path, inventory: list[FileInventoryItem]) -> list[Path]:
         sub_src = (manifest_dir / "src").resolve()
         if sub_src.is_dir() and sub_src not in init_dirs:
             established_roots.add(sub_src)
-        elif manifest_dir not in init_dirs:
-            established_roots.add(manifest_dir)
 
     roots: set[Path] = set(established_roots)
     for pkg_dir in init_dirs:

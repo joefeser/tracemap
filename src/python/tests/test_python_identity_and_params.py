@@ -537,6 +537,27 @@ def test_mixed_namespace_regular_layout_and_wildcard_import_invalidation(tmp_pat
         "src/ns/helper.py": "py:function:ns.helper.help_fn",
     }
 
+    # 1b) Custom source dir (`package-dir = {"": "lib"}`) with root pyproject.toml preserves `demo.*`
+    lib_repo = tmp_path / "repo-lib-root"
+    _write_files(
+        lib_repo,
+        {
+            "pyproject.toml": '[project]\nname = "demo"\nversion = "1.0.0"\n[tool.setuptools.package-dir]\n"" = "lib"\n',
+            "lib/demo/__init__.py": "def init_fn() -> int:\n    return 1\n",
+            "lib/demo/util.py": "def run() -> int:\n    return 2\n",
+        },
+    )
+    _, lib_facts = scan(make_options(str(lib_repo), str(tmp_path / "out-lib-root")))
+    lib_ids = {
+        f.evidence.file_path: f.properties["targetSymbolId"]
+        for f in lib_facts
+        if f.fact_type == "MethodDeclared"
+    }
+    assert lib_ids == {
+        "lib/demo/__init__.py": "py:function:demo.init_fn",
+        "lib/demo/util.py": "py:function:demo.util.run",
+    }
+
     # 2) Wildcard import (`from replacement import *`) invalidates earlier callable bindings
     wildcard_repo = tmp_path / "repo-wildcard"
     _write_files(
