@@ -779,7 +779,7 @@ public static class ScannerVersions
     public const string SqlSecretSafetyExtractor = "sql-secret-safety/0.1.0";
     public const string PostgresArchiveLinkExtractor = "postgres-archive-link/0.1.0";
     public const string PostgresPermissionEvidenceExtractor = "postgres-permission-evidence/0.1.0";
-    public const string PostgresSchemaMigrationExtractor = "postgres-schema-migration/0.5.0";
+    public const string PostgresSchemaMigrationExtractor = "postgres-schema-migration/0.6.0";
     public const string SqlProjectRefactorExtractor = "sql-project-refactor/0.1.0";
     public const string MsBuildBinlogExtractor = "msbuild-binlog/0.1.0";
     public const string LegacyWcfExtractor = "legacy-wcf/0.3.1";

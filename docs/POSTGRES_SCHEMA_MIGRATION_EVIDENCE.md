@@ -37,6 +37,9 @@ parameters, return declarations, languages, bodies, snapshots, EF Core/Npgsql
 migration APIs, or execution graphs. Incomplete or unsupported shapes inside
 the recognized DDL families emit
 `database.postgres.schema-migration.gap.v1` rather than invented objects.
+Single ADD COLUMN and named ADD CONSTRAINT operations accept an optional
+`ONLY` before the table. ADD COLUMN requires a complete unquoted name and
+an unquoted type token. The rest of the type and its modifiers are not validated.
 Multi-subcommand `ALTER TABLE` statements are therefore gaps instead of
 partially reported first-column evidence. A `CREATE TABLE` statement containing
 both supported and deferred top-level clauses retains its supported table and

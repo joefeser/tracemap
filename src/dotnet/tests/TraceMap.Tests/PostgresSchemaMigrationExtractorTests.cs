@@ -7,6 +7,64 @@ namespace TraceMap.Tests;
 
 public sealed class PostgresSchemaMigrationExtractorTests
 {
+    [Theory]
+    [InlineData("COLUMN \"MixedCase\" int")]
+    [InlineData("COLUMN IF NOT EXISTS \"MixedCase\" int")]
+    [InlineData("IF NOT EXISTS \"MixedCase\" int")]
+    [InlineData("COLUMN MixedCase")]
+    [InlineData("COLUMN int")]
+    [InlineData("COLUMN MixedCase NOT NULL")]
+    [InlineData("COLUMN MixedCaseé int")]
+    [InlineData("COLUMN MixedCase.tail int")]
+    [InlineData("COLUMN [MixedCase] int")]
+    [InlineData("CONSTRAINT \"MixedCase\" PRIMARY KEY (id)")]
+    public void Add_rejects_unsupported_identity_without_backtracking_to_a_keyword(string clause)
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "add.sql"), $"ALTER TABLE t ADD {clause};");
+
+        var facts = Extract(temp.Path);
+        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.PostgresMigrationOperation
+            or FactTypes.PostgresSchemaColumnDeclared or FactTypes.PostgresSchemaConstraintDeclared);
+        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap);
+        Assert.Equal("UnsupportedSchemaDdlShape", gap.Properties["classification"]);
+        Assert.DoesNotContain("MixedCase", JsonSerializer.Serialize(facts), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("ALTER TABLE t ADD COLUMN amount$ numeric(10,2)", "t.amount$")]
+    [InlineData("ALTER TABLE ONLY app.t ADD COLUMN amount int", "app.t.amount")]
+    [InlineData("ALTER TABLE IF EXISTS ONLY app.t ADD IF NOT EXISTS amount int", "app.t.amount")]
+    public void Add_projects_the_entire_unquoted_column(string sql, string target)
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "add.sql"), sql + ";");
+
+        var facts = Extract(temp.Path);
+        Assert.Equal(target, Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresSchemaColumnDeclared).TargetSymbol);
+        Assert.Equal(target, Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresMigrationOperation).TargetSymbol);
+        Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.AnalysisGap);
+    }
+
+    [Fact]
+    public void Add_only_named_constraint_preserves_snapshot_counts()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "add.sql"), """
+            -- PostgreSQL database dump
+            ALTER TABLE ONLY app.t ADD CONSTRAINT t_pk PRIMARY KEY (id);
+            ALTER TABLE ONLY app.t ADD COLUMN "MixedCase" int;
+            """);
+
+        var facts = Extract(temp.Path);
+        Assert.Equal("app.t.t_pk", Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresSchemaConstraintDeclared).TargetSymbol);
+        Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.PostgresSchemaColumnDeclared);
+        var snapshot = Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresSchemaSnapshotDeclared);
+        Assert.Equal("1", snapshot.Properties["recognizedDdlStatementCount"]);
+        Assert.Equal("1", snapshot.Properties["unsupportedDdlStatementCount"]);
+        Assert.DoesNotContain("MixedCase", JsonSerializer.Serialize(facts), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Extract_emits_bounded_table_column_operation_and_file_evidence()
     {
@@ -409,7 +467,7 @@ public sealed class PostgresSchemaMigrationExtractorTests
             DROP TYPE private_type;
             TRUNCATE TABLE private_records;
             CREATE TABLE "private_schema"."private_table" (id bigint);
-            ALTER TABLE ONLY archive.records ADD COLUMN private_column text;
+            ALTER TABLE ONLY archive.records ADD COLUMN "private_column" text;
             """);
 
         var facts = Extract(temp.Path);

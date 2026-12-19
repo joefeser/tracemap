@@ -5623,6 +5623,7 @@ rules:
       - PostgresMigrationOperation
     limitations:
       - Current bounded coverage recognizes unquoted identifiers in CREATE TABLE, single-subcommand ALTER TABLE ADD/DROP/RENAME COLUMN and RENAME TABLE, single-object DROP TABLE, named PRIMARY KEY/UNIQUE/FOREIGN KEY constraints, simple CREATE INDEX, CREATE TYPE AS ENUM, and CREATE FUNCTION/PROCEDURE statements; quoted identifiers and broader dialect shapes remain deferred.
+      - Single ALTER TABLE ADD COLUMN and named ADD CONSTRAINT accept ONLY. ADD COLUMN requires a complete unquoted column name followed by a type token.
       - Column facts identify explicit declaration names but do not model types, defaults, generated expressions, constraints, ordering semantics, or compatibility.
       - Constraint and index facts do not model inline column constraints, check/exclusion expressions, foreign-key actions, expression/partial/include indexes, predicate semantics, index selection, uniqueness, or referential integrity.
       - Enum labels and routine signatures, parameters, returns, languages, bodies, dynamic SQL, overload identity, and runtime reachability are omitted.
