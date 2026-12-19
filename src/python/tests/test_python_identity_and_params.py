@@ -463,3 +463,54 @@ def test_class_body_definition_order_and_enclosing_scope_decorators(tmp_path: Pa
     # Line 28: `return step()` inside `nested` resolves to `nested.<locals>.step`
     assert by_line[28].source_symbol == "sample.enclosing_factory.<locals>.nested"
     assert by_line[28].properties.get("targetSymbolId") == "py:function:sample.enclosing_factory.<locals>.nested.<locals>.step"
+
+
+def test_class_body_compound_statements_do_not_crash_or_misbind(tmp_path: Path) -> None:
+    source = (
+        "def step():\n"
+        "    return 1\n\n"
+        "def other():\n"
+        "    return 2\n\n"
+        "def manager():\n"
+        "    return None\n\n"
+        "class IfTryBox:\n"
+        "    if True:\n"
+        "        def step():\n"
+        "            return 10\n"
+        "    else:\n"
+        "        else_call = step()\n"
+        "    after_if = step()\n"
+        "    try:\n"
+        "        value = 1\n"
+        "    except Exception as err:\n"
+        "        value = 2\n\n"
+        "class LoopWithMatchBox:\n"
+        "    for step in [other]:\n"
+        "        for_call = step()\n"
+        "    after_for = step()\n\n"
+        "class WithBox:\n"
+        "    with manager() as step:\n"
+        "        with_call = step()\n\n"
+        "class MatchBox:\n"
+        "    match other:\n"
+        "        case step:\n"
+        "            match_call = step()\n"
+    )
+    repo = tmp_path / "repo-py-compound-class"
+    _write_files(repo, {"compound.py": source})
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out-py-compound-class")))
+
+    call_edges = [f for f in facts if f.fact_type == "CallEdge" and f.contract_element == "step"]
+    by_line = {f.evidence.start_line: f for f in call_edges}
+
+    # Line 15: else branch did NOT see `if`'s def step -> resolves to module `compound.step`
+    assert by_line[15].properties.get("targetSymbolId") == "py:function:compound.step"
+    # Line 16: after `if` conditionally defined `step` -> fails closed
+    assert "targetSymbolId" not in by_line[16].properties
+    # Line 24 & 25: `for step in [other]:` shadows `step` inside the loop and after it
+    assert "targetSymbolId" not in by_line[24].properties
+    assert "targetSymbolId" not in by_line[25].properties
+    # Line 29: `with manager() as step:` shadows `step` inside the with body
+    assert "targetSymbolId" not in by_line[29].properties
+    # Line 34: `case step:` shadows `step` inside the match case body
+    assert "targetSymbolId" not in by_line[34].properties

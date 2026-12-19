@@ -300,60 +300,143 @@ class AstVisitor(ast.NodeVisitor):
             else:
                 target[name] = binding
 
+    @staticmethod
+    def _reset_defs(target: dict[str, tuple[str, str] | None], snapshot: dict[str, tuple[str, str] | None]) -> None:
+        target.clear()
+        target.update(snapshot)
+
+    @staticmethod
+    def _shadow_walrus(expr: ast.AST | None, target: dict[str, tuple[str, str] | None]) -> None:
+        walrus_names: set[str] = set()
+        _collect_walrus_names(expr, walrus_names)
+        for name in walrus_names:
+            target[name] = None
+
+    @staticmethod
+    def _shadow_targets(node: ast.AST | None, target: dict[str, tuple[str, str] | None]) -> None:
+        names: set[str] = set()
+        _collect_target_names(node, names)
+        for name in names:
+            target[name] = None
+
+    @staticmethod
+    def _merge_branch_shadows(
+        before: dict[str, tuple[str, str] | None],
+        branches: list[dict[str, tuple[str, str] | None]],
+    ) -> dict[str, tuple[str, str] | None]:
+        merged = dict(before)
+        for branch_defs in branches:
+            for name, binding in branch_defs.items():
+                if name not in before or before[name] != binding:
+                    merged[name] = None
+        return merged
+
     def _visit_class_statements(
         self,
         statements: list[ast.stmt],
         class_frame: ScopeFrame,
         conditional: bool = False,
     ) -> None:
+        defs = class_frame.local_defs
         for stmt in statements:
             if isinstance(stmt, ast.If):
                 self.visit(stmt.test)
-                test_walrus: set[str] = set()
-                _collect_walrus_names(stmt.test, test_walrus)
-                for name in test_walrus:
-                    class_frame.local_defs[name] = None
-                before = dict(class_frame.local_defs)
+                self._shadow_walrus(stmt.test, defs)
+                before = dict(defs)
                 self._visit_class_statements(stmt.body, class_frame, conditional=True)
-                after_body = dict(class_frame.local_defs)
-                class_frame.local_defs = dict(before)
+                after_body = dict(defs)
+                self._reset_defs(defs, before)
                 self._visit_class_statements(stmt.orelse, class_frame, conditional=True)
-                after_else = dict(class_frame.local_defs)
-                merged = dict(before)
-                for branch_defs in (after_body, after_else):
-                    for name, binding in branch_defs.items():
-                        if name not in before or before[name] != binding:
-                            merged[name] = None
-                class_frame.local_defs = merged
+                after_else = dict(defs)
+                self._reset_defs(defs, self._merge_branch_shadows(before, [after_body, after_else]))
                 continue
             if isinstance(stmt, (ast.Try, ast.TryStar)):
-                before = dict(class_frame.local_defs)
+                before = dict(defs)
                 branch_results: list[dict[str, tuple[str, str] | None]] = []
                 self._visit_class_statements(stmt.body, class_frame, conditional=True)
-                branch_results.append(dict(class_frame.local_defs))
+                after_body = dict(defs)
+                branch_results.append(after_body)
+                after_try_shadowed = self._merge_branch_shadows(before, [after_body])
                 for handler in stmt.handlers:
-                    class_frame.local_defs = dict(before)
+                    self._reset_defs(defs, after_try_shadowed)
                     if handler.type is not None:
                         self.visit(handler.type)
                     if handler.name:
-                        class_frame.local_defs[handler.name] = None
+                        defs[handler.name] = None
                     self._visit_class_statements(handler.body, class_frame, conditional=True)
-                    branch_results.append(dict(class_frame.local_defs))
-                for extra in (stmt.orelse, stmt.finalbody):
-                    if extra:
-                        class_frame.local_defs = dict(before)
-                        self._visit_class_statements(extra, class_frame, conditional=True)
-                        branch_results.append(dict(class_frame.local_defs))
-                merged = dict(before)
-                for branch_defs in branch_results:
-                    for name, binding in branch_defs.items():
-                        if name not in before or before[name] != binding:
-                            merged[name] = None
-                class_frame.local_defs = merged
+                    branch_results.append(dict(defs))
+                if stmt.orelse:
+                    self._reset_defs(defs, after_body)
+                    self._visit_class_statements(stmt.orelse, class_frame, conditional=True)
+                    branch_results.append(dict(defs))
+                merged_before_finally = self._merge_branch_shadows(before, branch_results)
+                if stmt.finalbody:
+                    self._reset_defs(defs, merged_before_finally)
+                    self._visit_class_statements(stmt.finalbody, class_frame, conditional=True)
+                    branch_results.append(dict(defs))
+                self._reset_defs(defs, self._merge_branch_shadows(before, branch_results))
+                continue
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                self.visit(stmt.iter)
+                self._shadow_walrus(stmt.iter, defs)
+                before = dict(defs)
+                self._shadow_targets(stmt.target, defs)
+                for name in _collect_scope_bindings(stmt.body, class_frame.symbol, "class", set()):
+                    defs[name] = None
+                self._visit_class_statements(stmt.body, class_frame, conditional=True)
+                after_body = dict(defs)
+                after_loop_shadowed = self._merge_branch_shadows(before, [after_body])
+                branch_results = [after_body]
+                if stmt.orelse:
+                    self._reset_defs(defs, after_loop_shadowed)
+                    self._visit_class_statements(stmt.orelse, class_frame, conditional=True)
+                    branch_results.append(dict(defs))
+                self._reset_defs(defs, self._merge_branch_shadows(before, branch_results))
+                continue
+            if isinstance(stmt, ast.While):
+                self.visit(stmt.test)
+                self._shadow_walrus(stmt.test, defs)
+                before = dict(defs)
+                for name in _collect_scope_bindings(stmt.body, class_frame.symbol, "class", set()):
+                    defs[name] = None
+                self._visit_class_statements(stmt.body, class_frame, conditional=True)
+                after_body = dict(defs)
+                after_loop_shadowed = self._merge_branch_shadows(before, [after_body])
+                branch_results = [after_body]
+                if stmt.orelse:
+                    self._reset_defs(defs, after_loop_shadowed)
+                    self._visit_class_statements(stmt.orelse, class_frame, conditional=True)
+                    branch_results.append(dict(defs))
+                self._reset_defs(defs, self._merge_branch_shadows(before, branch_results))
+                continue
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    self.visit(item.context_expr)
+                    self._shadow_walrus(item.context_expr, defs)
+                    self._shadow_targets(item.optional_vars, defs)
+                self._visit_class_statements(stmt.body, class_frame, conditional=conditional)
+                continue
+            if isinstance(stmt, ast.Match):
+                self.visit(stmt.subject)
+                self._shadow_walrus(stmt.subject, defs)
+                before = dict(defs)
+                branch_results = []
+                for case in stmt.cases:
+                    self._reset_defs(defs, before)
+                    pattern_names: set[str] = set()
+                    _collect_pattern_names(case.pattern, pattern_names)
+                    for name in pattern_names:
+                        defs[name] = None
+                    if case.guard is not None:
+                        self.visit(case.guard)
+                        self._shadow_walrus(case.guard, defs)
+                    self._visit_class_statements(case.body, class_frame, conditional=True)
+                    branch_results.append(dict(defs))
+                self._reset_defs(defs, self._merge_branch_shadows(before, branch_results))
                 continue
             self.visit(stmt)
             stmt_bindings = _collect_scope_bindings([stmt], class_frame.symbol, "class", set())
-            self._merge_class_bindings(class_frame.local_defs, stmt_bindings, force_shadow=conditional)
+            self._merge_class_bindings(defs, stmt_bindings, force_shadow=conditional)
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         for default in node.args.defaults:
