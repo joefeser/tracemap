@@ -6,6 +6,46 @@ namespace TraceMap.Tests;
 public sealed class SqlShapeExtractorTests
 {
     [Theory]
+    [InlineData("#>")]
+    [InlineData("#>>")]
+    [InlineData("#-")]
+    public void Postgres_json_path_operators_preserve_static_table_identity(string op)
+    {
+        foreach (var path in new[] { "'{key}'", "ARRAY['key']", "@path", "$1", ":path", "pathcol",
+            "\"Path\"", "\"Paths\".\"Key\"", "(pathcol)", "(ARRAY['key'])", "(($1)::text[])", "/* key */ '{key}'" })
+        {
+            var sql = $"SELECT payload {op} {path} FROM events";
+            Assert.Equal("events", Assert.Single(SqlShapeExtractor.QueryShape(sql).TableNames));
+            Assert.True(SqlShapeExtractor.TryPrimaryTableIdentity(sql, out var primary));
+            Assert.Equal("events", primary);
+        }
+    }
+
+    [Theory]
+    [InlineData("#>")]
+    [InlineData("#>>")]
+    [InlineData("#-")]
+    public void Hash_path_syntax_does_not_expose_decoy_table_names(string op)
+    {
+        foreach (var sql in new[]
+        {
+            $"SELECT 1 {op} note FROM Fake\n FROM events",
+            $"SELECT payload {op} JOIN Fake\n FROM events",
+            $"SELECT payload {op} note FROM Fake\n FROM events",
+            $"SELECT payload {op} @path JOIN Fake\n FROM events",
+            $"SELECT payload {op} (ARRAY['x] FROM Fake --']) FROM events",
+            $"SELECT \"Payload\"{op}\"path FROM Fake\" FROM events"
+        })
+        {
+            var shape = SqlShapeExtractor.QueryShape(sql);
+            Assert.DoesNotContain("Fake", shape.TableNames);
+            SqlShapeExtractor.TryPrimaryTableIdentity(sql, out var primary);
+            Assert.DoesNotContain("Fake", primary ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(FactFactory.Hash(SqlShapeExtractor.NormalizeSql(sql), 32), shape.QueryShapeHash);
+        }
+    }
+
+    [Theory]
     [InlineData("SELECT * FROM Sales [2019]", "Sales")]
     [InlineData("SELECT * FROM dbo.Sales [2019]", "dbo.Sales")]
     [InlineData("SELECT * FROM [dbo].[Sales] [2019]", "dbo.Sales")]
@@ -86,6 +126,12 @@ public sealed class SqlShapeExtractorTests
     }
 
     [Theory]
+    [InlineData("SELECT payload #- '{key}' FROM events", "events")]
+    [InlineData("SELECT payload #- note FROM Fake\n FROM events", null)]
+    [InlineData("SELECT payload #- @path JOIN Fake\n FROM events", null)]
+    [InlineData("SELECT payload #> (pathcol) FROM events", "events")]
+    [InlineData("SELECT payload #>> \"Path\" FROM events", "events")]
+    [InlineData("SELECT (payload #- '{a}') #>> (ARRAY['key']) FROM events", "events")]
     [InlineData("SELECT payload[0][1]['key'] FROM events", "events")]
     [InlineData("SELECT payload[0] #>> @path FROM events", "events")]
     [InlineData("SELECT payload[0]['x] FROM Fake --'] FROM events", "events")]

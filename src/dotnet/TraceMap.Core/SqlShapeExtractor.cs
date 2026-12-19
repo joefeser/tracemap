@@ -261,16 +261,9 @@ public static class SqlShapeExtractor
             }
             else if (c == '/' && next == '*')
             {
-                var depth = 1;
-                i += 2;
-                while (i + 1 < text.Length && depth > 0)
-                {
-                    if (text[i] == '/' && text[i + 1] == '*') { depth++; i += 2; }
-                    else if (text[i] == '*' && text[i + 1] == '/') { depth--; i += 2; }
-                    else i++;
-                }
-                if (depth > 0) return string.Empty;
-                i--;
+                var length = BlockCommentLength(text.AsSpan(i));
+                if (length == 0) return string.Empty;
+                i += length - 1;
                 result.Append(' ');
             }
             else if (c == '$' && (i == 0 || !IsWord(text[i - 1])))
@@ -348,14 +341,38 @@ public static class SqlShapeExtractor
         }
         return result.ToString();
 
+        static int BlockCommentLength(ReadOnlySpan<char> comment)
+        {
+            var depth = 1;
+            for (var i = 2; i + 1 < comment.Length; i++)
+            {
+                if (comment[i] == '/' && comment[i + 1] == '*') { depth++; i++; }
+                else if (comment[i] == '*' && comment[i + 1] == '/')
+                {
+                    if (--depth == 0) return i + 2;
+                    i++;
+                }
+            }
+            return 0;
+        }
+
         static bool IsJsonPathOperator(ReadOnlySpan<char> before, ReadOnlySpan<char> remaining)
         {
-            if (!remaining.StartsWith("#>", StringComparison.Ordinal) || !EndsExpression(before))
+            if (remaining.Length < 2 || remaining[1] is not ('>' or '-') || !EndsExpression(before))
                 return false;
 
             var length = remaining.StartsWith("#>>", StringComparison.Ordinal) ? 3 : 2;
             var path = remaining[length..].TrimStart();
+            // Check the first operand token only. The main pass still masks
+            // literal contents and handles nested expressions and comments.
+            while (!path.IsEmpty && (path[0] == '(' || path.StartsWith("/*", StringComparison.Ordinal)))
+            {
+                var skip = path[0] == '(' ? 1 : BlockCommentLength(path);
+                if (skip == 0) return false;
+                path = path[skip..].TrimStart();
+            }
             if (path.IsEmpty) return false;
+            if (path[0] == '"') return path.Length > 1 && path[1] != '"';
             if (path[0] == '\'') return path.StartsWith("'{", StringComparison.Ordinal);
             if (path[0] is '@' or ':' or '$') return path.Length > 1 && IsWord(path[1]);
             var end = 0;
@@ -410,8 +427,9 @@ public static class SqlShapeExtractor
     // outer FROM clauses in one SELECT make either table attribution unsafe.
     private static bool HasAmbiguousHashSource(string sql)
     {
-        if (!sql.Contains("#>", StringComparison.Ordinal)) return false;
-        const string tokens = @"\[[A-Za-z_][A-Za-z0-9_]*\]|[()]|\bSELECT\b|" + FromKeyword;
+        // Only recognized path operators keep a hash in the masked projection.
+        if (!sql.Contains('#')) return false;
+        const string tokens = @"\[[A-Za-z_][A-Za-z0-9_]*\]|[()]|\b(?:SELECT|JOIN)\b|" + FromKeyword;
         var depth = 0;
         var seenFrom = false;
         foreach (var match in Regex.EnumerateMatches(sql, tokens, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, RegexBudget.LoadTolerant))
@@ -425,6 +443,10 @@ public static class SqlShapeExtractor
                 {
                     if (seenFrom) return true;
                     seenFrom = true;
+                }
+                else if (c is 'J' or 'j')
+                {
+                    if (!seenFrom) return true;
                 }
                 else seenFrom = false;
             }
