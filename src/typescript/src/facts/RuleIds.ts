@@ -55,14 +55,14 @@ export const RuleIds = {
 } as const;
 
 export const ScannerVersions = {
-  TraceMapTypeScript: "tracemap-typescript/0.1.0",
+  TraceMapTypeScript: "tracemap-typescript/0.2.0",
   RepoManifestExtractor: "repo-manifest/0.1.0",
   FileInventoryExtractor: "file-inventory/0.1.0",
   TypeScriptProjectExtractor: "typescript-project/0.2.0",
   TypeScriptPackageExtractor: "typescript-package/0.1.0",
   TypeScriptConfigExtractor: "typescript-config/0.1.0",
   TypeScriptSyntaxExtractor: "typescript-syntax/0.3.0",
-  TypeScriptSemanticExtractor: "typescript-semantic/0.4.0",
+  TypeScriptSemanticExtractor: "typescript-semantic/0.5.0",
   TypeScriptIntegrationExtractor: "typescript-integration/0.2.0",
   TypeScriptAngularHttpClientExtractor: "typescript-angular-httpclient/0.2.0",
   TypeScriptAngularTemplateExtractor: "typescript-angular-template/0.1.0",

@@ -6074,7 +6074,8 @@ rules:
       - ParameterDeclared
     limitations:
       - Requires a loadable TypeScript program and enough dependencies/path mappings for binding.
-      - Symbol IDs are stable for the same scan inputs but may change across file renames, package version changes, and compiler binding changes.
+      - Member and nested-type symbol IDs are qualified by enclosing class/interface/enum/namespace and static vs instance modifier (`[static]`), and overloaded callables emit signature-specific IDs alongside a stable `targetDeclarationSymbolId` family ID (`tracemap-typescript/0.2.0`, `typescript-semantic/0.5.0`).
+      - Symbol IDs are stable for the same scan inputs but are not cross-comparable with `tracemap-typescript/0.1.0` graph snapshots; rescan both revisions with the same scanner version before diffing edges or paths.
 
   - id: typescript.semantic.propertyaccess.v1
     name: TypeScript semantic property access
@@ -6087,13 +6088,13 @@ rules:
       - Does not prove reflection, dynamic property construction, proxy behavior, or runtime branch reachability.
 
   - id: typescript.semantic.importcallgap.v1
-    name: Unresolved imported invocation
-    description: Retains the local alias and call occurrence when the checker lacks a target declaration or callable signature.
+    name: Unresolved imported binding
+    description: Retains the local alias and site occurrence when the checker lacks an unambiguous target declaration or callable signature (missing module/export, cyclic re-export, or ambiguous `export *`).
     evidenceTier: Tier4Unknown
     emits:
       - AnalysisGap
     limitations:
-      - Applies to calls with an alias symbol. Dynamic dispatch and namespace member recovery remain outside this rule.
+      - Applies to calls, heritage clauses, property accesses, and object creations referencing unresolved, cyclic, or ambiguous import/re-export aliases. Dynamic dispatch and namespace member recovery remain outside this rule.
 
   - id: typescript.semantic.methodinvocation.v1
     name: TypeScript semantic method invocation
@@ -6113,6 +6114,7 @@ rules:
       - CallEdge
     limitations:
       - Call expression identities use zero-based UTF-16 spans in parsed text and are local to the scanned snapshot.
+      - Valid import/re-export aliases resolve to original declaration targets while preserving `localAlias`; unmatched overload calls (TS2769) emit an `UnresolvedOverloadCall` gap carrying `targetDeclarationSymbolId` rather than fabricating a resolved overload.
       - A call edge records a syntactic call site, not proof that the path executes at runtime.
 
   - id: typescript.semantic.objectcreation.v1

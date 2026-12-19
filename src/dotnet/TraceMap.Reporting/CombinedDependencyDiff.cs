@@ -278,6 +278,39 @@ public static class CombinedDependencyDiffer
         return new CombinedDependencyDiffResult(report, markdownPath, jsonPath, diffCount > 0);
     }
 
+    private static (string Family, int Generation)? SymbolIdentityGeneration(string version)
+    {
+        if (MethodIdentityGeneration(version) is int csharpGeneration)
+        {
+            return ("C# method", csharpGeneration);
+        }
+
+        const string tsPrefix = "tracemap-typescript/";
+        if (version.StartsWith(tsPrefix, StringComparison.Ordinal)
+            && TryParseMajorMinor(version.AsSpan(tsPrefix.Length), out var tsMajor, out var tsMinor))
+        {
+            return ("TypeScript symbol", tsMajor > 0 || tsMinor >= 2 ? 2 : 1);
+        }
+
+        return null;
+    }
+
+    private static bool TryParseMajorMinor(ReadOnlySpan<char> value, out int major, out int minor)
+    {
+        major = 0;
+        minor = 0;
+        var firstDot = value.IndexOf('.');
+        if (firstDot <= 0 || !int.TryParse(value[..firstDot], out major))
+        {
+            return false;
+        }
+
+        var rest = value[(firstDot + 1)..];
+        var secondDot = rest.IndexOf('.');
+        var minorSpan = secondDot < 0 ? rest : rest[..secondDot];
+        return minorSpan.Length > 0 && int.TryParse(minorSpan, out minor);
+    }
+
     private static int? MethodIdentityGeneration(string version)
     {
         const string prefix = "tracemap-milestone";
@@ -318,10 +351,12 @@ public static class CombinedDependencyDiffer
             foreach (var pair in before.Read.Sources.Join(after.Read.Sources, s => s.Label, s => s.Label,
                          (left, right) => (left, right), StringComparer.Ordinal))
             {
-                if (MethodIdentityGeneration(pair.left.ScannerVersion) is int left
-                    && MethodIdentityGeneration(pair.right.ScannerVersion) is int right && left != right)
+                if (SymbolIdentityGeneration(pair.left.ScannerVersion) is { } left
+                    && SymbolIdentityGeneration(pair.right.ScannerVersion) is { } right
+                    && string.Equals(left.Family, right.Family, StringComparison.Ordinal)
+                    && left.Generation != right.Generation)
                 {
-                    throw new InvalidDataException($"C# method identity generation changed between {pair.left.ScannerVersion} (v{left}) and {pair.right.ScannerVersion} (v{right}). Rescan both revisions with the same scanner before comparing edges or paths.");
+                    throw new InvalidDataException($"{left.Family} identity generation changed between {pair.left.ScannerVersion} (v{left.Generation}) and {pair.right.ScannerVersion} (v{right.Generation}). Rescan both revisions with the same scanner before comparing edges or paths.");
                 }
             }
         }
