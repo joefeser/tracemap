@@ -6605,6 +6605,9 @@ rules:
       - ParameterDeclared
     limitations:
       - Python MVP does not run a type checker or import user code.
+      - Module names derive from top-level package roots (`src/` layout when `src` is not itself a package, top-level `__init__.py` parents, or repo root for namespace/flat layouts) and local classes/functions are qualified by enclosing lexical scopes (`<locals>`, `python-adapter/0.3.0`, `python-ast/0.5.0`); duplicate module names across roots or root-level `__init__.py` emit explicit `Tier4Unknown` gaps.
+      - Parameters retain positional-only, positional-or-keyword, variadic (`*args`/`**kwargs`), and keyword-only declarations with `parameterKind`, `hasDefault`, `isReceiver`, and declaration-order ordinals.
+      - Symbol IDs from `python-adapter/0.3.0` are not cross-comparable with `python-adapter/0.1.0`/`0.2.0` graph snapshots; rescan both revisions with the same scanner version before diffing edges or paths.
       - Dynamic class creation, monkey patching, decorators that add members, and runtime annotations are not expanded.
 
   - id: python.ast.imports.v1
@@ -6647,7 +6650,7 @@ rules:
       - CallEdge
     limitations:
       - Call identities require AST end positions and use UTF-8 byte columns within the scanned snapshot.
-      - Callee names are syntax names and may be local functions, methods, constructors, or callable objects.
+      - Bare calls to uniquely defined same-module or enclosing-function definitions bind lexically (`targetSymbolId`) per Python LEGB scoping, failing closed when shadowed by parameters, local variables, imports, or conditional redefinitions; attribute/imported/dynamic callees remain unresolved syntax names.
       - Branch feasibility, callbacks, async scheduling, decorators, dynamic dispatch, and framework wiring are not modeled.
 
   - id: python.ast.objectcreation.v1

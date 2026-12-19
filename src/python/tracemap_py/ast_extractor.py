@@ -41,6 +41,14 @@ class ClassContext:
 
 
 @dataclass(frozen=True)
+class ScopeFrame:
+    kind: str  # "class" or "function"
+    name: str
+    symbol: str
+    local_defs: dict[str, tuple[str, str] | None] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class ParsedPythonFile:
     path: Path
     rel: str
@@ -50,9 +58,9 @@ class ParsedPythonFile:
 
 @dataclass(frozen=True)
 class PythonPrepass:
-    aliases_by_module: dict[str, dict[str, str]]
-    router_prefixes_by_module: dict[str, dict[str, str]]
-    flask_vars_by_module: dict[str, set[str]]
+    aliases_by_file: dict[str, dict[str, str]]
+    router_prefixes_by_file: dict[str, dict[str, str]]
+    flask_vars_by_file: dict[str, set[str]]
 
 
 def extract_python_files(repo: Path, manifest: ScanManifest, files: list[Path], package_roots: list[Path], dependencies: dict[str, str], gaps: list[str]) -> list[CodeFact]:
@@ -76,36 +84,102 @@ def extract_python_files(repo: Path, manifest: ScanManifest, files: list[Path], 
             facts.append(_gap(manifest, rel, "read-error", type(exc).__name__))
             continue
         parsed.append(ParsedPythonFile(path, rel, module_name(path, repo, package_roots), root))
+
+    files_by_module: dict[str, list[str]] = {}
+    for item in parsed:
+        files_by_module.setdefault(item.module, []).append(item.rel)
+    ambiguous_modules = {mod for mod, rels in files_by_module.items() if len(rels) > 1}
+    for item in parsed:
+        if item.module == "__init__" and item.rel == "__init__.py":
+            gaps.append(f"PythonRootPackageInitAmbiguous: {item.rel}")
+            facts.append(create_fact(
+                manifest, FactTypes.ANALYSIS_GAP, RuleIds.PY_BOUNDARY, EvidenceTiers.TIER4,
+                evidence(item.rel, 1, 1, "PythonAstExtractor", ScannerVersions.AST),
+                target_symbol=item.rel,
+                properties={
+                    "gapKind": "PythonRootPackageInitAmbiguous",
+                    "reason": "root-level-init-depends-on-checkout-directory-name",
+                    "moduleName": item.module,
+                },
+            ))
+        if item.module in ambiguous_modules:
+            gaps.append(f"PythonAmbiguousModuleRoot: {item.module} ({item.rel})")
+            facts.append(create_fact(
+                manifest, FactTypes.ANALYSIS_GAP, RuleIds.PY_BOUNDARY, EvidenceTiers.TIER4,
+                evidence(item.rel, 1, 1, "PythonAstExtractor", ScannerVersions.AST),
+                target_symbol=item.rel,
+                properties={
+                    "gapKind": "PythonAmbiguousModuleRoot",
+                    "reason": "duplicate-module-name-across-roots",
+                    "moduleName": item.module,
+                },
+            ))
+
     prepass = _prepass_python_files(parsed)
     for item in parsed:
-        aliases = prepass.aliases_by_module.get(item.module, {})
-        ctx = PythonContext(repo, package_roots, dependencies, import_aliases=aliases, resolved_router_prefixes=prepass.router_prefixes_by_module.get(item.module, {}), flask_vars=prepass.flask_vars_by_module.get(item.module, set()))
+        aliases = prepass.aliases_by_file.get(item.rel, {})
+        ctx = PythonContext(
+            repo,
+            package_roots,
+            dependencies,
+            import_aliases=dict(aliases),
+            resolved_router_prefixes=prepass.router_prefixes_by_file.get(item.rel, {}),
+            flask_vars=prepass.flask_vars_by_file.get(item.rel, set()),
+        )
         _seed_context_imports(ctx, aliases)
-        visitor = AstVisitor(manifest, item.rel, item.module, ctx)
+        visitor = AstVisitor(manifest, item.rel, item.module, ctx, item.root)
         visitor.visit(item.root)
         facts.extend(visitor.facts)
     return facts
 
 
 class AstVisitor(ast.NodeVisitor):
-    def __init__(self, manifest: ScanManifest, rel: str, module: str, ctx: PythonContext):
+    def __init__(self, manifest: ScanManifest, rel: str, module: str, ctx: PythonContext, module_root: ast.Module | None = None):
         self.manifest = manifest
         self.rel = rel
         self.module = module
         self.ctx = ctx
         self.facts: list[CodeFact] = []
-        self.class_stack: list[str] = []
+        self.scope_stack: list[ScopeFrame] = []
         self.class_context_stack: list[ClassContext] = []
-        self.function_stack: list[str] = []
         self.parameters_stack: list[set[str]] = []
+        self.module_defs: dict[str, tuple[str, str] | None] = (
+            _collect_scope_bindings(module_root.body, module, "module", set()) if module_root is not None else {}
+        )
 
     @property
     def containing_symbol(self) -> str | None:
-        if self.function_stack:
-            return ".".join([self.module, *self.class_stack, self.function_stack[-1]])
-        if self.class_stack:
-            return ".".join([self.module, *self.class_stack])
+        if self.scope_stack:
+            return self.scope_stack[-1].symbol
         return self.module
+
+    def _current_owner_symbol(self) -> str:
+        return self.scope_stack[-1].symbol if self.scope_stack else self.module
+
+    def _child_symbol(self, name: str) -> str:
+        if not self.scope_stack:
+            return _module_symbol(self.module, name)
+        parent = self.scope_stack[-1]
+        if parent.kind == "function":
+            return f"{parent.symbol}.<locals>.{name}"
+        return f"{parent.symbol}.{name}"
+
+    def _current_class_symbol(self) -> str | None:
+        return self.class_context_stack[-1].symbol if self.class_context_stack else None
+
+    def _in_direct_class_body(self) -> bool:
+        return bool(self.scope_stack and self.scope_stack[-1].kind == "class")
+
+    def _resolve_lexical_callable(self, name: str) -> tuple[str, str] | None:
+        for frame in reversed(self.scope_stack):
+            # Per Python LEGB rules, class bodies are not enclosing scopes for nested functions.
+            if frame.kind == "class":
+                continue
+            if name in frame.local_defs:
+                return frame.local_defs[name]
+        if name in self.module_defs:
+            return self.module_defs[name]
+        return None
 
     def _record_import_limit(self, node: ast.Import | ast.ImportFrom) -> None:
         # One observation per statement, including relative and multi-name imports.
@@ -153,13 +227,14 @@ class AstVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if self.class_stack and isinstance(node.target, ast.Name):
-            containing = ".".join([self.module, *self.class_stack])
+        if self._in_direct_class_body() and isinstance(node.target, ast.Name):
+            containing = self._current_class_symbol() or self.module
             self._field_fact(node, node.target.id, containing, _safe_name(node.annotation), node.value)
         self.generic_visit(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        symbol = ".".join([self.module, *self.class_stack, node.name])
+        owner = self._current_owner_symbol()
+        symbol = self._child_symbol(node.name)
         bases = [_safe_name(base) for base in node.bases]
         is_pydantic = any(base.endswith("BaseModel") for base in bases)
         is_dataclass = any(_decorator_name(dec).endswith("dataclass") for dec in node.decorator_list)
@@ -174,9 +249,10 @@ class AstVisitor(ast.NodeVisitor):
                 rule,
                 tier,
                 self._span(node, "PythonAstExtractor", ScannerVersions.AST),
+                source_symbol=owner,
                 target_symbol=symbol,
                 contract_element=node.name,
-                properties={**_symbol_props("target", _symbol_id(symbol, "class"), "class", symbol), "name": node.name, "typeName": node.name, "namespace": self.module, "targetSymbol": symbol},
+                properties={**_symbol_props("target", _symbol_id(symbol, "class"), "class", symbol), "name": node.name, "typeName": node.name, "namespace": owner, "targetSymbol": symbol},
             )
         )
         for base in bases:
@@ -193,12 +269,12 @@ class AstVisitor(ast.NodeVisitor):
                         properties={**_symbol_props("source", _symbol_id(symbol, "class"), "class", symbol), "sourceSymbolId": _symbol_id(symbol, "class"), "targetSymbolId": _symbol_id(base, "class"), "relationshipKind": "ExtendsClass"},
                     )
                 )
-        self.class_stack.append(node.name)
+        self.scope_stack.append(ScopeFrame("class", node.name, symbol))
         self.class_context_stack.append(ClassContext(symbol, is_pydantic, is_dataclass, is_sqlalchemy, table_name))
         for stmt in node.body:
             self.visit(stmt)
         self.class_context_stack.pop()
-        self.class_stack.pop()
+        self.scope_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._visit_function(node)
@@ -237,7 +313,9 @@ class AstVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        symbol = ".".join([self.module, *self.class_stack, node.name])
+        in_class = self._in_direct_class_body()
+        owner = self._current_owner_symbol()
+        symbol = self._child_symbol(node.name)
         self.facts.append(
             create_fact(
                 self.manifest,
@@ -245,18 +323,20 @@ class AstVisitor(ast.NodeVisitor):
                 RuleIds.PY_DECLARATIONS,
                 EvidenceTiers.TIER3,
                 self._span(node, "PythonAstExtractor", ScannerVersions.AST),
-                source_symbol=".".join([self.module, *self.class_stack]) if self.class_stack else self.module,
+                source_symbol=owner,
                 target_symbol=symbol,
                 contract_element=node.name,
-                properties={**_symbol_props("target", _symbol_id(symbol, "function"), "function", symbol), "methodName": node.name, "name": node.name, "containingType": ".".join([self.module, *self.class_stack])},
+                properties={**_symbol_props("target", _symbol_id(symbol, "function"), "function", symbol), "methodName": node.name, "name": node.name, "containingType": owner},
             )
         )
-        params = {arg.arg for arg in node.args.args}
-        self.function_stack.append(node.name)
+        extracted_params = _extract_parameters(node, in_class)
+        params = {arg.arg for arg, _, _, _ in extracted_params}
+        local_defs = _collect_scope_bindings(node.body, symbol, "function", params)
+        self.scope_stack.append(ScopeFrame("function", node.name, symbol, local_defs))
         self.parameters_stack.append(params)
         for decorator in node.decorator_list:
             self.visit(decorator)
-        for index, arg in enumerate(node.args.args):
+        for index, (arg, param_kind, has_default, is_receiver) in enumerate(extracted_params):
             param_symbol = f"{symbol}({arg.arg})"
             self.facts.append(
                 create_fact(
@@ -268,13 +348,21 @@ class AstVisitor(ast.NodeVisitor):
                     source_symbol=symbol,
                     target_symbol=param_symbol,
                     contract_element=arg.arg,
-                    properties={**_symbol_props("target", _symbol_id(param_symbol, "parameter"), "parameter", param_symbol), "parameterName": arg.arg, "parameterType": _safe_name(arg.annotation), "parameterOrdinal": index},
+                    properties={
+                        **_symbol_props("target", _symbol_id(param_symbol, "parameter"), "parameter", param_symbol),
+                        "parameterName": arg.arg,
+                        "parameterType": _safe_name(arg.annotation),
+                        "parameterOrdinal": index,
+                        "parameterKind": param_kind,
+                        "hasDefault": "true" if has_default else "false",
+                        "isReceiver": "true" if is_receiver else "false",
+                    },
                 )
             )
         for stmt in node.body:
             self.visit(stmt)
         self.parameters_stack.pop()
-        self.function_stack.pop()
+        self.scope_stack.pop()
 
     def _field_fact(self, node: ast.AST, name: str, containing: str, annotation: str, value: ast.AST | None) -> None:
         target = f"{containing}.{name}"
@@ -353,13 +441,13 @@ class AstVisitor(ast.NodeVisitor):
         self.facts.append(create_fact(self.manifest, FactTypes.CONFIG_KEY_DECLARED, RuleIds.CONFIG, EvidenceTiers.TIER2, self._span(node, "PythonAstExtractor", ScannerVersions.CONFIG), source_symbol=self.containing_symbol, target_symbol=key, contract_element=key, properties={"keyPath": key, "name": key, "valueKind": node.value.__class__.__name__}))
 
     def _record_class_column_assignment(self, node: ast.Assign) -> None:
-        if not self.class_stack or not self.class_context_stack or not self.class_context_stack[-1].is_sqlalchemy:
+        if not self._in_direct_class_body() or not self.class_context_stack or not self.class_context_stack[-1].is_sqlalchemy:
             return
         if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
             return
         if not _is_sqlalchemy_column_value(self._call_name(node.value)):
             return
-        containing = ".".join([self.module, *self.class_stack])
+        containing = self._current_class_symbol() or self.module
         self._column_fact(node, node.targets[0].id, containing, node.value)
 
     def _record_field_alias(self, node: ast.Assign) -> None:
@@ -369,7 +457,8 @@ class AstVisitor(ast.NodeVisitor):
         if _safe_name(target.value) != "self" or not isinstance(node.value, (ast.Name, ast.Attribute)):
             return
         containing = self.containing_symbol or self.module
-        field_symbol = f"{'.'.join([self.module, *self.class_stack])}.{target.attr}" if self.class_stack else f"{self.module}.{target.attr}"
+        class_symbol = self._current_class_symbol()
+        field_symbol = f"{class_symbol}.{target.attr}" if class_symbol else f"{self.module}.{target.attr}"
         origin = _safe_name(node.value)
         origin_kind = "parameter" if self.parameters_stack and isinstance(node.value, ast.Name) and node.value.id in self.parameters_stack[-1] else "name"
         origin_symbol = _scoped_value_symbol(containing, origin)
@@ -506,15 +595,29 @@ class AstVisitor(ast.NodeVisitor):
         if not name:
             return
         site = self._occurrence(node)
+        lexical_target = self._resolve_lexical_callable(node.func.id) if isinstance(node.func, ast.Name) else None
+        source_props: dict[str, str] = {}
+        if self.scope_stack:
+            frame = self.scope_stack[-1]
+            source_props = _symbol_props("source", _symbol_id(frame.symbol, frame.kind), frame.kind, frame.symbol)
+        target_props: dict[str, str] = {}
+        if lexical_target is not None:
+            target_sym, target_kind = lexical_target
+            target_props = _symbol_props("target", _symbol_id(target_sym, target_kind), target_kind, target_sym)
         self.facts.append(create_fact(self.manifest, FactTypes.INVOCATION_NAME, RuleIds.PY_INVOCATION, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={**site, "methodName": name.split(".")[-1], "name": name.split(".")[-1], "targetSymbol": name, "expressionHash": _node_hash(node.func)}))
-        self.facts.append(create_fact(self.manifest, FactTypes.CALL_EDGE, RuleIds.PY_CALLGRAPH, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={**site, "callKind": "Invocation", "methodName": name.split(".")[-1], "targetSymbol": name}))
+        self.facts.append(create_fact(self.manifest, FactTypes.CALL_EDGE, RuleIds.PY_CALLGRAPH, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={**site, **source_props, **target_props, "callKind": "Invocation", "methodName": name.split(".")[-1], "targetSymbol": name}))
 
     def _record_object_creation(self, node: ast.Call) -> None:
         name = self._call_name(node)
         if not name or not name.split(".")[-1][:1].isupper():
             return
         assigned = ""
-        self.facts.append(create_fact(self.manifest, FactTypes.OBJECT_CREATED, RuleIds.PY_OBJECT, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={**self._occurrence(node), "createdType": name, "typeName": name.split(".")[-1], "constructorSymbol": name, "assignedTo": assigned, "argumentCount": len(node.args)}))
+        lexical_target = self._resolve_lexical_callable(node.func.id) if isinstance(node.func, ast.Name) else None
+        target_props: dict[str, str] = {}
+        if lexical_target is not None and lexical_target[1] == "class":
+            target_sym, target_kind = lexical_target
+            target_props = _symbol_props("target", _symbol_id(target_sym, target_kind), target_kind, target_sym)
+        self.facts.append(create_fact(self.manifest, FactTypes.OBJECT_CREATED, RuleIds.PY_OBJECT, EvidenceTiers.TIER3, self._span(node, "PythonAstExtractor", ScannerVersions.AST), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name.split(".")[-1], properties={**self._occurrence(node), **target_props, "createdType": name, "typeName": name.split(".")[-1], "constructorSymbol": name, "assignedTo": assigned, "argumentCount": len(node.args)}))
 
     def _record_argument_flow(self, node: ast.Call) -> None:
         if not self.parameters_stack:
@@ -613,13 +716,13 @@ def _gap(manifest: ScanManifest, rel: str, kind: str, message: str, line: int = 
 
 
 def _prepass_python_files(files: list[ParsedPythonFile]) -> PythonPrepass:
-    aliases_by_module: dict[str, dict[str, str]] = {}
+    aliases_by_file: dict[str, dict[str, str]] = {}
     local_router_prefixes: dict[str, str] = {}
     local_flask_vars: set[str] = set()
     include_prefixes: dict[str, str] = {}
     for item in files:
         aliases = _import_aliases(item.root)
-        aliases_by_module[item.module] = aliases
+        aliases_by_file[item.rel] = aliases
         for node in ast.walk(item.root):
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Call):
                 call = _resolve_alias(_call_name(node.value), aliases)
@@ -632,9 +735,9 @@ def _prepass_python_files(files: list[ParsedPythonFile]) -> PythonPrepass:
                 if router_symbol:
                     include_prefixes[router_symbol] = _kw_literal(node, "prefix") or ""
     include_prefixes = _normalize_include_prefixes(include_prefixes, local_router_prefixes)
-    router_prefixes_by_module: dict[str, dict[str, str]] = {}
+    router_prefixes_by_file: dict[str, dict[str, str]] = {}
     for item in files:
-        aliases = aliases_by_module.get(item.module, {})
+        aliases = aliases_by_file.get(item.rel, {})
         module_prefixes: dict[str, str] = {}
         for symbol, local_prefix in local_router_prefixes.items():
             module, _, local_name = symbol.rpartition(".")
@@ -645,15 +748,15 @@ def _prepass_python_files(files: list[ParsedPythonFile]) -> PythonPrepass:
             if imported in local_router_prefixes:
                 module_prefixes[local_name] = combine_paths(include_prefixes.get(imported, ""), local_router_prefixes[imported])
         if module_prefixes:
-            router_prefixes_by_module[item.module] = module_prefixes
-    flask_vars_by_module = _flask_vars_by_module(files, aliases_by_module, local_flask_vars)
-    return PythonPrepass(aliases_by_module, router_prefixes_by_module, flask_vars_by_module)
+            router_prefixes_by_file[item.rel] = module_prefixes
+    flask_vars_by_file = _flask_vars_by_file(files, aliases_by_file, local_flask_vars)
+    return PythonPrepass(aliases_by_file, router_prefixes_by_file, flask_vars_by_file)
 
 
-def _flask_vars_by_module(files: list[ParsedPythonFile], aliases_by_module: dict[str, dict[str, str]], local_flask_vars: set[str]) -> dict[str, set[str]]:
+def _flask_vars_by_file(files: list[ParsedPythonFile], aliases_by_file: dict[str, dict[str, str]], local_flask_vars: set[str]) -> dict[str, set[str]]:
     result: dict[str, set[str]] = {}
     for item in files:
-        aliases = aliases_by_module.get(item.module, {})
+        aliases = aliases_by_file.get(item.rel, {})
         module_vars: set[str] = set()
         for symbol in local_flask_vars:
             module, _, local_name = symbol.rpartition(".")
@@ -665,7 +768,7 @@ def _flask_vars_by_module(files: list[ParsedPythonFile], aliases_by_module: dict
                 module_vars.add(local_name)
                 module_vars.add(imported)
         if module_vars:
-            result[item.module] = module_vars
+            result[item.rel] = module_vars
     return result
 
 
@@ -841,3 +944,112 @@ def _symbol_props(role: str, symbol_id: str, kind: str, display: str) -> dict[st
         f"{role}SymbolKind": kind,
         f"{role}SymbolDisplayName": display,
     }
+
+
+def _extract_parameters(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    in_class: bool,
+) -> list[tuple[ast.arg, str, bool, bool]]:
+    decorators = {_decorator_name(dec).split(".")[-1] for dec in node.decorator_list}
+    has_receiver = in_class and "staticmethod" not in decorators
+
+    positional = [*node.args.posonlyargs, *node.args.args]
+    default_offset = len(positional) - len(node.args.defaults)
+    result: list[tuple[ast.arg, str, bool, bool]] = []
+    for idx, arg in enumerate(node.args.posonlyargs):
+        result.append((arg, "positional_only", idx >= default_offset, has_receiver and len(result) == 0))
+    for offset, arg in enumerate(node.args.args):
+        pos_idx = len(node.args.posonlyargs) + offset
+        result.append((arg, "positional_or_keyword", pos_idx >= default_offset, has_receiver and len(result) == 0))
+    if node.args.vararg is not None:
+        result.append((node.args.vararg, "var_positional", False, False))
+    for kw_arg, kw_default in zip(node.args.kwonlyargs, node.args.kw_defaults):
+        result.append((kw_arg, "keyword_only", kw_default is not None, False))
+    if node.args.kwarg is not None:
+        result.append((node.args.kwarg, "var_keyword", False, False))
+    return result
+
+
+def _collect_scope_bindings(
+    statements: list[ast.stmt],
+    owner_symbol: str,
+    owner_kind: str,
+    param_names: set[str],
+) -> dict[str, tuple[str, str] | None]:
+    bindings: dict[str, tuple[str, str] | None] = {name: None for name in param_names}
+    external_names: set[str] = set()
+
+    def mark_shadow(name: str) -> None:
+        if name not in external_names:
+            bindings[name] = None
+
+    def mark_target(target: ast.AST | None) -> None:
+        if target is None:
+            return
+        if isinstance(target, ast.Name):
+            mark_shadow(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                mark_target(elt)
+        elif isinstance(target, ast.Starred):
+            mark_target(target.value)
+
+    def walk_block(stmts: list[ast.stmt], conditional: bool) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.Global, ast.Nonlocal)):
+                for name in stmt.names:
+                    external_names.add(name)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                child_sym = f"{owner_symbol}.<locals>.{stmt.name}" if owner_kind == "function" else _module_symbol(owner_symbol, stmt.name)
+                if conditional or stmt.name in bindings or stmt.name in external_names:
+                    mark_shadow(stmt.name)
+                else:
+                    bindings[stmt.name] = (child_sym, "function")
+            elif isinstance(stmt, ast.ClassDef):
+                child_sym = f"{owner_symbol}.<locals>.{stmt.name}" if owner_kind == "function" else _module_symbol(owner_symbol, stmt.name)
+                if conditional or stmt.name in bindings or stmt.name in external_names:
+                    mark_shadow(stmt.name)
+                else:
+                    bindings[stmt.name] = (child_sym, "class")
+            elif isinstance(stmt, ast.Assign):
+                for t in stmt.targets:
+                    mark_target(t)
+            elif isinstance(stmt, ast.AnnAssign):
+                mark_target(stmt.target)
+            elif isinstance(stmt, ast.AugAssign):
+                mark_target(stmt.target)
+            elif isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    mark_shadow(alias.asname or alias.name.split(".")[0])
+            elif isinstance(stmt, ast.ImportFrom):
+                for alias in stmt.names:
+                    if alias.name != "*":
+                        mark_shadow(alias.asname or alias.name)
+            elif isinstance(stmt, ast.If):
+                walk_block(stmt.body, True)
+                walk_block(stmt.orelse, True)
+            elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                mark_target(stmt.target)
+                walk_block(stmt.body, True)
+                walk_block(stmt.orelse, True)
+            elif isinstance(stmt, ast.While):
+                walk_block(stmt.body, True)
+                walk_block(stmt.orelse, True)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    mark_target(item.optional_vars)
+                walk_block(stmt.body, conditional)
+            elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                walk_block(stmt.body, True)
+                for handler in stmt.handlers:
+                    if handler.name:
+                        mark_shadow(handler.name)
+                    walk_block(handler.body, True)
+                walk_block(stmt.orelse, True)
+                walk_block(stmt.finalbody, True)
+            elif isinstance(stmt, ast.Match):
+                for case in stmt.cases:
+                    walk_block(case.body, True)
+
+    walk_block(statements, False)
+    return bindings
