@@ -133,8 +133,10 @@ public sealed record SymbolIdentity(
     string DisplayName,
     string? AssemblyName,
     string? AssemblyVersion,
-    string? ContainingSymbolId,
-    string? DeclarationSymbolId = null);
+    string? ContainingSymbolId)
+{
+    public string? DeclarationSymbolId { get; init; }
+}
 
 public sealed record SymbolOccurrence(
     string SymbolId,

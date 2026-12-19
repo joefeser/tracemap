@@ -435,4 +435,30 @@ public sealed class CSharpMethodIdentityTests
         Assert.Contains(multiHop.Impacts, item => item.Symbol.DisplayName.Contains("IntCaller.CallInt", StringComparison.Ordinal));
         Assert.Contains(multiHop.Impacts, item => item.Symbol.DisplayName.Contains("StringCaller.CallString", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void SymbolIdentity_preserves_seven_argument_constructor_and_deconstruction_with_init_only_declaration_id()
+    {
+        var ctor = typeof(SymbolIdentity).GetConstructor([
+            typeof(string), typeof(string), typeof(string), typeof(string),
+            typeof(string), typeof(string), typeof(string)
+        ]);
+        Assert.NotNull(ctor);
+
+        var plain = new SymbolIdentity("id-1", "csharp", "Method", "Foo.Bar()", "Asm", "1.0.0.0", "type-1");
+        Assert.Null(plain.DeclarationSymbolId);
+
+        var (symbolId, language, kind, displayName, assemblyName, assemblyVersion, containingSymbolId) = plain;
+        Assert.Equal("id-1", symbolId);
+        Assert.Equal("csharp", language);
+        Assert.Equal("Method", kind);
+        Assert.Equal("Foo.Bar()", displayName);
+        Assert.Equal("Asm", assemblyName);
+        Assert.Equal("1.0.0.0", assemblyVersion);
+        Assert.Equal("type-1", containingSymbolId);
+
+        var withDeclaration = plain with { DeclarationSymbolId = "decl-1" };
+        Assert.Equal("decl-1", withDeclaration.DeclarationSymbolId);
+        Assert.NotEqual(plain, withDeclaration);
+    }
 }

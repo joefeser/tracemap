@@ -45,8 +45,10 @@ public static class CSharpSymbolIdentityProvider
             symbol.ToDisplayString(DisplayFormat),
             symbol.ContainingAssembly?.Identity.Name,
             symbol.ContainingAssembly?.Identity.Version?.ToString(),
-            containingSymbolId,
-            declarationSymbolId);
+            containingSymbolId)
+        {
+            DeclarationSymbolId = declarationSymbolId
+        };
     }
 
     public static SymbolIdentity? TryCreateDeclaration(ISymbol? symbol)
