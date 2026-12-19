@@ -34,8 +34,6 @@ public static partial class PostgresSchemaMigrationExtractor
                     continue;
                 }
                 var statementHash = FactFactory.Hash(structural, 32);
-                if (snapshotFormat is null)
-                    recognizedStatementHashes.Add(statementHash);
                 if (!statement.LexicallyComplete || !HasBalancedParentheses(structural))
                 {
                     fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "IncompleteDdlStatement", statementHash));
@@ -55,7 +53,7 @@ public static partial class PostgresSchemaMigrationExtractor
                         fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "CreateTableClauseUnsupported", statementHash));
                     else if (columns.Count == 0)
                         fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "CreateTableColumnsUnavailable", statementHash));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
@@ -70,7 +68,7 @@ public static partial class PostgresSchemaMigrationExtractor
                 {
                     fileFacts.Add(Surface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, table, column, "add-column", "migration-operation"));
                     fileFacts.Add(Surface(manifest, FactTypes.PostgresSchemaColumnDeclared, file.RelativePath, statement, schema, table, column, "add-column", "column"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
@@ -78,35 +76,35 @@ public static partial class PostgresSchemaMigrationExtractor
                 {
                     fileFacts.Add(ConstraintSurface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, table, alterConstraint, "add-constraint", "migration-operation"));
                     fileFacts.Add(ConstraintSurface(manifest, FactTypes.PostgresSchemaConstraintDeclared, file.RelativePath, statement, schema, table, alterConstraint, "add-constraint", "constraint"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
                 if (TryAlterDropColumn(structural, out schema, out table, out column, out var dropBehavior))
                 {
                     fileFacts.Add(ChangeSurface(manifest, file.RelativePath, statement, schema, table, column, null, "drop-column", dropBehavior));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
                 if (TryAlterRenameColumn(structural, out schema, out table, out column, out var newColumn))
                 {
                     fileFacts.Add(ChangeSurface(manifest, file.RelativePath, statement, schema, table, column, newColumn, "rename-column"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
                 if (TryAlterRenameTable(structural, out schema, out table, out var newTable))
                 {
                     fileFacts.Add(ChangeSurface(manifest, file.RelativePath, statement, schema, table, null, newTable, "rename-table"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
                 if (TryDropTable(structural, out schema, out table, out dropBehavior))
                 {
                     fileFacts.Add(ChangeSurface(manifest, file.RelativePath, statement, schema, table, null, null, "drop-table", dropBehavior));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
@@ -114,7 +112,7 @@ public static partial class PostgresSchemaMigrationExtractor
                 {
                     fileFacts.Add(IndexSurface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, table, index, "migration-operation"));
                     fileFacts.Add(IndexSurface(manifest, FactTypes.PostgresSchemaIndexDeclared, file.RelativePath, statement, schema, table, index, "index"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
@@ -122,7 +120,7 @@ public static partial class PostgresSchemaMigrationExtractor
                 {
                     fileFacts.Add(EnumSurface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, enumName, "migration-operation"));
                     fileFacts.Add(EnumSurface(manifest, FactTypes.PostgresSchemaEnumDeclared, file.RelativePath, statement, schema, enumName, "enum"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
@@ -137,7 +135,7 @@ public static partial class PostgresSchemaMigrationExtractor
                 {
                     fileFacts.Add(RoutineSurface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, routineName, routineKind, "migration-operation"));
                     fileFacts.Add(RoutineSurface(manifest, FactTypes.PostgresSchemaRoutineDeclared, file.RelativePath, statement, schema, routineName, routineKind, "routine"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
@@ -211,12 +209,6 @@ public static partial class PostgresSchemaMigrationExtractor
     {
         if (snapshotFormat is not null && TryUnsupportedSnapshotDdlFamily(sql, out var family))
             families.Add(family);
-    }
-
-    private static void AddRecognizedSnapshotStatementHash(string? snapshotFormat, string statementHash, ICollection<string> hashes)
-    {
-        if (snapshotFormat is not null)
-            hashes.Add(statementHash);
     }
 
     private static bool StartsSupportedFamily(string sql) =>

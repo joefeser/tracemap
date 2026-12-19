@@ -65,6 +65,40 @@ public sealed class PostgresSchemaMigrationExtractorTests
         Assert.DoesNotContain("MixedCase", JsonSerializer.Serialize(facts), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("CREATE TABLE t (id INTEGER PRIMARY KEY) WITHOUT ROWID;")]
+    [InlineData("CREATE TABLE [dbo].[Orders] ([Id] int);")]
+    [InlineData("CREATE TABLE t (id int")]
+    public void Gap_only_ddl_does_not_establish_migration_file_evidence(string sql)
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "gap.sql"), sql);
+        var facts = Extract(temp.Path);
+        Assert.Equal(RuleIds.DatabasePostgresSchemaMigrationGap, Assert.Single(facts).RuleId);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("-- PostgreSQL database dump\n")]
+    public void Migration_hash_covers_only_projected_statements_in_source_order(string prefix)
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "mixed.sql"), prefix + """
+            CREATE TABLE t (id int);
+            DROP VIEW unsupported;
+            ALTER TABLE t ADD COLUMN amount int;
+            CREATE TABLE incomplete (
+            """);
+
+        var facts = Extract(temp.Path);
+        var hashes = facts.Where(f => f.FactType == FactTypes.PostgresMigrationOperation)
+            .Select(f => f.Evidence.SnippetHash).ToArray();
+        Assert.Equal(2, hashes.Length);
+        var file = Assert.Single(facts, f => f.FactType == FactTypes.PostgresMigrationFileDeclared);
+        Assert.Equal(FactFactory.Hash(string.Join(";", hashes), 32), file.Evidence.SnippetHash);
+        Assert.Equal(2, facts.Count(f => f.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap && f.Properties["statementOrdinal"] != "0"));
+    }
+
     [Fact]
     public void Extract_emits_bounded_table_column_operation_and_file_evidence()
     {
@@ -363,7 +397,7 @@ public sealed class PostgresSchemaMigrationExtractorTests
         var facts = Extract(temp.Path);
         var json = JsonSerializer.Serialize(facts);
 
-        Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresMigrationFileDeclared);
+        Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.PostgresMigrationFileDeclared);
         Assert.Equal(3, facts.Count(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap));
         Assert.All(facts.Where(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap), fact =>
             Assert.Equal("UnsupportedSchemaDdlShape", fact.Properties["classification"]));

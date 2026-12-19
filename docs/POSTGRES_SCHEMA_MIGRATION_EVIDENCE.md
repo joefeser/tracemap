@@ -10,6 +10,11 @@ column, constraint, index, enum, and routine facts with rule IDs, Tier 2 evidenc
 repository-relative statement spans, commit-bound scan provenance, extractor
 version, bounded coverage labels, and limitations.
 
+A migration-file fact requires at least one projected operation. Its evidence
+hash covers only projected statement hashes in source order, including
+partially supported CREATE TABLE operations. Unsupported or incomplete DDL
+alone produces gaps. Shared SQL syntax cannot establish the engine dialect.
+
 Checked-in schema snapshots are recognized only when an active line comment
 contains the standard `-- PostgreSQL database dump` header or the explicit
 `-- tracemap-postgres-schema-snapshot: v1` directive. A filename such as
