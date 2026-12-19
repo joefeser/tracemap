@@ -294,7 +294,9 @@ public static class SqlShapeExtractor
             {
                 // ARRAY constructors and subscripts can contain strings. Read
                 // their contents normally, including brackets inside literals.
-                result.Append('(');
+                // Mark the synthetic grouping so a bracketed alias cannot
+                // look like the opening parenthesis of a function call.
+                result.Append("?(");
                 previous = "(";
                 arrayDepth++;
             }
@@ -366,10 +368,10 @@ public static class SqlShapeExtractor
             if (before.Equals("ARRAY", StringComparison.OrdinalIgnoreCase))
                 return true;
 
-            // Keep bracketed SQL Server names and aliases on the identifier path.
+            // Numeric subscripts can use the same opaque token as numeric
+            // SQL Server aliases. Strings need lexical handling for embedded ']'.
             var subscript = remaining.TrimStart();
-            return !subscript.IsEmpty && (subscript[0] == '\'' || char.IsAsciiDigit(subscript[0]))
-                && EndsExpression(before);
+            return !subscript.IsEmpty && subscript[0] == '\'' && EndsExpression(before);
         }
 
         static bool EndsExpression(ReadOnlySpan<char> token) =>

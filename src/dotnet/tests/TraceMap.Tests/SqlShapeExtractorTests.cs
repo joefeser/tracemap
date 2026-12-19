@@ -6,6 +6,32 @@ namespace TraceMap.Tests;
 public sealed class SqlShapeExtractorTests
 {
     [Theory]
+    [InlineData("SELECT * FROM Sales [2019]", "Sales")]
+    [InlineData("SELECT * FROM dbo.Sales [2019]", "dbo.Sales")]
+    [InlineData("SELECT * FROM [dbo].[Sales] [2019]", "dbo.Sales")]
+    [InlineData("SELECT * FROM Sales [2019 Report]", "Sales")]
+    [InlineData("SELECT * FROM [Sales] [2019 JOIN Fake]", "Sales")]
+    [InlineData("SELECT * FROM Sales [2019) JOIN Fake ]", "Sales")]
+    [InlineData("SELECT * FROM Sales ['2019']", "Sales")]
+    [InlineData("SELECT * FROM [Sales] AS [2019]", "Sales")]
+    [InlineData("SELECT * FROM [Sales] [annual]", "Sales")]
+    public void Bracketed_aliases_do_not_turn_tables_into_functions(string sql, string identity)
+    {
+        Assert.Equal("Sales", Assert.Single(SqlShapeExtractor.QueryShape(sql).TableNames));
+        Assert.True(SqlShapeExtractor.TryPrimaryTableIdentity(sql, out var primary));
+        Assert.Equal(identity, primary);
+    }
+
+    [Fact]
+    public void Numeric_aliases_keep_the_primary_and_joined_tables()
+    {
+        const string sql = "SELECT * FROM Sales [2019] JOIN [dbo].[SalesDetails] [2020] ON 1=1";
+        Assert.Equal(["Sales", "SalesDetails"], SqlShapeExtractor.QueryShape(sql).TableNames);
+        Assert.True(SqlShapeExtractor.TryPrimaryTableIdentity(sql, out var primary));
+        Assert.Equal("Sales", primary);
+    }
+
+    [Theory]
     [InlineData("SELECT id FROM dbo.Orders (NOLOCK)")]
     [InlineData("SELECT id FROM [dbo].[Orders] ( nolock );")]
     [InlineData("SELECT id FROM [dbo].Orders /* hint */ (READUNCOMMITTED) WHERE id=1")]
@@ -60,6 +86,9 @@ public sealed class SqlShapeExtractorTests
     }
 
     [Theory]
+    [InlineData("SELECT payload[0][1]['key'] FROM events", "events")]
+    [InlineData("SELECT payload[0] #>> @path FROM events", "events")]
+    [InlineData("SELECT payload[0]['x] FROM Fake --'] FROM events", "events")]
     [InlineData("SELECT payload['key'] FROM events", "events")]
     [InlineData("SELECT payload['key'][0]['child'] FROM events", "events")]
     [InlineData("SELECT payload ['key'] ['child'] FROM events", "events")]
