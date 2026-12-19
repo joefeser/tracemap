@@ -147,19 +147,25 @@ class AstVisitor(ast.NodeVisitor):
             _collect_scope_bindings(module_root.body, module, "module", set()) if module_root is not None else {}
         )
 
+    def _current_owner_frame(self) -> ScopeFrame | None:
+        for frame in reversed(self.scope_stack):
+            if frame.kind != "expression":
+                return frame
+        return None
+
     @property
     def containing_symbol(self) -> str | None:
-        if self.scope_stack:
-            return self.scope_stack[-1].symbol
-        return self.module
+        owner = self._current_owner_frame()
+        return owner.symbol if owner is not None else self.module
 
     def _current_owner_symbol(self) -> str:
-        return self.scope_stack[-1].symbol if self.scope_stack else self.module
+        owner = self._current_owner_frame()
+        return owner.symbol if owner is not None else self.module
 
     def _child_symbol(self, name: str) -> str:
-        if not self.scope_stack:
+        parent = self._current_owner_frame()
+        if parent is None:
             return _module_symbol(self.module, name)
-        parent = self.scope_stack[-1]
         if parent.kind == "function":
             return f"{parent.symbol}.<locals>.{name}"
         return f"{parent.symbol}.{name}"
@@ -171,8 +177,12 @@ class AstVisitor(ast.NodeVisitor):
         return bool(self.scope_stack and self.scope_stack[-1].kind == "class")
 
     def _resolve_lexical_callable(self, name: str) -> tuple[str, str] | None:
+        if self.scope_stack and self.scope_stack[-1].kind == "class":
+            # Direct class-body execution consults the immediate class namespace before falling back.
+            if name in self.scope_stack[-1].local_defs:
+                return self.scope_stack[-1].local_defs[name]
         for frame in reversed(self.scope_stack):
-            # Per Python LEGB rules, class bodies are not enclosing scopes for nested functions.
+            # Per Python LEGB rules, enclosing class bodies are skipped for methods, closures, lambdas, and comprehensions.
             if frame.kind == "class":
                 continue
             if name in frame.local_defs:
@@ -269,11 +279,68 @@ class AstVisitor(ast.NodeVisitor):
                         properties={**_symbol_props("source", _symbol_id(symbol, "class"), "class", symbol), "sourceSymbolId": _symbol_id(symbol, "class"), "targetSymbolId": _symbol_id(base, "class"), "relationshipKind": "ExtendsClass"},
                     )
                 )
-        self.scope_stack.append(ScopeFrame("class", node.name, symbol))
+        class_defs = _collect_scope_bindings(node.body, symbol, "class", set())
+        self.scope_stack.append(ScopeFrame("class", node.name, symbol, class_defs))
         self.class_context_stack.append(ClassContext(symbol, is_pydantic, is_dataclass, is_sqlalchemy, table_name))
         for stmt in node.body:
             self.visit(stmt)
         self.class_context_stack.pop()
+        self.scope_stack.pop()
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        for default in node.args.defaults:
+            self.visit(default)
+        for default in node.args.kw_defaults:
+            if default is not None:
+                self.visit(default)
+        param_names = {
+            *(arg.arg for arg in node.args.posonlyargs),
+            *(arg.arg for arg in node.args.args),
+            *(arg.arg for arg in node.args.kwonlyargs),
+        }
+        if node.args.vararg is not None:
+            param_names.add(node.args.vararg.arg)
+        if node.args.kwarg is not None:
+            param_names.add(node.args.kwarg.arg)
+        walrus_names: set[str] = set()
+        _collect_walrus_names(node.body, walrus_names)
+        shadow_defs: dict[str, tuple[str, str] | None] = {name: None for name in param_names | walrus_names}
+        self.scope_stack.append(ScopeFrame("expression", "<lambda>", self._current_owner_symbol(), shadow_defs))
+        self.visit(node.body)
+        self.scope_stack.pop()
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_comprehension(node.generators, [node.elt])
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_comprehension(node.generators, [node.elt])
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_comprehension(node.generators, [node.elt])
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_comprehension(node.generators, [node.key, node.value])
+
+    def _visit_comprehension(self, generators: list[ast.comprehension], inner_exprs: list[ast.expr]) -> None:
+        if not generators:
+            for expr in inner_exprs:
+                self.visit(expr)
+            return
+        # In Python 3, the outermost iterator evaluates in the enclosing scope.
+        self.visit(generators[0].iter)
+        comp_names: set[str] = set()
+        for gen in generators:
+            _collect_target_names(gen.target, comp_names)
+        shadow_defs: dict[str, tuple[str, str] | None] = {name: None for name in comp_names}
+        self.scope_stack.append(ScopeFrame("expression", "<comprehension>", self._current_owner_symbol(), shadow_defs))
+        for if_expr in generators[0].ifs:
+            self.visit(if_expr)
+        for gen in generators[1:]:
+            self.visit(gen.iter)
+            for if_expr in gen.ifs:
+                self.visit(if_expr)
+        for expr in inner_exprs:
+            self.visit(expr)
         self.scope_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -597,9 +664,9 @@ class AstVisitor(ast.NodeVisitor):
         site = self._occurrence(node)
         lexical_target = self._resolve_lexical_callable(node.func.id) if isinstance(node.func, ast.Name) else None
         source_props: dict[str, str] = {}
-        if self.scope_stack:
-            frame = self.scope_stack[-1]
-            source_props = _symbol_props("source", _symbol_id(frame.symbol, frame.kind), frame.kind, frame.symbol)
+        owner_frame = self._current_owner_frame()
+        if owner_frame is not None:
+            source_props = _symbol_props("source", _symbol_id(owner_frame.symbol, owner_frame.kind), owner_frame.kind, owner_frame.symbol)
         target_props: dict[str, str] = {}
         if lexical_target is not None:
             target_sym, target_kind = lexical_target
@@ -970,6 +1037,132 @@ def _extract_parameters(
     return result
 
 
+def _collect_target_names(target: ast.AST | None, names: set[str]) -> None:
+    if target is None:
+        return
+    if isinstance(target, ast.Name):
+        names.add(target.id)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            _collect_target_names(elt, names)
+    elif isinstance(target, ast.Starred):
+        _collect_target_names(target.value, names)
+
+
+def _collect_pattern_names(pattern: ast.pattern | None, names: set[str]) -> None:
+    if pattern is None:
+        return
+    if isinstance(pattern, ast.MatchAs):
+        if pattern.name:
+            names.add(pattern.name)
+        _collect_pattern_names(pattern.pattern, names)
+    elif isinstance(pattern, ast.MatchStar):
+        if pattern.name:
+            names.add(pattern.name)
+    elif isinstance(pattern, ast.MatchMapping):
+        if pattern.rest:
+            names.add(pattern.rest)
+        for sub in pattern.patterns:
+            _collect_pattern_names(sub, names)
+    elif isinstance(pattern, ast.MatchSequence):
+        for sub in pattern.patterns:
+            _collect_pattern_names(sub, names)
+    elif isinstance(pattern, ast.MatchClass):
+        for sub in pattern.patterns:
+            _collect_pattern_names(sub, names)
+        for sub in pattern.kwd_patterns:
+            _collect_pattern_names(sub, names)
+    elif isinstance(pattern, ast.MatchOr):
+        for sub in pattern.patterns:
+            _collect_pattern_names(sub, names)
+
+
+def _collect_walrus_names(node: ast.AST | None, names: set[str]) -> None:
+    if node is None:
+        return
+    if isinstance(node, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return
+    if isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+        names.add(node.target.id)
+    for child in ast.iter_child_nodes(node):
+        _collect_walrus_names(child, names)
+
+
+def _collect_nested_external_rebindings(statements: list[ast.stmt]) -> tuple[set[str], set[str]]:
+    """Return (nonlocal_names, rebound_global_names) declared inside nested functions."""
+    nonlocal_names: set[str] = set()
+    rebound_globals: set[str] = set()
+
+    def scan_func(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        fn_globals: set[str] = set()
+        fn_assigned: set[str] = set()
+
+        def walk_fn_body(stmts: list[ast.stmt]) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, ast.Global):
+                    fn_globals.update(stmt.names)
+                elif isinstance(stmt, ast.Nonlocal):
+                    nonlocal_names.update(stmt.names)
+                elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    fn_assigned.add(stmt.name)
+                    scan_func(stmt)
+                elif isinstance(stmt, ast.ClassDef):
+                    fn_assigned.add(stmt.name)
+                    for sub in stmt.body:
+                        if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            scan_func(sub)
+                else:
+                    if isinstance(stmt, ast.Assign):
+                        for t in stmt.targets:
+                            _collect_target_names(t, fn_assigned)
+                    elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)):
+                        _collect_target_names(stmt.target, fn_assigned)
+                    elif isinstance(stmt, ast.Delete):
+                        for t in stmt.targets:
+                            _collect_target_names(t, fn_assigned)
+                    elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                        _collect_target_names(stmt.target, fn_assigned)
+                    elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                        for item in stmt.items:
+                            _collect_target_names(item.optional_vars, fn_assigned)
+                    elif isinstance(stmt, ast.Match):
+                        for case in stmt.cases:
+                            _collect_pattern_names(case.pattern, fn_assigned)
+                    _collect_walrus_names(stmt, fn_assigned)
+                    for child_list in (
+                        getattr(stmt, "body", None),
+                        getattr(stmt, "orelse", None),
+                        getattr(stmt, "finalbody", None),
+                    ):
+                        if isinstance(child_list, list):
+                            walk_fn_body(child_list)
+                    if isinstance(stmt, (ast.Try, ast.TryStar)):
+                        for handler in stmt.handlers:
+                            if handler.name:
+                                fn_assigned.add(handler.name)
+                            walk_fn_body(handler.body)
+                    elif isinstance(stmt, ast.Match):
+                        for case in stmt.cases:
+                            walk_fn_body(case.body)
+
+        walk_fn_body(fn.body)
+        rebound_globals.update(fn_globals & fn_assigned)
+
+    for stmt in statements:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scan_func(stmt)
+        elif isinstance(stmt, ast.ClassDef):
+            for sub in stmt.body:
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    scan_func(sub)
+        else:
+            for node in ast.walk(stmt):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    scan_func(node)
+
+    return nonlocal_names, rebound_globals
+
+
 def _collect_scope_bindings(
     statements: list[ast.stmt],
     owner_symbol: str,
@@ -977,47 +1170,65 @@ def _collect_scope_bindings(
     param_names: set[str],
 ) -> dict[str, tuple[str, str] | None]:
     bindings: dict[str, tuple[str, str] | None] = {name: None for name in param_names}
-    external_names: set[str] = set()
 
     def mark_shadow(name: str) -> None:
-        if name not in external_names:
-            bindings[name] = None
+        bindings[name] = None
 
     def mark_target(target: ast.AST | None) -> None:
-        if target is None:
-            return
-        if isinstance(target, ast.Name):
-            mark_shadow(target.id)
-        elif isinstance(target, (ast.Tuple, ast.List)):
-            for elt in target.elts:
-                mark_target(elt)
-        elif isinstance(target, ast.Starred):
-            mark_target(target.value)
+        names: set[str] = set()
+        _collect_target_names(target, names)
+        for name in names:
+            mark_shadow(name)
+
+    def mark_expr_walrus(expr: ast.AST | None) -> None:
+        walrus_names: set[str] = set()
+        _collect_walrus_names(expr, walrus_names)
+        for name in walrus_names:
+            mark_shadow(name)
 
     def walk_block(stmts: list[ast.stmt], conditional: bool) -> None:
         for stmt in stmts:
             if isinstance(stmt, (ast.Global, ast.Nonlocal)):
+                # Fail closed on global/nonlocal directives rather than misbinding across scopes.
                 for name in stmt.names:
-                    external_names.add(name)
+                    mark_shadow(name)
             elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for dec in stmt.decorator_list:
+                    mark_expr_walrus(dec)
+                for default in stmt.args.defaults:
+                    mark_expr_walrus(default)
+                for default in stmt.args.kw_defaults:
+                    mark_expr_walrus(default)
                 child_sym = f"{owner_symbol}.<locals>.{stmt.name}" if owner_kind == "function" else _module_symbol(owner_symbol, stmt.name)
-                if conditional or stmt.name in bindings or stmt.name in external_names:
+                if conditional or stmt.name in bindings:
                     mark_shadow(stmt.name)
                 else:
                     bindings[stmt.name] = (child_sym, "function")
             elif isinstance(stmt, ast.ClassDef):
+                for dec in stmt.decorator_list:
+                    mark_expr_walrus(dec)
+                for base in stmt.bases:
+                    mark_expr_walrus(base)
+                for kw in stmt.keywords:
+                    mark_expr_walrus(kw.value)
                 child_sym = f"{owner_symbol}.<locals>.{stmt.name}" if owner_kind == "function" else _module_symbol(owner_symbol, stmt.name)
-                if conditional or stmt.name in bindings or stmt.name in external_names:
+                if conditional or stmt.name in bindings:
                     mark_shadow(stmt.name)
                 else:
                     bindings[stmt.name] = (child_sym, "class")
             elif isinstance(stmt, ast.Assign):
                 for t in stmt.targets:
                     mark_target(t)
+                mark_expr_walrus(stmt.value)
             elif isinstance(stmt, ast.AnnAssign):
                 mark_target(stmt.target)
+                mark_expr_walrus(stmt.value)
             elif isinstance(stmt, ast.AugAssign):
                 mark_target(stmt.target)
+                mark_expr_walrus(stmt.value)
+            elif isinstance(stmt, ast.Delete):
+                for t in stmt.targets:
+                    mark_target(t)
             elif isinstance(stmt, ast.Import):
                 for alias in stmt.names:
                     mark_shadow(alias.asname or alias.name.split(".")[0])
@@ -1026,17 +1237,21 @@ def _collect_scope_bindings(
                     if alias.name != "*":
                         mark_shadow(alias.asname or alias.name)
             elif isinstance(stmt, ast.If):
+                mark_expr_walrus(stmt.test)
                 walk_block(stmt.body, True)
                 walk_block(stmt.orelse, True)
             elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                mark_expr_walrus(stmt.iter)
                 mark_target(stmt.target)
                 walk_block(stmt.body, True)
                 walk_block(stmt.orelse, True)
             elif isinstance(stmt, ast.While):
+                mark_expr_walrus(stmt.test)
                 walk_block(stmt.body, True)
                 walk_block(stmt.orelse, True)
             elif isinstance(stmt, (ast.With, ast.AsyncWith)):
                 for item in stmt.items:
+                    mark_expr_walrus(item.context_expr)
                     mark_target(item.optional_vars)
                 walk_block(stmt.body, conditional)
             elif isinstance(stmt, (ast.Try, ast.TryStar)):
@@ -1048,8 +1263,25 @@ def _collect_scope_bindings(
                 walk_block(stmt.orelse, True)
                 walk_block(stmt.finalbody, True)
             elif isinstance(stmt, ast.Match):
+                mark_expr_walrus(stmt.subject)
                 for case in stmt.cases:
+                    pattern_names: set[str] = set()
+                    _collect_pattern_names(case.pattern, pattern_names)
+                    for name in pattern_names:
+                        mark_shadow(name)
+                    mark_expr_walrus(case.guard)
                     walk_block(case.body, True)
+            else:
+                mark_expr_walrus(stmt)
 
     walk_block(statements, False)
+    nonlocal_names, rebound_globals = _collect_nested_external_rebindings(statements)
+    if owner_kind == "function":
+        for name in nonlocal_names:
+            if name in bindings:
+                bindings[name] = None
+    elif owner_kind == "module":
+        for name in rebound_globals:
+            if name in bindings:
+                bindings[name] = None
     return bindings

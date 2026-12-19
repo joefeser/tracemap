@@ -315,3 +315,87 @@ def test_tm_py_3_lexical_scoping_mixed_nesting_joins_and_shadowing_controls(tmp_
             )
         }
         assert {"MethodDeclared", "CallEdge"} <= occ_kinds
+
+
+def test_tm_py_3_review_regressions_lambda_comprehension_match_walrus_global_nonlocal_and_class_body(tmp_path: Path) -> None:
+    source = (
+        "class TopBox:\n"
+        "    pass\n\n"
+        "def step() -> int:\n"
+        "    return 0\n\n"
+        "def other() -> int:\n"
+        "    return 99\n\n"
+        "def lambda_shadow() -> int:\n"
+        "    return (lambda step: step())(other)\n\n"
+        "def comp_shadow() -> list[int]:\n"
+        "    return [step() for step in [other]]\n\n"
+        "def match_capture_shadow(payload: dict[str, object]) -> int:\n"
+        "    match payload:\n"
+        "        case {'callback': step}:\n"
+        "            return step()\n"
+        "    return 0\n\n"
+        "def match_star_shadow(items: list[object]) -> int:\n"
+        "    match items:\n"
+        "        case [*step]:\n"
+        "            return step()\n"
+        "    return 0\n\n"
+        "def walrus_shadow() -> int:\n"
+        "    if (step := other):\n"
+        "        return step()\n"
+        "    return 0\n\n"
+        "def global_directive_outer() -> int:\n"
+        "    def step() -> int:\n"
+        "        return 1\n"
+        "    def inner() -> int:\n"
+        "        global step\n"
+        "        return step()\n"
+        "    return inner()\n\n"
+        "def nonlocal_rebind_outer() -> int:\n"
+        "    def step() -> int:\n"
+        "        return 1\n"
+        "    def inner() -> int:\n"
+        "        nonlocal step\n"
+        "        step = other\n"
+        "        return step()\n"
+        "    return inner()\n\n"
+        "class ClassBodyDef:\n"
+        "    def step() -> int:\n"
+        "        return 7\n"
+        "    result = step()\n\n"
+        "class ClassBodyShadow:\n"
+        "    step = other\n"
+        "    TopBox = other\n"
+        "    res_fn = step()\n"
+        "    res_cls = TopBox()\n"
+        "    def method_sees_module(self) -> int:\n"
+        "        return step()\n"
+    )
+    repo = tmp_path / "repo-py-review"
+    _write_files(repo, {"standalone.py": source})
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out-py-review")))
+
+    call_edges = [f for f in facts if f.fact_type == "CallEdge"]
+    call_from = lambda src, callee: next(f for f in call_edges if f.source_symbol == src and f.contract_element == callee)
+
+    # Lambda, comprehension, match captures, walrus, global, and nonlocal must NOT falsely bind
+    assert "targetSymbolId" not in call_from("standalone.lambda_shadow", "step").properties
+    assert "targetSymbolId" not in call_from("standalone.comp_shadow", "step").properties
+    assert "targetSymbolId" not in call_from("standalone.match_capture_shadow", "step").properties
+    assert "targetSymbolId" not in call_from("standalone.match_star_shadow", "step").properties
+    assert "targetSymbolId" not in call_from("standalone.walrus_shadow", "step").properties
+    assert "targetSymbolId" not in call_from("standalone.global_directive_outer.<locals>.inner", "step").properties
+    assert "targetSymbolId" not in call_from("standalone.nonlocal_rebind_outer.<locals>.inner", "step").properties
+
+    # Direct class-body call to class-local def binds to ClassBodyDef.step (not module step)
+    assert call_from("standalone.ClassBodyDef", "step").properties.get("targetSymbolId") == "py:function:standalone.ClassBodyDef.step"
+
+    # Direct class-body shadow fails closed on both CallEdge and ObjectCreated
+    assert "targetSymbolId" not in call_from("standalone.ClassBodyShadow", "step").properties
+    assert "targetSymbolId" not in call_from("standalone.ClassBodyShadow", "TopBox").properties
+    class_body_obj = next(
+        f for f in facts if f.fact_type == "ObjectCreated" and f.source_symbol == "standalone.ClassBodyShadow" and f.contract_element == "TopBox"
+    )
+    assert "targetSymbolId" not in class_body_obj.properties
+
+    # Method inside ClassBodyShadow skips class body per Python LEGB and still resolves module-level step
+    assert call_from("standalone.ClassBodyShadow.method_sees_module", "step").properties.get("targetSymbolId") == "py:function:standalone.step"
