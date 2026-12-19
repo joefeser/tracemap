@@ -226,3 +226,18 @@ contract introduced for methods in milestone 18:
   `symbols.declaration_symbol_id` navigate back to the open generic declaration.
 - `CombinedDependencyDiff` advances to generation 4 (`milestone >= 19`) and
   refuses edge/path comparisons across milestone 18 and milestone 19.
+
+## Type parameter shadowing disambiguation in milestone 20
+
+Starting in milestone 20 (`csharp-semantic/0.27.0`, `vb-semantic/0.15.0`,
+`csharp-property-mapping/0.5.0`, `source-metadata-reconciliation/0.5.0`),
+both `CSharpSymbolIdentityProvider.TypeKey` and
+`VisualBasicSymbolIdentityProvider.TypeKey` encode `ITypeParameterSymbol` with
+its `TypeParameterKind` (`type`, `method`, or `cref`) and cumulative
+ECMA-335-aligned ordinal (`typeParameter:{kind}:{ordinal}:{name}`):
+
+- Disambiguates shadowed method vs enclosing type parameters (`Box<T>.M<T>(T)`
+  vs `Box<T>.M<U>(T)`), nested generic type parameters (`Outer<T>.Inner<T>`),
+  and nested generic local functions.
+- `CombinedDependencyDiff` advances to generation 5 (`milestone >= 20`) and
+  refuses edge/path comparisons across milestone 19 and milestone 20.
