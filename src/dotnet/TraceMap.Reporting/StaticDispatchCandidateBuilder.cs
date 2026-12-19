@@ -122,7 +122,9 @@ internal static class StaticDispatchCandidateBuilder
                     nodes[abstractionNodeId],
                     nodes[match.Relationship.FromNodeId],
                     registrationIndex,
-                    closedCallTargetNodeIds);
+                    closedCallTargetNodeIds,
+                    match.Relationship,
+                    nodes);
             }
             foreach (var match in sortedRelationships.Take(candidateLimit))
             {
@@ -153,18 +155,33 @@ internal static class StaticDispatchCandidateBuilder
             .ThenBy(nodeId => nodes[nodeId].DisplayName, StringComparer.Ordinal)
             .ThenBy(nodeId => nodeId, StringComparer.Ordinal);
 
+        var overrideRelationshipsByTargetDeclaration = overrideRelationships
+            .Where(edge => !string.IsNullOrWhiteSpace(EffectiveDeclarationId(edge.TargetSymbolId, edge.TargetDeclarationSymbolId)))
+            .GroupBy(edge => EffectiveDeclarationId(edge.TargetSymbolId, edge.TargetDeclarationSymbolId)!, StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => SortRelationships(group, nodes).ToArray(),
+                StringComparer.Ordinal);
+
         foreach (var abstractionNodeId in allOverrideAbstractionIds)
         {
             var directPaths = directOverrideGroups.ContainsKey(abstractionNodeId)
                 ? BuildOverrideCandidatePaths(abstractionNodeId, overrideRelationshipsByTarget, nodes, maxOverrideDepth)
                 : new OverrideCandidatePathResult([], false);
+            var projectedExpansion = callMatchedOverrideByNode.TryGetValue(abstractionNodeId, out var projectedOverrides)
+                ? ExpandProjectedOverridePaths(
+                    abstractionNodeId,
+                    projectedOverrides,
+                    overrideRelationshipsByTarget,
+                    overrideRelationshipsByTargetDeclaration,
+                    nodes,
+                    maxOverrideDepth,
+                    gaps,
+                    extractorVersionFor)
+                : new ProjectedOverrideExpansionResult([], false);
             var matchedPaths = directPaths.Paths
                 .Select(path => new MatchedOverrideCandidatePath(path, GenericCallMatchKind.ExactCanonical))
-                .Concat(callMatchedOverrideByNode.TryGetValue(abstractionNodeId, out var projectedOverrides)
-                    ? projectedOverrides.Select(match => new MatchedOverrideCandidatePath(
-                        new OverrideCandidatePath(match.Relationship.FromNodeId, match.Relationship, [match.Relationship]),
-                        match.MatchKind))
-                    : [])
+                .Concat(projectedExpansion.Paths)
                 .GroupBy(item => item.Path.CandidateNodeId, StringComparer.Ordinal)
                 .Select(group => group.OrderBy(item => MatchKindRank(item.MatchKind)).First())
                 .ToArray();
@@ -176,7 +193,9 @@ internal static class StaticDispatchCandidateBuilder
                     nodes[abstractionNodeId],
                     nodes[item.Path.CandidateNodeId],
                     registrationIndex,
-                    closedCallTargetNodeIds))
+                    closedCallTargetNodeIds,
+                    item.Path.RelationshipChain.FirstOrDefault(),
+                    nodes))
                 .ThenBy(item => nodes[item.Path.CandidateNodeId].SourceLabel, StringComparer.Ordinal)
                 .ThenBy(item => nodes[item.Path.CandidateNodeId].DisplayName, StringComparer.Ordinal)
                 .ThenBy(item => item.Path.LeafRelationship.FilePath, StringComparer.Ordinal)
@@ -191,7 +210,9 @@ internal static class StaticDispatchCandidateBuilder
                     nodes[abstractionNodeId],
                     nodes[item.Path.CandidateNodeId],
                     registrationIndex,
-                    closedCallTargetNodeIds);
+                    closedCallTargetNodeIds,
+                    item.Path.RelationshipChain.FirstOrDefault(),
+                    nodes);
             }
 
             foreach (var item in sortedPaths.Take(candidateLimit))
@@ -212,7 +233,7 @@ internal static class StaticDispatchCandidateBuilder
             }
 
             AddFanOutGapIfNeeded(gaps, sortedPaths.Length, candidateLimit, abstractionNodeId, nodes, extractorVersionFor);
-            AddOverrideDepthGapIfNeeded(gaps, directPaths.TruncatedByDepth, maxOverrideDepth, abstractionNodeId, nodes, extractorVersionFor);
+            AddOverrideDepthGapIfNeeded(gaps, directPaths.TruncatedByDepth || projectedExpansion.TruncatedByDepth, maxOverrideDepth, abstractionNodeId, nodes, extractorVersionFor);
         }
 
         ApplyRegistrationContext(
@@ -725,11 +746,15 @@ internal static class StaticDispatchCandidateBuilder
             var candidate = candidates[index];
             var abstraction = nodes[candidate.AbstractionSymbolId];
             var implementation = nodes[candidate.CandidateSymbolId];
+            var candidateRelationship = candidate.SupportingRelationshipIds
+                .Where(relationshipsById.ContainsKey)
+                .Select(id => relationshipsById[id])
+                .FirstOrDefault();
             var registrationKey = CandidateRegistrationKey(candidate, relationshipsById);
             var matchingRegistrations = registrationKey is not null
                 && registrationIndex.TryGetValue(registrationKey.Value, out var indexedRegistrations)
                     ? indexedRegistrations
-                        .Where(registration => RegistrationDisplaysMatch(registration, abstraction, implementation, closedCallTargetNodeIds))
+                        .Where(registration => RegistrationDisplaysMatch(registration, abstraction, implementation, closedCallTargetNodeIds, candidateRelationship, nodes))
                         .ToArray()
                     : [];
             if (matchingRegistrations.Length == 0)
@@ -1153,11 +1178,11 @@ internal static class StaticDispatchCandidateBuilder
             .ToArray();
         return CandidateRegistrationKey(
             candidate.SourceIndexId,
-            candidateRelationships
-                .FirstOrDefault(relationship => relationship.ToNodeId == candidate.AbstractionSymbolId)
+            (candidateRelationships.FirstOrDefault(relationship => relationship.ToNodeId == candidate.AbstractionSymbolId)
+                ?? candidateRelationships.FirstOrDefault())
                 ?.TargetContainingSymbolId,
-            candidateRelationships
-                .FirstOrDefault(relationship => relationship.FromNodeId == candidate.CandidateSymbolId)
+            (candidateRelationships.FirstOrDefault(relationship => relationship.FromNodeId == candidate.CandidateSymbolId)
+                ?? candidateRelationships.LastOrDefault())
                 ?.SourceContainingSymbolId);
     }
 
@@ -1166,12 +1191,14 @@ internal static class StaticDispatchCandidateBuilder
         StaticDispatchCandidateNode abstraction,
         StaticDispatchCandidateNode implementation,
         IReadOnlyDictionary<RegistrationCompatibilityKey, StaticDispatchRegistrationFact[]>? registrationIndex,
-        IReadOnlySet<string>? closedCallTargetNodeIds = null)
+        IReadOnlySet<string>? closedCallTargetNodeIds = null,
+        StaticDispatchRelationshipEdge? relationship = null,
+        IReadOnlyDictionary<string, StaticDispatchCandidateNode>? nodes = null)
     {
         return key is not null
             && registrationIndex is not null
             && registrationIndex.TryGetValue(key.Value, out var registrations)
-            && registrations.Any(registration => RegistrationDisplaysMatch(registration, abstraction, implementation, closedCallTargetNodeIds))
+            && registrations.Any(registration => RegistrationDisplaysMatch(registration, abstraction, implementation, closedCallTargetNodeIds, relationship, nodes))
                 ? 0
                 : 1;
     }
@@ -1182,7 +1209,9 @@ internal static class StaticDispatchCandidateBuilder
         StaticDispatchCandidateNode abstraction,
         StaticDispatchCandidateNode implementation,
         IReadOnlyDictionary<RegistrationCompatibilityKey, StaticDispatchRegistrationFact[]> registrationIndex,
-        IReadOnlySet<string>? closedCallTargetNodeIds = null)
+        IReadOnlySet<string>? closedCallTargetNodeIds = null,
+        StaticDispatchRelationshipEdge? relationship = null,
+        IReadOnlyDictionary<string, StaticDispatchCandidateNode>? nodes = null)
     {
         if (key is null || !registrationIndex.TryGetValue(key.Value, out var registrations))
         {
@@ -1190,7 +1219,7 @@ internal static class StaticDispatchCandidateBuilder
         }
 
         compatibleFactIds.UnionWith(registrations
-            .Where(registration => RegistrationDisplaysMatch(registration, abstraction, implementation, closedCallTargetNodeIds))
+            .Where(registration => RegistrationDisplaysMatch(registration, abstraction, implementation, closedCallTargetNodeIds, relationship, nodes))
             .Select(registration => registration.FactId));
     }
 
@@ -1198,11 +1227,274 @@ internal static class StaticDispatchCandidateBuilder
         StaticDispatchRegistrationFact registration,
         StaticDispatchCandidateNode abstraction,
         StaticDispatchCandidateNode implementation,
-        IReadOnlySet<string>? closedCallTargetNodeIds = null)
+        IReadOnlySet<string>? closedCallTargetNodeIds = null,
+        StaticDispatchRelationshipEdge? relationship = null,
+        IReadOnlyDictionary<string, StaticDispatchCandidateNode>? nodes = null)
     {
         var abstractionIsClosed = closedCallTargetNodeIds?.Contains(abstraction.NodeId) == true;
-        return IsMemberOfType(abstraction.DisplayName, registration.ServiceType, requireExactGenericMatch: abstractionIsClosed)
-            && IsMemberOfType(implementation.DisplayName, registration.ImplementationType, requireExactGenericMatch: false);
+        if (!IsMemberOfType(abstraction.DisplayName, registration.ServiceType, requireExactGenericMatch: abstractionIsClosed))
+        {
+            return false;
+        }
+
+        var implContainingType = ContainingTypeDisplay(implementation.DisplayName);
+        var implIsClosed = implContainingType is not null
+            && ContainsGenericArguments(implContainingType)
+            && LooksClosedGenericTypeDisplay(implContainingType);
+        if (!IsMemberOfType(implementation.DisplayName, registration.ImplementationType, requireExactGenericMatch: implIsClosed))
+        {
+            return false;
+        }
+
+        // When the implementation is an open generic type and the registration closes it
+        // (e.g. AddScoped<IHandler<int>, GenericHandler<string>>()), verify that any type
+        // parameters bound by the service type match the registration's implementation type.
+        if (implContainingType is not null
+            && ContainsGenericArguments(implContainingType)
+            && !implIsClosed
+            && ContainsGenericArguments(registration.ImplementationType))
+        {
+            var openServiceDisplay = relationship is not null
+                && nodes is not null
+                && nodes.TryGetValue(relationship.ToNodeId, out var relTargetNode)
+                ? ContainingTypeDisplay(relTargetNode.DisplayName)
+                : ContainingTypeDisplay(abstraction.DisplayName);
+            var concreteServiceDisplay = abstractionIsClosed
+                ? ContainingTypeDisplay(abstraction.DisplayName)
+                : NormalizeDisplayName(registration.ServiceType);
+            if (!VerifyOpenImplementationRegistrationClosure(
+                    openServiceDisplay,
+                    concreteServiceDisplay,
+                    implContainingType,
+                    NormalizeDisplayName(registration.ImplementationType)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool VerifyOpenImplementationRegistrationClosure(
+        string? openServiceType,
+        string? concreteServiceType,
+        string openImplementationType,
+        string concreteImplementationType)
+    {
+        if (string.IsNullOrWhiteSpace(openServiceType) || string.IsNullOrWhiteSpace(concreteServiceType))
+        {
+            return false;
+        }
+
+        var normalizedOpenService = NormalizeDisplayName(openServiceType);
+        var normalizedConcreteService = NormalizeDisplayName(concreteServiceType);
+        if (!TryExtractDisplayGenericArgs(normalizedOpenService, out var openServiceArgs)
+            || !TryExtractDisplayGenericArgs(normalizedConcreteService, out var concreteServiceArgs)
+            || openServiceArgs.Count != concreteServiceArgs.Count)
+        {
+            return false;
+        }
+
+        var bindings = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < openServiceArgs.Count; i++)
+        {
+            if (!TryUnifyDisplayArg(openServiceArgs[i], concreteServiceArgs[i], bindings))
+            {
+                return false;
+            }
+        }
+
+        var normalizedOpenImpl = NormalizeDisplayName(openImplementationType);
+        if (!TryExtractDisplayGenericArgs(normalizedOpenImpl, out var openImplArgs)
+            || !TryExtractDisplayGenericArgs(concreteImplementationType, out var concreteImplArgs)
+            || openImplArgs.Count != concreteImplArgs.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < openImplArgs.Count; i++)
+        {
+            var substituted = SubstituteDisplayArg(openImplArgs[i], bindings);
+            if (!TryMatchSubstitutedDisplayArg(substituted, concreteImplArgs[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryExtractDisplayGenericArgs(string typeDisplay, out List<string> args)
+    {
+        args = [];
+        var open = typeDisplay.IndexOf('<');
+        var close = typeDisplay.LastIndexOf('>');
+        if (open < 0 || close <= open + 1)
+        {
+            return false;
+        }
+
+        var split = SplitTopLevelSegments(typeDisplay[(open + 1)..close], ',');
+        if (split is null || split.Count == 0)
+        {
+            return false;
+        }
+
+        args = split.Select(item => item.Trim()).ToList();
+        return true;
+    }
+
+    private static bool IsDisplayTypeParameterToken(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token)
+            || token.Contains('.', StringComparison.Ordinal)
+            || token.Contains('<', StringComparison.Ordinal)
+            || token.Contains('[', StringComparison.Ordinal)
+            || token.Contains('*', StringComparison.Ordinal)
+            || IsBuiltInCSharpTypeKeyword(token))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryUnifyDisplayArg(string pattern, string concrete, Dictionary<string, string> bindings)
+    {
+        pattern = pattern.Trim();
+        concrete = concrete.Trim();
+        if (pattern.EndsWith('*') && concrete.EndsWith('*'))
+        {
+            return TryUnifyDisplayArg(pattern[..^1], concrete[..^1], bindings);
+        }
+
+        if (pattern.EndsWith(']') && concrete.EndsWith(']'))
+        {
+            var pOpen = pattern.LastIndexOf('[');
+            var cOpen = concrete.LastIndexOf('[');
+            if (pOpen > 0 && cOpen > 0 && string.Equals(pattern[pOpen..], concrete[cOpen..], StringComparison.Ordinal))
+            {
+                return TryUnifyDisplayArg(pattern[..pOpen], concrete[..cOpen], bindings);
+            }
+
+            return false;
+        }
+
+        if (IsDisplayTypeParameterToken(pattern))
+        {
+            if (bindings.TryGetValue(pattern, out var existing))
+            {
+                return string.Equals(existing, concrete, StringComparison.Ordinal);
+            }
+
+            bindings[pattern] = concrete;
+            return true;
+        }
+
+        if (TryExtractDisplayGenericArgs(pattern, out var pArgs) && TryExtractDisplayGenericArgs(concrete, out var cArgs))
+        {
+            if (pArgs.Count != cArgs.Count
+                || !string.Equals(RemoveGenericArguments(pattern), RemoveGenericArguments(concrete), StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            for (var i = 0; i < pArgs.Count; i++)
+            {
+                if (!TryUnifyDisplayArg(pArgs[i], cArgs[i], bindings))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        return string.Equals(pattern, concrete, StringComparison.Ordinal);
+    }
+
+    private static string SubstituteDisplayArg(string arg, IReadOnlyDictionary<string, string> bindings)
+    {
+        arg = arg.Trim();
+        if (arg.EndsWith('*'))
+        {
+            return SubstituteDisplayArg(arg[..^1], bindings) + "*";
+        }
+
+        if (arg.EndsWith(']'))
+        {
+            var open = arg.LastIndexOf('[');
+            if (open > 0)
+            {
+                return SubstituteDisplayArg(arg[..open], bindings) + arg[open..];
+            }
+        }
+
+        if (IsDisplayTypeParameterToken(arg) && bindings.TryGetValue(arg, out var bound))
+        {
+            return bound;
+        }
+
+        if (TryExtractDisplayGenericArgs(arg, out var innerArgs))
+        {
+            var head = arg[..arg.IndexOf('<')];
+            return $"{head}<{string.Join(", ", innerArgs.Select(a => SubstituteDisplayArg(a, bindings)))}>";
+        }
+
+        return arg;
+    }
+
+    private static bool TryMatchSubstitutedDisplayArg(string expected, string actual)
+    {
+        expected = expected.Trim();
+        actual = actual.Trim();
+        if (string.Equals(expected, actual, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // An extra unbound implementation type parameter (e.g. U in GenericHandler<T, U>)
+        // may be closed to any concrete type in the registration.
+        if (IsDisplayTypeParameterToken(expected))
+        {
+            return true;
+        }
+
+        if (expected.EndsWith('*') && actual.EndsWith('*'))
+        {
+            return TryMatchSubstitutedDisplayArg(expected[..^1], actual[..^1]);
+        }
+
+        if (expected.EndsWith(']') && actual.EndsWith(']'))
+        {
+            var eOpen = expected.LastIndexOf('[');
+            var aOpen = actual.LastIndexOf('[');
+            if (eOpen > 0 && aOpen > 0 && string.Equals(expected[eOpen..], actual[aOpen..], StringComparison.Ordinal))
+            {
+                return TryMatchSubstitutedDisplayArg(expected[..eOpen], actual[..aOpen]);
+            }
+        }
+
+        if (TryExtractDisplayGenericArgs(expected, out var eArgs) && TryExtractDisplayGenericArgs(actual, out var aArgs))
+        {
+            if (eArgs.Count != aArgs.Count
+                || !string.Equals(RemoveGenericArguments(expected), RemoveGenericArguments(actual), StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            for (var i = 0; i < eArgs.Count; i++)
+            {
+                if (!TryMatchSubstitutedDisplayArg(eArgs[i], aArgs[i]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        return false;
     }
 
     private static string? ContainingTypeDisplay(string memberDisplayName)
@@ -1356,7 +1648,7 @@ internal static class StaticDispatchCandidateBuilder
 
             foreach (var relationship in relationships)
             {
-                var matchKind = ClassifyCallRelationshipMatch(call, relationship, nodes);
+                var matchKind = ClassifyCallRelationshipMatch(call, relationship, nodes, out var bindings);
                 if (matchKind == GenericCallMatchKind.None)
                 {
                     continue;
@@ -1374,7 +1666,7 @@ internal static class StaticDispatchCandidateBuilder
                     byCallNode[call.TargetNodeId] = list;
                 }
 
-                list.Add(new MatchedDispatchRelationship(relationship, matchKind));
+                list.Add(new MatchedDispatchRelationship(relationship, matchKind, bindings));
             }
         }
 
@@ -1414,7 +1706,9 @@ internal static class StaticDispatchCandidateBuilder
                 abstraction,
                 nodes[item.Relationship.FromNodeId],
                 registrationIndex,
-                closedCallTargetNodeIds))
+                closedCallTargetNodeIds,
+                item.Relationship,
+                nodes))
             .ThenBy(item => nodes[item.Relationship.FromNodeId].SourceLabel, StringComparer.Ordinal)
             .ThenBy(item => nodes[item.Relationship.FromNodeId].DisplayName, StringComparer.Ordinal)
             .ThenBy(item => item.Relationship.FilePath, StringComparer.Ordinal)
@@ -1461,8 +1755,16 @@ internal static class StaticDispatchCandidateBuilder
     private static GenericCallMatchKind ClassifyCallRelationshipMatch(
         StaticDispatchCallTarget call,
         StaticDispatchRelationshipEdge relationship,
-        IReadOnlyDictionary<string, StaticDispatchCandidateNode> nodes)
+        IReadOnlyDictionary<string, StaticDispatchCandidateNode> nodes) =>
+        ClassifyCallRelationshipMatch(call, relationship, nodes, out _);
+
+    private static GenericCallMatchKind ClassifyCallRelationshipMatch(
+        StaticDispatchCallTarget call,
+        StaticDispatchRelationshipEdge relationship,
+        IReadOnlyDictionary<string, StaticDispatchCandidateNode> nodes,
+        out IReadOnlyDictionary<string, TypePatternNode>? bindings)
     {
+        bindings = null;
         if (!nodes.TryGetValue(relationship.ToNodeId, out var relationshipTargetNode)
             || !string.Equals(relationshipTargetNode.SourceIndexId, call.SourceIndexId, StringComparison.Ordinal)
             || string.IsNullOrWhiteSpace(call.TargetSymbolId)
@@ -1505,9 +1807,357 @@ internal static class StaticDispatchCandidateBuilder
             return GenericCallMatchKind.None;
         }
 
-        return TryUnifyOneWay(relTree, callTree, new Dictionary<string, string>(StringComparer.Ordinal))
-            ? GenericCallMatchKind.OpenGeneric
-            : GenericCallMatchKind.None;
+        var matchedBindings = new Dictionary<string, TypePatternNode>(StringComparer.Ordinal);
+        if (!TryUnifyOneWayNodes(relTree, callTree, matchedBindings))
+        {
+            return GenericCallMatchKind.None;
+        }
+
+        bindings = matchedBindings;
+        return GenericCallMatchKind.OpenGeneric;
+    }
+
+    private static ProjectedOverrideExpansionResult ExpandProjectedOverridePaths(
+        string abstractionNodeId,
+        IReadOnlyList<MatchedDispatchRelationship> initialMatches,
+        IReadOnlyDictionary<string, StaticDispatchRelationshipEdge[]> overrideRelationshipsByTarget,
+        IReadOnlyDictionary<string, StaticDispatchRelationshipEdge[]> overrideRelationshipsByTargetDeclaration,
+        IReadOnlyDictionary<string, StaticDispatchCandidateNode> nodes,
+        int maxOverrideDepth,
+        List<StaticDispatchCandidateGap> gaps,
+        Func<string, string?> extractorVersionFor)
+    {
+        var results = new List<MatchedOverrideCandidatePath>();
+        var seenBest = new Dictionary<string, GenericCallMatchKind>(StringComparer.Ordinal);
+        var frontier = new List<ProjectedOverrideFrame>();
+        var unverifiedContinuationKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var match in initialMatches
+            .OrderBy(item => MatchKindRank(item.MatchKind))
+            .ThenBy(item => nodes[item.Relationship.FromNodeId].SourceLabel, StringComparer.Ordinal)
+            .ThenBy(item => nodes[item.Relationship.FromNodeId].DisplayName, StringComparer.Ordinal)
+            .ThenBy(item => item.Relationship.EdgeId, StringComparer.Ordinal))
+        {
+            var candidateNodeId = match.Relationship.FromNodeId;
+            if (string.Equals(candidateNodeId, abstractionNodeId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (seenBest.TryGetValue(candidateNodeId, out var existing) && MatchKindRank(existing) <= MatchKindRank(match.MatchKind))
+            {
+                continue;
+            }
+
+            seenBest[candidateNodeId] = match.MatchKind;
+            var path = new OverrideCandidatePath(candidateNodeId, match.Relationship, [match.Relationship]);
+            results.Add(new MatchedOverrideCandidatePath(path, match.MatchKind));
+            frontier.Add(new ProjectedOverrideFrame(
+                candidateNodeId,
+                match.Relationship,
+                [match.Relationship],
+                [abstractionNodeId, candidateNodeId],
+                match.MatchKind,
+                match.TypeArgumentBindings));
+        }
+
+        var truncatedByDepth = false;
+        for (var depth = 2; depth <= maxOverrideDepth && frontier.Count > 0; depth++)
+        {
+            var next = new List<ProjectedOverrideFrame>();
+            foreach (var frame in frontier
+                .OrderBy(item => nodes[item.CurrentNodeId].SourceLabel, StringComparer.Ordinal)
+                .ThenBy(item => nodes[item.CurrentNodeId].DisplayName, StringComparer.Ordinal)
+                .ThenBy(item => item.CurrentNodeId, StringComparer.Ordinal))
+            {
+                foreach (var childMatch in FindDownstreamOverrides(
+                    frame,
+                    abstractionNodeId,
+                    overrideRelationshipsByTarget,
+                    overrideRelationshipsByTargetDeclaration,
+                    nodes,
+                    gaps,
+                    unverifiedContinuationKeys,
+                    extractorVersionFor))
+                {
+                    if (frame.VisitedNodeIds.Contains(childMatch.Relationship.FromNodeId))
+                    {
+                        continue;
+                    }
+
+                    var combinedKind = frame.MatchKind == GenericCallMatchKind.OpenGeneric
+                        || childMatch.MatchKind == GenericCallMatchKind.OpenGeneric
+                        ? GenericCallMatchKind.OpenGeneric
+                        : GenericCallMatchKind.ExactCanonical;
+                    var candidateNodeId = childMatch.Relationship.FromNodeId;
+                    if (seenBest.TryGetValue(candidateNodeId, out var existing) && MatchKindRank(existing) <= MatchKindRank(combinedKind))
+                    {
+                        continue;
+                    }
+
+                    seenBest[candidateNodeId] = combinedKind;
+                    var chain = frame.RelationshipChain.Append(childMatch.Relationship).ToArray();
+                    var visited = frame.VisitedNodeIds.Append(candidateNodeId).ToArray();
+                    results.Add(new MatchedOverrideCandidatePath(
+                        new OverrideCandidatePath(candidateNodeId, childMatch.Relationship, chain),
+                        combinedKind));
+                    next.Add(new ProjectedOverrideFrame(
+                        candidateNodeId,
+                        childMatch.Relationship,
+                        chain,
+                        visited,
+                        combinedKind,
+                        childMatch.TypeArgumentBindings));
+                }
+            }
+
+            frontier = next;
+        }
+
+        if (frontier.Count > 0)
+        {
+            foreach (var frame in frontier)
+            {
+                if (FindDownstreamOverrides(
+                    frame,
+                    abstractionNodeId,
+                    overrideRelationshipsByTarget,
+                    overrideRelationshipsByTargetDeclaration,
+                    nodes,
+                    gaps,
+                    unverifiedContinuationKeys,
+                    extractorVersionFor).Any(child => !frame.VisitedNodeIds.Contains(child.Relationship.FromNodeId)))
+                {
+                    truncatedByDepth = true;
+                    break;
+                }
+            }
+        }
+
+        return new ProjectedOverrideExpansionResult(results, truncatedByDepth);
+    }
+
+    private static IReadOnlyList<MatchedDispatchRelationship> FindDownstreamOverrides(
+        ProjectedOverrideFrame frame,
+        string abstractionNodeId,
+        IReadOnlyDictionary<string, StaticDispatchRelationshipEdge[]> overrideRelationshipsByTarget,
+        IReadOnlyDictionary<string, StaticDispatchRelationshipEdge[]> overrideRelationshipsByTargetDeclaration,
+        IReadOnlyDictionary<string, StaticDispatchCandidateNode> nodes,
+        List<StaticDispatchCandidateGap> gaps,
+        HashSet<string> unverifiedContinuationKeys,
+        Func<string, string?> extractorVersionFor)
+    {
+        var matches = new List<MatchedDispatchRelationship>();
+        if (overrideRelationshipsByTarget.TryGetValue(frame.CurrentNodeId, out var directChildren))
+        {
+            foreach (var child in directChildren)
+            {
+                matches.Add(new MatchedDispatchRelationship(child, frame.MatchKind, frame.TypeArgumentBindings));
+            }
+        }
+
+        var sourceDeclId = EffectiveDeclarationId(frame.CurrentRelationship.SourceSymbolId, frame.CurrentRelationship.SourceDeclarationSymbolId);
+        if (string.IsNullOrWhiteSpace(sourceDeclId)
+            || !overrideRelationshipsByTargetDeclaration.TryGetValue(sourceDeclId, out var declarationChildren))
+        {
+            return matches;
+        }
+
+        var indirectChildren = declarationChildren
+            .Where(child => !string.Equals(child.ToNodeId, frame.CurrentNodeId, StringComparison.Ordinal)
+                && nodes.TryGetValue(child.ToNodeId, out var childTargetNode)
+                && string.Equals(childTargetNode.SourceIndexId, nodes[frame.CurrentNodeId].SourceIndexId, StringComparison.Ordinal))
+            .ToArray();
+        if (indirectChildren.Length == 0)
+        {
+            return matches;
+        }
+
+        if (!TryBuildSubstitutedSourceTypeTree(frame.CurrentRelationship.SourceSymbolId, frame.TypeArgumentBindings, out var substitutedTree)
+            || substitutedTree is null)
+        {
+            var gapKey = $"{abstractionNodeId}:{frame.CurrentNodeId}";
+            if (unverifiedContinuationKeys.Add(gapKey))
+            {
+                var abstractionNode = nodes[abstractionNodeId];
+                gaps.Add(CreateContextGap(
+                    "GenericCandidateNeedsReview",
+                    "open-generic-override-continuation-unverified",
+                    $"Downstream override evidence targets `{nodes[frame.CurrentNodeId].DisplayName}`, but generic type-argument substitution could not be uniquely verified for `{abstractionNode.DisplayName}`; deeper override candidates were not inferred.",
+                    abstractionNode.SourceIndexId,
+                    abstractionNode.SourceLabel,
+                    abstractionNodeId,
+                    abstractionNode.CommitSha,
+                    extractorVersionFor(abstractionNode.SourceIndexId),
+                    frame.RelationshipChain.SelectMany(edge => edge.SupportingFactIds)
+                        .Concat(indirectChildren.SelectMany(child => child.SupportingFactIds))
+                        .Distinct(StringComparer.Ordinal)
+                        .ToArray(),
+                    frame.CurrentRelationship.FilePath,
+                    frame.CurrentRelationship.StartLine,
+                    frame.CurrentRelationship.EndLine));
+            }
+
+            return matches;
+        }
+
+        var substitutedKey = SerializeTypePattern(substitutedTree);
+        foreach (var child in indirectChildren)
+        {
+            if (!TryExtractConstructedTypeTree(child.TargetSymbolId, out var childTargetTree) || childTargetTree is null)
+            {
+                continue;
+            }
+
+            if (!HasTypeVariable(childTargetTree))
+            {
+                if (string.Equals(SerializeTypePattern(childTargetTree), substitutedKey, StringComparison.Ordinal))
+                {
+                    matches.Add(new MatchedDispatchRelationship(child, GenericCallMatchKind.OpenGeneric, null));
+                }
+
+                continue;
+            }
+
+            var childBindings = new Dictionary<string, TypePatternNode>(StringComparer.Ordinal);
+            if (TryUnifyOneWayNodes(childTargetTree, substitutedTree, childBindings))
+            {
+                matches.Add(new MatchedDispatchRelationship(child, GenericCallMatchKind.OpenGeneric, childBindings));
+            }
+        }
+
+        return matches;
+    }
+
+    private static bool TryBuildSubstitutedSourceTypeTree(
+        string? sourceMethodSymbolId,
+        IReadOnlyDictionary<string, TypePatternNode>? bindings,
+        out TypePatternNode? substitutedTree)
+    {
+        substitutedTree = null;
+        if (bindings is null || bindings.Count == 0 || !TryExtractConstructedTypeComponents(sourceMethodSymbolId, out var assemblyKey, out var typeName))
+        {
+            return false;
+        }
+
+        // SourceSymbolId of an open generic class method uses DisplayFormat (e.g. Demo.GenericWorker<T>),
+        // whereas constructed target IDs use MetadataName + arity (e.g. Demo.GenericWorker`1<...>).
+        if (!TryConvertOpenDisplayTypeToSubstitutedPattern(assemblyKey, typeName, bindings, out substitutedTree)
+            || substitutedTree is null)
+        {
+            return false;
+        }
+
+        return !HasTypeVariable(substitutedTree);
+    }
+
+    private static bool TryConvertOpenDisplayTypeToSubstitutedPattern(
+        string assemblyKey,
+        string displayTypeName,
+        IReadOnlyDictionary<string, TypePatternNode> bindings,
+        out TypePatternNode? tree)
+    {
+        tree = null;
+        var segments = SplitTopLevelSegments(displayTypeName, '.');
+        if (segments is null || segments.Count == 0)
+        {
+            return false;
+        }
+
+        var substitutedSegments = new List<string>(segments.Count);
+        foreach (var segment in segments)
+        {
+            var open = segment.IndexOf('<');
+            if (open < 0)
+            {
+                substitutedSegments.Add(segment);
+                continue;
+            }
+
+            if (!segment.EndsWith('>') || open == 0)
+            {
+                return false;
+            }
+
+            var baseName = segment[..open];
+            var inner = segment[(open + 1)..^1];
+            var rawParams = SplitTopLevelSegments(inner, ',');
+            if (rawParams is null || rawParams.Count == 0)
+            {
+                return false;
+            }
+
+            var substitutedArgs = new List<string>(rawParams.Count);
+            for (var ordinal = 0; ordinal < rawParams.Count; ordinal++)
+            {
+                var paramName = rawParams[ordinal].Trim();
+                if (!TryResolveTypeParameterBinding(bindings, ordinal, paramName, out var boundNode) || boundNode is null)
+                {
+                    return false;
+                }
+
+                substitutedArgs.Add(FormatTypePatternAsTypeKey(boundNode));
+            }
+
+            substitutedSegments.Add($"{baseName}`{rawParams.Count}<{string.Join(",", substitutedArgs)}>");
+        }
+
+        var fullPattern = $"{assemblyKey}:{string.Join(".", substitutedSegments)}";
+        return TryParseTypePattern(fullPattern, out tree) && tree is not null;
+    }
+
+    private static string FormatTypePatternAsTypeKey(TypePatternNode node)
+    {
+        if (node.Args.Count == 0)
+        {
+            return node.Name;
+        }
+
+        if (node.Name == "*" && node.Args.Count == 1)
+        {
+            return $"{FormatTypePatternAsTypeKey(node.Args[0])}*";
+        }
+
+        if (node.Name.StartsWith('[') && node.Name.EndsWith(']') && node.Args.Count == 1)
+        {
+            return $"{FormatTypePatternAsTypeKey(node.Args[0])}{node.Name}";
+        }
+
+        if (node.Name == ".")
+        {
+            return string.Join(".", node.Args.Select(FormatTypePatternAsTypeKey));
+        }
+
+        return $"{node.Name}<{string.Join(",", node.Args.Select(FormatTypePatternAsTypeKey))}>";
+    }
+
+    private static bool TryResolveTypeParameterBinding(
+        IReadOnlyDictionary<string, TypePatternNode> bindings,
+        int ordinal,
+        string paramName,
+        out TypePatternNode? boundNode)
+    {
+        boundNode = null;
+        if (bindings.TryGetValue($"typeParameter:{ordinal}:{paramName}", out boundNode)
+            || bindings.TryGetValue($"typeParameter:type:{ordinal}:{paramName}", out boundNode))
+        {
+            return true;
+        }
+
+        // Match owner-qualified typeParameter:{ordinal}:{name}@... or typeParameter:type:{ordinal}:{name}@...
+        var plainPrefix = $"typeParameter:{ordinal}:{paramName}@";
+        var kindPrefix = $"typeParameter:type:{ordinal}:{paramName}@";
+        foreach (var pair in bindings)
+        {
+            if (pair.Key.StartsWith(plainPrefix, StringComparison.Ordinal)
+                || pair.Key.StartsWith(kindPrefix, StringComparison.Ordinal))
+            {
+                boundNode = pair.Value;
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string? EffectiveDeclarationId(string? symbolId, string? declarationSymbolId) =>
@@ -1516,6 +2166,21 @@ internal static class StaticDispatchCandidateBuilder
     private static bool TryExtractConstructedTypeTree(string? methodSymbolId, out TypePatternNode? tree)
     {
         tree = null;
+        if (!TryExtractConstructedTypeComponents(methodSymbolId, out var assemblyKey, out var typeName))
+        {
+            return false;
+        }
+
+        return TryParseTypePattern($"{assemblyKey}:{typeName}", out tree) && tree is not null;
+    }
+
+    private static bool TryExtractConstructedTypeComponents(
+        string? methodSymbolId,
+        out string assemblyKey,
+        out string typeName)
+    {
+        assemblyKey = string.Empty;
+        typeName = string.Empty;
         if (string.IsNullOrWhiteSpace(methodSymbolId))
         {
             return false;
@@ -1557,8 +2222,6 @@ internal static class StaticDispatchCandidateBuilder
             return false;
         }
 
-        string assemblyKey;
-        string typeName;
         try
         {
             assemblyKey = Uri.UnescapeDataString(typeRest[..typeSep]);
@@ -1569,12 +2232,7 @@ internal static class StaticDispatchCandidateBuilder
             return false;
         }
 
-        if (!TryParseTypePattern($"{assemblyKey}:{typeName}", out tree) || tree is null)
-        {
-            return false;
-        }
-
-        return true;
+        return !string.IsNullOrWhiteSpace(assemblyKey) && !string.IsNullOrWhiteSpace(typeName);
     }
 
     private static bool TryParseTypePattern(string text, out TypePatternNode? node)
@@ -1586,12 +2244,8 @@ internal static class StaticDispatchCandidateBuilder
         }
 
         text = text.Trim();
-        if (text.StartsWith("typeParameter:", StringComparison.Ordinal))
-        {
-            node = new TypePatternNode(text, IsVariable: true, []);
-            return true;
-        }
-
+        // Parse pointer and array wrappers BEFORE recognizing typeParameter: variables,
+        // so typeParameter:0:T[] parses as Array(TypeVar(T)) rather than an unconstrained variable.
         if (text.EndsWith('*'))
         {
             if (!TryParseTypePattern(text[..^1], out var pointed) || pointed is null)
@@ -1626,6 +2280,12 @@ internal static class StaticDispatchCandidateBuilder
             }
 
             node = new TypePatternNode(suffix, IsVariable: false, [elem]);
+            return true;
+        }
+
+        if (text.StartsWith("typeParameter:", StringComparison.Ordinal))
+        {
+            node = new TypePatternNode(text, IsVariable: true, []);
             return true;
         }
 
@@ -1743,20 +2403,19 @@ internal static class StaticDispatchCandidateBuilder
     private static bool HasTypeVariable(TypePatternNode node) =>
         node.IsVariable || node.Args.Any(HasTypeVariable);
 
-    private static bool TryUnifyOneWay(
+    private static bool TryUnifyOneWayNodes(
         TypePatternNode pattern,
         TypePatternNode target,
-        Dictionary<string, string> bindings)
+        Dictionary<string, TypePatternNode> bindings)
     {
         if (pattern.IsVariable)
         {
-            var canonicalTarget = SerializeTypePattern(target);
             if (bindings.TryGetValue(pattern.Name, out var existing))
             {
-                return string.Equals(existing, canonicalTarget, StringComparison.Ordinal);
+                return string.Equals(SerializeTypePattern(existing), SerializeTypePattern(target), StringComparison.Ordinal);
             }
 
-            bindings[pattern.Name] = canonicalTarget;
+            bindings[pattern.Name] = target;
             return true;
         }
 
@@ -1769,7 +2428,7 @@ internal static class StaticDispatchCandidateBuilder
 
         for (var i = 0; i < pattern.Args.Count; i++)
         {
-            if (!TryUnifyOneWay(pattern.Args[i], target.Args[i], bindings))
+            if (!TryUnifyOneWayNodes(pattern.Args[i], target.Args[i], bindings))
             {
                 return false;
             }
@@ -1976,7 +2635,20 @@ internal enum GenericCallMatchKind
 
 internal sealed record MatchedDispatchRelationship(
     StaticDispatchRelationshipEdge Relationship,
-    GenericCallMatchKind MatchKind);
+    GenericCallMatchKind MatchKind,
+    IReadOnlyDictionary<string, TypePatternNode>? TypeArgumentBindings = null);
+
+internal sealed record ProjectedOverrideFrame(
+    string CurrentNodeId,
+    StaticDispatchRelationshipEdge CurrentRelationship,
+    IReadOnlyList<StaticDispatchRelationshipEdge> RelationshipChain,
+    IReadOnlyList<string> VisitedNodeIds,
+    GenericCallMatchKind MatchKind,
+    IReadOnlyDictionary<string, TypePatternNode>? TypeArgumentBindings);
+
+internal sealed record ProjectedOverrideExpansionResult(
+    IReadOnlyList<MatchedOverrideCandidatePath> Paths,
+    bool TruncatedByDepth);
 
 internal sealed record MatchedOverrideCandidatePath(
     OverrideCandidatePath Path,

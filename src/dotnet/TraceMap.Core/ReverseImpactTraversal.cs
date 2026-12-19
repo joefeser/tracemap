@@ -733,7 +733,10 @@ public static class ReverseImpactTraversal
         {
             if (incoming.TryGetValue(constructedId, out var constructedEdges))
             {
-                combined.AddRange(constructedEdges);
+                foreach (var edge in constructedEdges)
+                {
+                    combined.Add(edge with { TargetSymbolId = symbolId });
+                }
             }
         }
 
