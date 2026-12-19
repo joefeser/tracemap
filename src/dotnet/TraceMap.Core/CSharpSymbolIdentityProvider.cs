@@ -217,21 +217,45 @@ public static class CSharpSymbolIdentityProvider
         return containing is null ? null : CreateSymbolId(containing);
     }
 
-    private static string TypeKey(ITypeSymbol type)
+    private static string TypeKey(ITypeSymbol type) => TypeKey(type, includeTypeParameterOwner: false);
+
+    private static string TypeKey(ITypeSymbol type, bool includeTypeParameterOwner)
     {
         return type switch
         {
-            IArrayTypeSymbol array => $"{TypeKey(array.ElementType)}[{new string(',', Math.Max(0, array.Rank - 1))}]",
-            IPointerTypeSymbol pointer => $"{TypeKey(pointer.PointedAtType)}*",
-            ITypeParameterSymbol typeParameter => $"typeParameter:{typeParameter.Ordinal}:{typeParameter.Name}",
+            IArrayTypeSymbol array => $"{TypeKey(array.ElementType, includeTypeParameterOwner)}[{new string(',', Math.Max(0, array.Rank - 1))}]",
+            IPointerTypeSymbol pointer => $"{TypeKey(pointer.PointedAtType, includeTypeParameterOwner)}*",
+            ITypeParameterSymbol typeParameter => includeTypeParameterOwner
+                ? $"typeParameter:{typeParameter.Ordinal}:{typeParameter.Name}@{Escape(FormatTypeParameterOwnerKey(typeParameter))}"
+                : $"typeParameter:{typeParameter.Ordinal}:{typeParameter.Name}",
             INamedTypeSymbol named when named.IsGenericType =>
-                $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{FormatConstructedTypeName(named)}",
+                $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{FormatConstructedTypeName(named, includeTypeParameterOwner)}",
             INamedTypeSymbol named => $"{AssemblyKey(named.OriginalDefinition.ContainingAssembly)}:{named.OriginalDefinition.ToDisplayString(DisplayFormat)}",
             _ => type.ToDisplayString(DisplayFormat)
         };
     }
 
-    private static string FormatConstructedTypeName(INamedTypeSymbol named)
+    private static string FormatTypeParameterOwnerKey(ITypeParameterSymbol typeParameter)
+    {
+        if (typeParameter.DeclaringMethod is { } declaringMethod)
+        {
+            var definition = (declaringMethod.ReducedFrom ?? declaringMethod).OriginalDefinition;
+            var ownerType = definition.ContainingType is null
+                ? AssemblyKey(definition.ContainingAssembly)
+                : $"{AssemblyKey(definition.ContainingType.OriginalDefinition.ContainingAssembly)}:{definition.ContainingType.OriginalDefinition.ToDisplayString(DisplayFormat)}";
+            return FormattableString.Invariant($"{ownerType}.{definition.MetadataName}`{definition.Arity}({definition.Parameters.Length})");
+        }
+
+        if (typeParameter.DeclaringType is { } declaringType)
+        {
+            var definition = declaringType.OriginalDefinition;
+            return $"{AssemblyKey(definition.ContainingAssembly)}:{definition.ToDisplayString(DisplayFormat)}";
+        }
+
+        return typeParameter.TypeParameterKind.ToString().ToLowerInvariant();
+    }
+
+    private static string FormatConstructedTypeName(INamedTypeSymbol named, bool includeTypeParameterOwner = true)
     {
         if (named.IsTupleType && named.TupleUnderlyingType is { } underlying)
         {
@@ -256,7 +280,7 @@ public static class CSharpSymbolIdentityProvider
             {
                 var args = isUnbound || level.IsUnboundGenericType
                     ? "<>"
-                    : $"<{string.Join(",", level.TypeArguments.Select(TypeKey))}>";
+                    : $"<{string.Join(",", level.TypeArguments.Select(arg => TypeKey(arg, includeTypeParameterOwner)))}>";
                 parts.Add($"{name}{args}");
             }
             else
