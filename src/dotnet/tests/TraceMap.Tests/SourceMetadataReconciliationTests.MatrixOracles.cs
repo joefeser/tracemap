@@ -33,7 +33,7 @@ public sealed partial class SourceMetadataReconciliationTests
         // The C# fixtures here are non-generic and pass every argument by value.
         if (!vb)
             parameters = parameters.Select(parameter => "None:" + parameter).ToArray();
-        var declaration = tag + (vb ? " method " : " method v2 ") + Uri.EscapeDataString(sourceType) + " " + name
+        var declaration = tag + (vb ? " method " : " method v3 ") + Uri.EscapeDataString(sourceType) + " " + name
             + (vb ? "" : "`0")
             + "(" + Uri.EscapeDataString(string.Join(",", parameters)) + ")->" + Uri.EscapeDataString(result);
         var signature = owner switch

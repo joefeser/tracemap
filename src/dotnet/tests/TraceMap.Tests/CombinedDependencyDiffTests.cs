@@ -24,14 +24,18 @@ public sealed class CombinedDependencyDiffTests
             return output;
         }
 
-        var before = await Combined("tracemap-milestone16");
-        var after = await Combined(ScannerVersions.TraceMap);
-        var error = await Assert.ThrowsAsync<InvalidDataException>(() => CombinedDependencyDiffer.BuildReportAsync(
-            new(before, after, temp.Path, Scope: "edges", AllowIdentityMismatch: true)));
-        Assert.Contains("method identity", error.Message, StringComparison.Ordinal);
-        await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotDiffReporter.BuildReportAsync(
-            new(after, before, temp.Path, Scope: "graph")));
-        await CombinedDependencyDiffer.BuildReportAsync(new(before, after, temp.Path, Scope: "sources"));
+        var milestone16 = await Combined("tracemap-milestone16");
+        var milestone17 = await Combined("tracemap-milestone17");
+        var milestone18 = await Combined(ScannerVersions.TraceMap);
+        foreach (var (before, after) in new[] { (milestone16, milestone18), (milestone17, milestone18), (milestone16, milestone17) })
+        {
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => CombinedDependencyDiffer.BuildReportAsync(
+                new(before, after, temp.Path, Scope: "edges", AllowIdentityMismatch: true)));
+            Assert.Contains("method identity", error.Message, StringComparison.Ordinal);
+            await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotDiffReporter.BuildReportAsync(
+                new(after, before, temp.Path, Scope: "graph")));
+            await CombinedDependencyDiffer.BuildReportAsync(new(before, after, temp.Path, Scope: "sources"));
+        }
     }
 
     [Fact]

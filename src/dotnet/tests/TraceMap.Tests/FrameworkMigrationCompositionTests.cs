@@ -31,7 +31,7 @@ public sealed class FrameworkMigrationCompositionTests
         Assert.Equal(RuleIds.DatabaseFrameworkMigrationDeclaration, declared.Evidence.RuleId);
         Assert.Equal(EvidenceTiers.Tier1Semantic, declared.Evidence.EvidenceTier);
         Assert.Equal(manifest.CommitSha, declared.Evidence.CommitSha);
-        Assert.Equal("framework-migration/0.2.0", declared.Evidence.ExtractorVersion);
+        Assert.Equal("framework-migration/0.3.0", declared.Evidence.ExtractorVersion);
         Assert.Contains(declaration.FactId, declared.Evidence.SupportingFactIds);
         Assert.Contains(declared.Evidence.Limitations, limitation => limitation.Contains("provider", StringComparison.OrdinalIgnoreCase));
 
@@ -204,7 +204,7 @@ public sealed class FrameworkMigrationCompositionTests
             line,
             FactFactory.Hash($"framework:{line}", 32),
             "framework-migration",
-            "framework-migration/0.2.0");
+            "framework-migration/0.3.0");
 
     private static IReadOnlyDictionary<string, string> Properties(params (string Key, string Value)[] pairs) =>
         new SortedDictionary<string, string>(pairs.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal), StringComparer.Ordinal);

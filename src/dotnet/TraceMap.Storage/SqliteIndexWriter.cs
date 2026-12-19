@@ -16,7 +16,8 @@ public static class SqliteIndexWriter
         string DisplayName,
         string? AssemblyName,
         string? AssemblyVersion,
-        string? ContainingSymbolId);
+        string? ContainingSymbolId,
+        string? DeclarationSymbolId);
 
     public static void Write(string path, ScanManifest manifest, IEnumerable<CodeFact> facts)
     {
@@ -94,6 +95,7 @@ public static class SqliteIndexWriter
               assembly_name text,
               assembly_version text,
               containing_symbol_id text,
+              declaration_symbol_id text,
               primary key (scan_id, symbol_id)
             );
 
@@ -282,6 +284,7 @@ public static class SqliteIndexWriter
             create index ix_symbols_display on symbols(display_name);
             create index ix_symbols_kind on symbols(symbol_kind);
             create index ix_symbols_assembly on symbols(assembly_name, display_name);
+            create index ix_symbols_declaration on symbols(scan_id, declaration_symbol_id);
             create index ix_symbol_occurrences_symbol on symbol_occurrences(scan_id, symbol_id);
             create index ix_symbol_occurrences_file on symbol_occurrences(file_path, start_line);
             create index ix_fact_symbols_symbol on fact_symbols(scan_id, symbol_id);
@@ -533,7 +536,8 @@ public static class SqliteIndexWriter
                 GetStringProperty(fact, $"{role}SymbolDisplayName") ?? symbolId,
                 GetStringProperty(fact, $"{role}SymbolAssemblyName"),
                 GetStringProperty(fact, $"{role}SymbolAssemblyVersion"),
-                GetStringProperty(fact, $"{role}ContainingSymbolId"));
+                GetStringProperty(fact, $"{role}ContainingSymbolId"),
+                GetStringProperty(fact, $"{role}DeclarationSymbolId"));
         }
     }
 
@@ -542,7 +546,7 @@ public static class SqliteIndexWriter
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            insert or ignore into symbols (
+            insert into symbols (
               scan_id,
               symbol_id,
               language,
@@ -550,7 +554,8 @@ public static class SqliteIndexWriter
               display_name,
               assembly_name,
               assembly_version,
-              containing_symbol_id
+              containing_symbol_id,
+              declaration_symbol_id
             ) values (
               $scan_id,
               $symbol_id,
@@ -559,8 +564,11 @@ public static class SqliteIndexWriter
               $display_name,
               $assembly_name,
               $assembly_version,
-              $containing_symbol_id
-            );
+              $containing_symbol_id,
+              $declaration_symbol_id
+            )
+            on conflict(scan_id, symbol_id) do update set
+              declaration_symbol_id = coalesce(symbols.declaration_symbol_id, excluded.declaration_symbol_id);
             """;
         command.Parameters.AddWithValue("$scan_id", fact.ScanId);
         command.Parameters.AddWithValue("$symbol_id", role.SymbolId);
@@ -570,6 +578,7 @@ public static class SqliteIndexWriter
         command.Parameters.AddWithValue("$assembly_name", ToDbValue(role.AssemblyName));
         command.Parameters.AddWithValue("$assembly_version", ToDbValue(role.AssemblyVersion));
         command.Parameters.AddWithValue("$containing_symbol_id", ToDbValue(role.ContainingSymbolId));
+        command.Parameters.AddWithValue("$declaration_symbol_id", ToDbValue(role.DeclarationSymbolId));
         command.ExecuteNonQuery();
     }
 

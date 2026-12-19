@@ -612,6 +612,11 @@ internal static class PropertyMappingExtractor
         properties[$"{prefix}AssemblyName"] = identity.AssemblyName ?? string.Empty;
         properties[$"{prefix}AssemblyVersion"] = identity.AssemblyVersion ?? string.Empty;
         properties[$"{prefix}ContainingSymbolId"] = identity.ContainingSymbolId ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(identity.DeclarationSymbolId)
+            && !string.Equals(identity.DeclarationSymbolId, identity.SymbolId, StringComparison.Ordinal))
+        {
+            properties[$"{prefix}DeclarationSymbolId"] = identity.DeclarationSymbolId;
+        }
     }
 
     private static EvidenceSpan Span(string filePath, SyntaxNode node)
