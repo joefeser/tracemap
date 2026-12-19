@@ -511,4 +511,135 @@ describe("TypeScript semantic identity, alias resolution, and overload binding",
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("review regressions: generic call joins, CommonJS export= default import, nested TS2769 attribution, aliased new, and unresolved local alias gap", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tm-ts-review-"));
+    try {
+      // 1) Generic function/method calls must join uninstantiated declaration signature
+      const genRepo = createTsFixtureRepo(root, "generic", {
+        "src/index.ts": [
+          "export function id<T>(x: T): T { return x; }",
+          "export class Box { wrap<T>(x: T): T { return x; } }",
+          "export const a = id(123);",
+          "export const b = id('hello');",
+          "export const c = new Box().wrap(true);"
+        ].join("\n")
+      });
+      const genRes = await runTsScan(genRepo, path.join(root, "out-gen"));
+      const idDecl = genRes.facts.find(
+        (f) => f.factType === FactTypes.MethodDeclared && f.evidenceTier === "Tier1Semantic" && f.contractElement === "id"
+      )!;
+      const wrapDecl = genRes.facts.find(
+        (f) => f.factType === FactTypes.MethodDeclared && f.evidenceTier === "Tier1Semantic" && f.contractElement === "wrap"
+      )!;
+      expect(idDecl.properties.targetSymbolId).toMatch(/id\(T\)\.$/);
+      expect(wrapDecl.properties.targetSymbolId).toMatch(/Box\.wrap\(T\)\.$/);
+      const idCall1 = genRes.facts.find((f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.evidence.startLine === 3)!;
+      const idCall2 = genRes.facts.find((f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.evidence.startLine === 4)!;
+      const wrapCall = genRes.facts.find((f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.evidence.startLine === 5)!;
+      expect(idCall1.properties.targetSymbolId).toBe(idDecl.properties.targetSymbolId);
+      expect(idCall2.properties.targetSymbolId).toBe(idDecl.properties.targetSymbolId);
+      expect(wrapCall.properties.targetSymbolId).toBe(wrapDecl.properties.targetSymbolId);
+
+      // 2) CommonJS `export =` default import under esModuleInterop: true vs missing ES default export
+      const cjsRepo = path.join(root, "cjs");
+      fs.mkdirSync(path.join(cjsRepo, "src"), { recursive: true });
+      fs.writeFileSync(path.join(cjsRepo, "package.json"), JSON.stringify({ name: "demo", version: "1.0.0" }, null, 2));
+      fs.writeFileSync(
+        path.join(cjsRepo, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: { target: "ES2022", module: "CommonJS", esModuleInterop: true, strict: true, noEmit: true, skipLibCheck: true },
+          include: ["src/**/*.ts"]
+        }, null, 2)
+      );
+      fs.writeFileSync(path.join(cjsRepo, "src/cjs.ts"), "function cjsWork(x: number): number { return x + 1; }\nexport = cjsWork;\n");
+      fs.writeFileSync(path.join(cjsRepo, "src/esm.ts"), "export function namedOnly(x: number): number { return x; }\n");
+      fs.writeFileSync(path.join(cjsRepo, "src/core.ts"), "export class Base { tag: string = 'base'; }\n");
+      fs.writeFileSync(path.join(cjsRepo, "src/barrel.ts"), 'export { Base as BaseAlias } from "./core";\n');
+      fs.writeFileSync(
+        path.join(cjsRepo, "src/use.ts"),
+        [
+          'import work from "./cjs";',
+          'import missingDefault from "./esm";',
+          'import { BaseAlias } from "./barrel";',
+          'import { absentFn } from "./absent";',
+          "export const r1 = work(1);",
+          "export const r2 = missingDefault();",
+          "export const b1 = new BaseAlias();",
+          "export const localMissing = absentFn;"
+        ].join("\n")
+      );
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: cjsRepo });
+      git("init", "-q");
+      git("add", ".");
+      git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+
+      const cjsRes = await runTsScan(cjsRepo, path.join(root, "out-cjs"));
+      const cjsDecl = cjsRes.facts.find(
+        (f) => f.factType === FactTypes.MethodDeclared && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/cjs.ts"
+      )!;
+      const workCall = cjsRes.facts.find(
+        (f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/use.ts" && f.evidence.startLine === 5
+      )!;
+      expect(workCall).toBeDefined();
+      expect(workCall.properties.targetSymbolId).toBe(cjsDecl.properties.targetSymbolId);
+      expect(workCall.properties.localAlias).toBe("work");
+
+      // Missing ES default export still fails closed
+      expect(
+        cjsRes.facts.filter((f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.evidence.startLine === 6)
+      ).toHaveLength(0);
+      expect(
+        cjsRes.facts.some((f) => f.factType === FactTypes.AnalysisGap && f.properties.gapKind === "UnresolvedImportCall" && f.properties.localAlias === "missingDefault")
+      ).toBe(true);
+
+      // Renamed class import preserves localAlias on `new BaseAlias()` and resolves to core Base#
+      const baseDecl = cjsRes.facts.find(
+        (f) => f.factType === FactTypes.TypeDeclared && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/core.ts" && f.contractElement === "Base"
+      )!;
+      const objCreated = cjsRes.facts.find(
+        (f) => f.factType === FactTypes.ObjectCreated && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/use.ts" && f.evidence.startLine === 7
+      )!;
+      expect(objCreated.properties.targetSymbolId).toBe(baseDecl.properties.targetSymbolId);
+      expect(objCreated.properties.localAlias).toBe("BaseAlias");
+
+      // Unresolved import behind local alias emits AnalysisGap instead of silently dropping
+      const localAliasGap = cjsRes.facts.find(
+        (f) => f.factType === FactTypes.AnalysisGap && f.properties.gapKind === "UnresolvedImportLocalAlias" && f.properties.localAlias === "absentFn"
+      );
+      expect(localAliasGap).toBeDefined();
+      expect(localAliasGap?.properties.aliasSymbol).toBe("localMissing");
+      expect(localAliasGap?.properties.reason).toBe("missing-target-or-call-signature");
+
+      // 3) Nested TS2769 attributes only to the innermost affected call (`inner`), keeping valid `outer(number).`
+      const nestedRepo = createTsFixtureRepo(root, "nested-overload", {
+        "src/index.ts": [
+          "export function inner(x: number): number;",
+          "export function inner(x: string): number;",
+          "export function inner(x: number | string): number { return 1; }",
+          "export function outer(x: number): string;",
+          "export function outer(x: string): string;",
+          "export function outer(x: number | string): string { return String(x); }",
+          "export const res = outer(inner(true as boolean));"
+        ].join("\n")
+      });
+      const nestedRes = await runTsScan(nestedRepo, path.join(root, "out-nested"));
+      const outerCall = nestedRes.facts.find(
+        (f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.contractElement === "outer" && f.evidence.startLine === 7
+      );
+      expect(outerCall).toBeDefined();
+      expect(outerCall?.properties.targetSymbolId).toMatch(/outer\(number\)\.$/);
+      const innerCallEdges = nestedRes.facts.filter(
+        (f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.contractElement === "inner" && f.evidence.startLine === 7
+      );
+      expect(innerCallEdges).toHaveLength(0);
+      const overloadGaps = nestedRes.facts.filter(
+        (f) => f.factType === FactTypes.AnalysisGap && f.properties.gapKind === "UnresolvedOverloadCall" && f.evidence.startLine === 7
+      );
+      expect(overloadGaps).toHaveLength(1);
+      expect(overloadGaps[0].contractElement).toBe("inner");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

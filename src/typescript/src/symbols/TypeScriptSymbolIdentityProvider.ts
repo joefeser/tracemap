@@ -168,8 +168,8 @@ function descriptorFor(
   }
   if (isCallableDeclaration(declaration)) {
     const signature =
-      resolvedSignature ??
       checker.getSignatureFromDeclaration(declaration) ??
+      resolvedSignature ??
       checker.getSignaturesOfType(checker.getTypeOfSymbolAtLocation(symbol, declaration), ts.SignatureKind.Call)[0];
     const sigLocation = signature?.getDeclaration() ?? declaration;
     const params = signature

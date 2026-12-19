@@ -252,8 +252,12 @@ async function addCallFacts(
   const overloadProps: Record<string, string> = {};
   if (overloaded && symbol) {
     overloadProps.targetDeclarationSymbolId = await provider.declarationFamilySymbolId(symbol, sourceFile, declaration, canonicalName);
-    if (signature && signatureDeclaration) {
-      const sigParams = signature.parameters
+    const declSignature =
+      signatureDeclaration && isSignatureDeclarationNode(signatureDeclaration)
+        ? project.checker.getSignatureFromDeclaration(signatureDeclaration) ?? signature
+        : signature;
+    if (declSignature && signatureDeclaration) {
+      const sigParams = declSignature.parameters
         .map((param) => project.checker.typeToString(project.checker.getTypeOfSymbolAtLocation(param, signatureDeclaration)))
         .join(",");
       overloadProps.selectedOverloadSignature = compilerText(repoPath, `${canonicalName}(${sigParams})`);
@@ -394,7 +398,9 @@ async function addObjectCreationFact(
     return;
   }
   const type = project.checker.getTypeAtLocation(node.expression);
-  const rawSymbol = type.symbol ?? project.checker.getSymbolAtLocation(node.expression);
+  const exprNode = ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression;
+  const exprSymbol = project.checker.getSymbolAtLocation(exprNode);
+  const rawSymbol = exprSymbol && (exprSymbol.flags & ts.SymbolFlags.Alias) ? exprSymbol : (type.symbol ?? exprSymbol);
   const createdType = safeExpressionName(node.expression) ?? `new-${ts.SyntaxKind[node.expression.kind]}`;
   let symbol = rawSymbol;
   let localAlias: string | undefined;
@@ -472,6 +478,21 @@ async function addLocalAliasFact(
   }
   const originResolution = resolveAliasedSymbol(rawOriginSymbol, project.checker);
   if (originResolution.kind === "unresolved") {
+    facts.push(
+      createFact(manifest, FactTypes.AnalysisGap, RuleIds.TypeScriptImportCallGap, EvidenceTiers.Tier4Unknown, evidence(node, repoPath, sourceFile), {
+        projectPath: project.projectPath,
+        sourceSymbol: await containingSymbol(repoPath, project, sourceFile, node, provider),
+        targetSymbol: aliasSymbol.getName(),
+        contractElement: aliasSymbol.getName(),
+        properties: {
+          ...invocationOccurrence(repoRelative(repoPath, sourceFile.fileName), sourceFile, node.initializer),
+          gapKind: "UnresolvedImportLocalAlias",
+          aliasSymbol: aliasSymbol.getName(),
+          localAlias: rawOriginSymbol.getName(),
+          reason: originResolution.reason
+        }
+      })
+    );
     return;
   }
   const originSymbol = originResolution.symbol;
@@ -913,7 +934,9 @@ function resolveModuleExport(
   visited.add(visitKey);
 
   // Explicit named export takes precedence over `export *` in TypeScript.
-  const explicit = modSym.exports?.get(ts.escapeLeadingUnderscores(exportName));
+  const explicit =
+    modSym.exports?.get(ts.escapeLeadingUnderscores(exportName)) ??
+    (exportName === "default" ? modSym.exports?.get(ts.InternalSymbolName.ExportEquals) : undefined);
   if (explicit) {
     if (explicit.flags & ts.SymbolFlags.Alias) {
       const next = traceAliasSymbol(explicit, checker, visited);
@@ -973,6 +996,16 @@ function hasCallableBody(node: ts.Node): boolean {
   return (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node)) && Boolean(node.body);
 }
 
+function isSignatureDeclarationNode(node: ts.Node): node is ts.SignatureDeclaration {
+  return (
+    ts.isMethodDeclaration(node) ||
+    ts.isMethodSignature(node) ||
+    ts.isFunctionDeclaration(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isCallSignatureDeclaration(node)
+  );
+}
+
 function hasUnmatchedOverloadDiagnostic(
   diagnostics: readonly ts.Diagnostic[],
   sourceFile: ts.SourceFile,
@@ -980,12 +1013,40 @@ function hasUnmatchedOverloadDiagnostic(
 ): boolean {
   const start = node.getStart(sourceFile);
   const end = node.getEnd();
-  return diagnostics.some(
-    (diagnostic) =>
-      diagnostic.code === 2769 &&
-      diagnostic.file?.fileName === sourceFile.fileName &&
-      diagnostic.start !== undefined &&
-      diagnostic.start >= start &&
-      diagnostic.start <= end
-  );
+  return diagnostics.some((diagnostic) => {
+    if (
+      diagnostic.code !== 2769 ||
+      diagnostic.file?.fileName !== sourceFile.fileName ||
+      diagnostic.start === undefined ||
+      diagnostic.start < start ||
+      diagnostic.start > end
+    ) {
+      return false;
+    }
+    return !hasDescendantCallContaining(node, sourceFile, diagnostic.start);
+  });
+}
+
+function hasDescendantCallContaining(
+  root: ts.CallExpression,
+  sourceFile: ts.SourceFile,
+  position: number
+): boolean {
+  let found = false;
+  const visitChild = (child: ts.Node): void => {
+    if (found) {
+      return;
+    }
+    if (child !== root && ts.isCallExpression(child)) {
+      const childStart = child.getStart(sourceFile);
+      const childEnd = child.getEnd();
+      if (position >= childStart && position <= childEnd) {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(child, visitChild);
+  };
+  ts.forEachChild(root, visitChild);
+  return found;
 }
