@@ -642,4 +642,169 @@ describe("TypeScript semantic identity, alias resolution, and overload binding",
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("gates export= synthetic defaults, resolves export= named members, keys ambient cycles by module, and keeps outer TS2769 on argument calls", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tracemap-ts-review-round2-"));
+    try {
+      // 1) export= without esModuleInterop/allowSyntheticDefaultImports fails closed on default imports,
+      //    while valid named imports from `export = Namespace` still resolve cleanly.
+      const strictCjsRepo = path.join(root, "strict-cjs");
+      fs.mkdirSync(path.join(strictCjsRepo, "src"), { recursive: true });
+      fs.writeFileSync(path.join(strictCjsRepo, "package.json"), JSON.stringify({ name: "demo", version: "1.0.0" }, null, 2));
+      fs.writeFileSync(
+        path.join(strictCjsRepo, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            target: "ES2022",
+            module: "CommonJS",
+            esModuleInterop: false,
+            allowSyntheticDefaultImports: false,
+            strict: true,
+            noEmit: true,
+            skipLibCheck: true
+          },
+          include: ["src/**/*.ts"]
+        }, null, 2)
+      );
+      fs.writeFileSync(
+        path.join(strictCjsRepo, "src/cjs-class.ts"),
+        "class Widget { tag = 'w'; }\nexport = Widget;\n"
+      );
+      fs.writeFileSync(
+        path.join(strictCjsRepo, "src/cjs-ns.ts"),
+        "namespace API {\n  export function work(x: number): number { return x + 1; }\n}\nexport = API;\n"
+      );
+      fs.writeFileSync(
+        path.join(strictCjsRepo, "src/use.ts"),
+        [
+          'import Widget from "./cjs-class";',
+          'import { work } from "./cjs-ns";',
+          'import { missing } from "./cjs-ns";',
+          "export const w = new Widget();",
+          "export const ok = work(1);",
+          "export const bad = missing();"
+        ].join("\n")
+      );
+      const initGit = (repoDir: string) => {
+        execFileSync("git", ["init", "-q"], { cwd: repoDir });
+        execFileSync("git", ["add", "."], { cwd: repoDir });
+        execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"], { cwd: repoDir });
+      };
+      initGit(strictCjsRepo);
+
+      const strictCjsRes = await runTsScan(strictCjsRepo, path.join(root, "out-strict-cjs"));
+      // Default import of `export = Widget` without interop fails closed
+      expect(
+        strictCjsRes.facts.filter(
+          (f) => f.factType === FactTypes.ObjectCreated && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/use.ts" && f.evidence.startLine === 4
+        )
+      ).toHaveLength(0);
+      expect(
+        strictCjsRes.facts.some(
+          (f) => f.factType === FactTypes.AnalysisGap && f.properties.gapKind === "UnresolvedImportObjectCreation" && f.properties.localAlias === "Widget"
+        )
+      ).toBe(true);
+
+      // Named import `import { work } from "./cjs-ns"` resolves to API.work
+      const apiWorkDecl = strictCjsRes.facts.find(
+        (f) => f.factType === FactTypes.MethodDeclared && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/cjs-ns.ts" && f.contractElement === "work"
+      );
+      expect(apiWorkDecl).toBeDefined();
+      const apiWorkCall = strictCjsRes.facts.find(
+        (f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/use.ts" && f.evidence.startLine === 5
+      );
+      expect(apiWorkCall).toBeDefined();
+      expect(apiWorkCall?.properties.targetSymbolId).toBe(apiWorkDecl?.properties.targetSymbolId);
+
+      // Missing named import from `export = API` still fails closed
+      expect(
+        strictCjsRes.facts.some(
+          (f) => f.factType === FactTypes.AnalysisGap && f.properties.gapKind === "UnresolvedImportCall" && f.properties.localAlias === "missing"
+        )
+      ).toBe(true);
+
+      // 2) Separate ambient modules in a single .d.ts file do not trigger false alias-cycle detection
+      const ambientRepo = createTsFixtureRepo(root, "ambient-reexport", {
+        "src/types.d.ts": [
+          'declare module "core" {',
+          "  export function work(x: number): number;",
+          "}",
+          'declare module "barrel" {',
+          '  export { work } from "core";',
+          "}"
+        ].join("\n"),
+        "src/use.ts": [
+          'import { work } from "barrel";',
+          "export const value = work(1);"
+        ].join("\n")
+      });
+      const ambientRes = await runTsScan(ambientRepo, path.join(root, "out-ambient"));
+      const ambientCoreDecl = ambientRes.facts.find(
+        (f) => f.factType === FactTypes.MethodDeclared && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/types.d.ts" && f.contractElement === "work"
+      );
+      expect(ambientCoreDecl).toBeDefined();
+      const ambientWorkCall = ambientRes.facts.find(
+        (f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.evidence.filePath === "src/use.ts" && f.evidence.startLine === 2
+      );
+      expect(ambientWorkCall).toBeDefined();
+      expect(ambientWorkCall?.properties.targetSymbolId).toBe(ambientCoreDecl?.properties.targetSymbolId);
+      expect(
+        ambientRes.facts.some(
+          (f) => f.factType === FactTypes.AnalysisGap && f.properties.reason === "cyclic-import-alias"
+        )
+      ).toBe(false);
+
+      // 3) Outer TS2769 anchored on an argument call `outer(okInner())` or `outer(badInner(true))`
+      //    must NOT be suppressed by the descendant call.
+      const outerFailRepo = createTsFixtureRepo(root, "outer-overload-fail", {
+        "src/index.ts": [
+          "export function okInner(): boolean { return true; }",
+          "export function badInner(x: number): boolean;",
+          "export function badInner(x: string): boolean;",
+          "export function badInner(x: number | string): boolean { return true; }",
+          "export function outer(x: number): void;",
+          "export function outer(x: string): void;",
+          "export function outer(x: number | string): void {}",
+          "export const a = outer(okInner());",
+          "export const b = outer(badInner(true as boolean));"
+        ].join("\n")
+      });
+      const outerFailRes = await runTsScan(outerFailRepo, path.join(root, "out-outer-fail"));
+      // Line 8: `outer(okInner())` -> `okInner` resolves, `outer` emits UnresolvedOverloadCall (no CallEdge)
+      expect(
+        outerFailRes.facts.filter(
+          (f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.contractElement === "outer" && f.evidence.startLine === 8
+        )
+      ).toHaveLength(0);
+      expect(
+        outerFailRes.facts.filter(
+          (f) => f.factType === FactTypes.MethodInvoked && f.evidenceTier === "Tier1Semantic" && f.contractElement === "outer" && f.evidence.startLine === 8
+        )
+      ).toHaveLength(0);
+      expect(
+        outerFailRes.facts.some(
+          (f) => f.factType === FactTypes.AnalysisGap && f.properties.gapKind === "UnresolvedOverloadCall" && f.contractElement === "outer" && f.evidence.startLine === 8
+        )
+      ).toBe(true);
+      expect(
+        outerFailRes.facts.some(
+          (f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.contractElement === "okInner" && f.evidence.startLine === 8
+        )
+      ).toBe(true);
+
+      // Line 9: `outer(badInner(true))` -> BOTH `outer` and `badInner` emit UnresolvedOverloadCall
+      expect(
+        outerFailRes.facts.filter(
+          (f) => f.factType === FactTypes.CallEdge && f.evidenceTier === "Tier1Semantic" && f.evidence.startLine === 9
+        )
+      ).toHaveLength(0);
+      const line9Gaps = outerFailRes.facts
+        .filter((f) => f.factType === FactTypes.AnalysisGap && f.properties.gapKind === "UnresolvedOverloadCall" && f.evidence.startLine === 9)
+        .map((f) => f.contractElement)
+        .sort();
+      expect(line9Gaps).toEqual(["badInner", "outer"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
