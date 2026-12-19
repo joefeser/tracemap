@@ -248,9 +248,11 @@ public static partial class CombinedDependencyPathReporter
                                'targetMetadataIdentity', coalesce(cast(json_extract(properties_json, '$.targetMetadataIdentity') as text), ''),
                                'referenceDispatch', coalesce(cast(json_extract(properties_json, '$.referenceDispatch') as text), ''),
                                'sourceSymbolId', coalesce(cast(json_extract(properties_json, '$.sourceSymbolId') as text), ''),
+                               'sourceDeclarationSymbolId', coalesce(cast(json_extract(properties_json, '$.sourceDeclarationSymbolId') as text), ''),
                                'receiverName', coalesce(cast(json_extract(properties_json, '$.receiverName') as text), ''),
                                'receiverTypeResolution', coalesce(cast(json_extract(properties_json, '$.receiverTypeResolution') as text), ''),
                                'targetSymbolId', coalesce(cast(json_extract(properties_json, '$.targetSymbolId') as text), ''),
+                               'targetDeclarationSymbolId', coalesce(cast(json_extract(properties_json, '$.targetDeclarationSymbolId') as text), ''),
                                'targetContainingSymbolId', coalesce(cast(json_extract(properties_json, '$.targetContainingSymbolId') as text), '')),
                                case when json_type(properties_json, '$.receiverType') is not null
                                     then json_object('receiverType', cast(json_extract(properties_json, '$.receiverType') as text))
