@@ -6,6 +6,25 @@ namespace TraceMap.Tests;
 public sealed class SqlShapeExtractorTests
 {
     [Theory]
+    [InlineData("SELECT * FROM (SELECT payload #>> '{user}' AS uid FROM events) e JOIN users u ON e.uid=u.id")]
+    [InlineData("SELECT * FROM (SELECT flags # 1 AS uid FROM events) e JOIN users u ON e.uid=u.id")]
+    [InlineData("SELECT * FROM (SELECT id FROM events WHERE payload #> '{user}' IS NULL) e JOIN users u ON e.id=u.id")]
+    [InlineData("SELECT * FROM (SELECT id FROM events e JOIN hidden h ON h.id = e.payload #>> '{id}') e JOIN users ON 1=1")]
+    [InlineData("SELECT * FROM (SELECT id FROM (SELECT flags # 1 AS id FROM events) a WHERE payload #- '{id}' IS NULL) e JOIN users ON 1=1")]
+    [InlineData("SELECT * FROM (SELECT id FROM events # note ) JOIN Fake\n) e JOIN users ON 1=1")]
+    [InlineData("SELECT * FROM (SELECT id FROM events WHERE id = 1) e #> note JOIN Fake\n JOIN users ON 1=1")]
+    [InlineData("SELECT (SELECT id FROM hidden) AS n, flags # 1 FROM users")]
+    [InlineData("SELECT extract(year FROM (payload #>> '{date}')::date) FROM users")]
+    public void Nested_queries_restore_outer_hash_context_and_only_expose_outer_tables(string sql)
+    {
+        var shape = SqlShapeExtractor.QueryShape(sql);
+        Assert.Equal("users", Assert.Single(shape.TableNames));
+        Assert.True(SqlShapeExtractor.TryPrimaryTableIdentity(sql, out var primary));
+        Assert.Equal("users", primary);
+        Assert.Equal(FactFactory.Hash(SqlShapeExtractor.NormalizeSql(sql), 32), shape.QueryShapeHash);
+    }
+
+    [Theory]
     [InlineData("SELECT * FROM events e JOIN users u ON u.id = e.payload #>> '{user}' JOIN detail d ON d.id = u.id", "events;users;detail")]
     [InlineData("SELECT * FROM events WHERE payload #>> '{key}' = 'x' UNION SELECT * FROM archive", "events;archive")]
     [InlineData("SELECT * FROM events WHERE payload #> ARRAY['key'] IS NULL UNION ALL SELECT * FROM archive", "events;archive")]

@@ -5610,7 +5610,7 @@ rules:
       - Competing top-level FROM clauses or JOIN before FROM suppress table metadata when a hash operator is present. Otherwise identical MySQL comment text remains ambiguous.
       - Shape-hash-only facts are allowed for SQL-like WITH/CTE text and omit unsupported operation/table/column fields.
       - In .NET FROM and JOIN positions, a parenthesized suffix without WITH suppresses the candidate unless separated by whitespace and containing one of NOLOCK, READUNCOMMITTED, UPDLOCK, REPEATABLEREAD, SERIALIZABLE, READCOMMITTED, TABLOCK, TABLOCKX, PAGLOCK, ROWLOCK, NOWAIT, READPAST, XLOCK, SNAPSHOT, or NOEXPAND. Functions with the same spelling and spacing remain ambiguous.
-      - SELECT table extraction only claims visible top-level FROM/JOIN identifiers; subquery table positions may be left without table metadata to avoid overclaiming.
+      - SELECT table extraction only claims visible top-level FROM/JOIN identifiers. Nested SELECT clauses have their own operator context. Inner table positions are omitted.
       - Static SQL shape evidence does not prove runtime execution, schema existence, dialect validity, generated SQL equivalence, permissions, transaction behavior, or branch feasibility.
       - Raw SQL text, predicate literal values, source snippets, connection strings, raw URLs, and unsafe identifiers are not rendered.
 

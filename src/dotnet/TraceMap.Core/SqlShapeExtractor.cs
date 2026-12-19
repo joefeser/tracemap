@@ -247,8 +247,9 @@ public static class SqlShapeExtractor
 
         var result = new StringBuilder(text.Length);
         var arrayDepth = 0;
-        var parenthesisDepth = 0;
+        var scopes = new Stack<(HashContext Context, bool InQuery)>();
         var hashContext = HashContext.Comment;
+        var inQuery = false;
         // Retain one significant token across whitespace and comments instead
         // of rescanning the accumulated prefix for every operator.
         ReadOnlySpan<char> previous = default;
@@ -337,11 +338,14 @@ public static class SqlShapeExtractor
                 var word = text.AsSpan(start, i - start + 1);
                 // A path in a predicate may precede another JOIN or UNION.
                 // Hash text immediately after a table still starts a comment.
-                if (operation == "SELECT" && arrayDepth == 0 && parenthesisDepth == 0)
+                if (operation == "SELECT" && arrayDepth == 0 && word.Equals("SELECT", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase))
-                        hashContext = HashContext.SelectList;
-                    else if (word.Equals("JOIN", StringComparison.OrdinalIgnoreCase)
+                    inQuery = true;
+                    hashContext = HashContext.SelectList;
+                }
+                else if (inQuery && arrayDepth == 0)
+                {
+                    if (word.Equals("JOIN", StringComparison.OrdinalIgnoreCase)
                         || (word.Equals("FROM", StringComparison.OrdinalIgnoreCase)
                             && !previous.Equals("DISTINCT", StringComparison.OrdinalIgnoreCase)))
                         hashContext = HashContext.Comment;
@@ -356,9 +360,17 @@ public static class SqlShapeExtractor
             else
             {
                 result.Append(c);
-                if (c == '(') parenthesisDepth++;
-                else if (c == ')' && parenthesisDepth > 0) parenthesisDepth--;
-                else if (c == ';') hashContext = HashContext.Comment;
+                // Parenthesized expressions inherit the current operator rules.
+                // Only a nested SELECT starts a new set of clauses at this depth.
+                if (c == '(')
+                {
+                    scopes.Push((hashContext, inQuery));
+                    inQuery = false;
+                }
+                else if (c == ')' && scopes.TryPop(out var outer))
+                    (hashContext, inQuery) = outer;
+                else if (c == ';')
+                    (hashContext, inQuery) = (HashContext.Comment, false);
                 if (!char.IsWhiteSpace(c)) previous = text.AsSpan(i, 1);
             }
         }
