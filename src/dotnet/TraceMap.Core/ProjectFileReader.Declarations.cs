@@ -17,7 +17,7 @@ public static partial class ProjectFileReader
 
     // A project owns its own operation stream, including occurrences in shared props.
     // Read only inventory paths. Never expand expressions, evaluate guards or load SDKs.
-    private sealed class DeclarationReader(string root, FileInventoryItem project, HashSet<string> paths)
+    private sealed class DeclarationReader(string root, FileInventoryItem project, HashSet<string> paths, HashSet<string> foldedPaths)
     {
         private readonly List<PackageReferenceInfo> sites = [];
         private readonly Dictionary<string, List<PackageReferenceInfo>> active = new(StringComparer.OrdinalIgnoreCase);
@@ -37,7 +37,7 @@ public static partial class ProjectFileReader
             if (!TryLoadXml(Path.Combine(root, project.RelativePath), out var document, MaxProducerProjectBytes))
                 return sites; // ScanEngine already reports the producer project read gap.
 
-            var sdk = document.Root?.Attribute("Sdk") != null || document.Root?.Element("Sdk") != null;
+            var sdk = IsSdkStyle(document);
             if (sdk)
             {
                 Automatic("Directory.Build.props");
@@ -57,7 +57,10 @@ public static partial class ProjectFileReader
             for (var dir = Path.GetDirectoryName(project.RelativePath); dir != null; dir = Path.GetDirectoryName(dir))
             {
                 var path = Path.Combine(dir, file).Replace('\\', '/');
-                if (!paths.Contains(path)) continue;
+                // A case-insensitive volume can find an import whose spelling is not
+                // in the exact inventory. Let Import report the gap, never read an alias.
+                if (!paths.Contains(path) && !(foldedPaths.Contains(path) && File.Exists(Path.Combine(root, path))))
+                    continue;
                 Import(path, project.RelativePath, 1, "");
                 return;
             }

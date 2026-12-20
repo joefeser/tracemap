@@ -8,6 +8,55 @@ namespace TraceMap.Tests;
 
 public sealed class NuGetDeclarationTests
 {
+    [Fact]
+    public void Namespaced_child_sdk_loads_automatic_props()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "App.csproj"),
+            """<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><Sdk Name="Microsoft.NET.Sdk"/></Project>""");
+        File.WriteAllText(Path.Combine(temp.Path, "Directory.Build.props"),
+            """<Project><ItemGroup><PackageReference Include="Shared"/></ItemGroup></Project>""");
+        Assert.Contains(Scan(temp.Path).Facts, f => f.FactType == FactTypes.PackageReferenced && f.TargetSymbol == "Shared");
+    }
+
+    [Fact]
+    public void Case_variant_automatic_targets_cannot_silently_skip_removal()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "App.vbproj"),
+            """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Shared"/></ItemGroup></Project>""");
+        File.WriteAllText(Path.Combine(temp.Path, "directory.build.targets"),
+            """<Project><ItemGroup><PackageReference Remove="Shared"/></ItemGroup></Project>""");
+        var facts = Scan(temp.Path).Facts;
+        if (File.Exists(Path.Combine(temp.Path, "Directory.Build.targets")))
+        {
+            Assert.DoesNotContain(facts, f => f.FactType == FactTypes.PackageReferenced);
+            Assert.Contains(facts, f => f.FactType == FactTypes.AnalysisGap && f.Properties.GetValueOrDefault("gapKind") == "nuget-declaration-unresolved-import");
+        }
+        else
+            Assert.Contains(facts, f => f.FactType == FactTypes.PackageReferenced && f.TargetSymbol == "Shared");
+    }
+
+    [Fact]
+    public async Task Case_variant_selector_retains_unknown_ecosystem_gaps()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "App.csproj"),
+            """<Project><ItemGroup><PackageReference Include="Widget"/></ItemGroup></Project>""");
+        var scan = Scan(temp.Path);
+        var index = Path.Combine(temp.Path, "index.sqlite");
+        SqliteIndexWriter.Write(index, scan.Manifest, scan.Facts);
+        var delta = Path.Combine(temp.Path, "delta.json");
+        File.WriteAllText(delta, """
+            {"version":"package-delta.v1","changes":[
+            {"id":"missing","packageName":"Widget","changeType":"updated"},
+            {"id":"unknown","packageName":"Widget","ecosystem":"unsupported","changeType":"updated"}]}
+            """);
+        var result = await PackageUpgradeImpactReporter.WriteAsync(new PackageImpactOptions(index, delta, Path.Combine(temp.Path, "out"), Package: "widget"));
+        Assert.Empty(result.Report.Findings);
+        Assert.Equal(2, result.Report.Gaps.Count(gap => gap.Classification == "UnknownAnalysisGap"));
+    }
+
     private static ScanResult Scan(string root)
     {
         File.WriteAllText(Path.Combine(root, "Fixture.sln"), "Microsoft Visual Studio Solution File, Format Version 12.00\nGlobal\nEndGlobal\n");

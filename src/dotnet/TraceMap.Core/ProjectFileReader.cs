@@ -137,8 +137,9 @@ public static partial class ProjectFileReader
         var results = new List<PackageReferenceInfo>();
         var paths = inventory.Where(item => item.Kind is "MSBuildProps" or "MSBuildTargets")
             .Select(item => item.RelativePath).ToHashSet(StringComparer.Ordinal);
+        var foldedPaths = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var project in inventory.Where(item => item.Kind is "Project" or "VisualBasicProject"))
-            results.AddRange(new DeclarationReader(repoPath, project, paths).Read());
+            results.AddRange(new DeclarationReader(repoPath, project, paths, foldedPaths).Read());
 
         foreach (var packagesConfig in inventory.Where(item => item.Kind == "PackagesConfig"))
         {

@@ -201,7 +201,9 @@ public static class PackageUpgradeImpactReporter
             .ToArray();
 
         var selectedChanges = delta.Changes
-            .Where(change => string.IsNullOrWhiteSpace(options.Package) || change.PackageName == options.Package
+            .Where(change => string.IsNullOrWhiteSpace(options.Package)
+                || (!PackageDeltaIdentity.IsComplete(change.Ecosystem, change.PackageName)
+                    && string.Equals(change.PackageName, options.Package, StringComparison.OrdinalIgnoreCase))
                 || PackageDeltaIdentity.Compare(change.Ecosystem, options.Package, change.Ecosystem, change.PackageName) == PackageComparison.Equal)
             .Where(change => MatchesSelector(change.Ecosystem, options.Ecosystem))
             .OrderBy(change => change.PackageName, StringComparer.OrdinalIgnoreCase)
