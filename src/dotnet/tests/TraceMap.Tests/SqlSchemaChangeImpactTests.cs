@@ -8,6 +8,77 @@ namespace TraceMap.Tests;
 
 public sealed class SqlSchemaChangeImpactTests
 {
+    [Theory]
+    [InlineData("APP", "Order_Items", "Amount$", true)]
+    [InlineData("app", "order_items", "amount", false)]
+    [InlineData("app", "orderitems", "amount$", false)]
+    [InlineData("a_pp", "order_items", "amount$", false)]
+    [InlineData("archive", "order_items", "amount$", false)]
+    public async Task Postgres_column_matching_folds_case_and_requires_all_supplied_identity_parts(
+        string schema, string table, string column, bool matches)
+    {
+        using var temp = new TempDirectory();
+        var indexPath = Path.Combine(temp.Path, "index.sqlite");
+        var outputPath = Path.Combine(temp.Path, "out");
+        var deltaPath = WriteSqlSchemaDelta(temp.Path, $$"""
+            {
+              "id": "chg-amount",
+              "kind": "column",
+              "changeType": "removed",
+              "reference": {
+                "schemaName": "{{schema}}",
+                "tableName": "{{table}}",
+                "columnName": "{{column}}"
+              }
+            }
+            """);
+        var manifest = Manifest("schema", ScannerVersions.TraceMap);
+        File.WriteAllText(Path.Combine(temp.Path, "names.sql"), "ALTER TABLE App.Order_Items ADD COLUMN Amount$ int;");
+        var facts = PostgresSchemaMigrationExtractor.Extract(temp.Path, manifest, FileInventory.Collect(temp.Path));
+        SqliteIndexWriter.Write(indexPath, manifest, facts);
+
+        Assert.Equal(0, await RunCliAsync(["reduce", "--index", indexPath, "--sql-schema-delta", deltaPath, "--out", outputPath]));
+        var json = await File.ReadAllTextAsync(Path.Combine(outputPath, "sql-impact-report.json"));
+        Assert.Equal(matches ? 1 : 0, CountOccurrences(json, "\"classification\": \"NeedsReview\""));
+        Assert.Equal(matches ? 1 : 0, CountOccurrences(json, "\"factType\": \"PostgresSchemaColumnDeclared\""));
+    }
+
+    [Theory]
+    [InlineData("app", "order_items", true)]
+    [InlineData("app", "orderitems", false)]
+    [InlineData("a_pp", "order_items", false)]
+    public async Task Historical_postgres_tables_match_case_insensitively_with_significant_punctuation(
+        string schema, string table, bool matches)
+    {
+        using var temp = new TempDirectory();
+        var indexPath = Path.Combine(temp.Path, "index.sqlite");
+        var outputPath = Path.Combine(temp.Path, "out");
+        var deltaPath = WriteSqlSchemaDelta(temp.Path, $$"""
+            {
+              "id": "chg-table",
+              "kind": "table",
+              "changeType": "removed",
+              "reference": { "schemaName": "{{schema}}", "tableName": "{{table}}" }
+            }
+            """);
+        var manifest = Manifest("schema", ScannerVersions.TraceMap);
+        SqliteIndexWriter.Write(indexPath, manifest, [
+            FactFactory.Create(manifest, FactTypes.PostgresSchemaTableDeclared, RuleIds.DatabasePostgresSchemaMigration,
+                EvidenceTiers.Tier2Structural,
+                new EvidenceSpan("schema.sql", 1, 1, null, nameof(PostgresSchemaMigrationExtractor), "postgres-schema-migration/0.5.0"),
+                properties: new SortedDictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["schemaName"] = "App",
+                    ["tableName"] = "Order_Items"
+                })
+        ]);
+
+        Assert.Equal(0, await RunCliAsync(["reduce", "--index", indexPath, "--sql-schema-delta", deltaPath, "--out", outputPath]));
+        var json = await File.ReadAllTextAsync(Path.Combine(outputPath, "sql-impact-report.json"));
+        Assert.Equal(matches ? 1 : 0, CountOccurrences(json, "\"classification\": \"NeedsReview\""));
+        Assert.Equal(matches ? 1 : 0, CountOccurrences(json, "\"factType\": \"PostgresSchemaTableDeclared\""));
+    }
+
     [Fact]
     public async Task Reduce_sql_schema_delta_matches_single_index_sql_evidence_and_writes_sql_reports()
     {

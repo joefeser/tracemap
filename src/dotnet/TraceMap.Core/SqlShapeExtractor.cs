@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace TraceMap.Core;
@@ -84,7 +85,7 @@ public static class SqlShapeExtractor
         {
             var normalized = NormalizeSql(value);
             var operation = ShapeOperation(normalized);
-            var tables = TableNames(normalized, operation);
+            var tables = TableNames(TableSql(value, normalized, operation), operation);
             var columns = ColumnNames(normalized, operation);
             return new SqlQueryShape(operation, tables, columns, FactFactory.Hash(normalized, 32));
         }
@@ -100,7 +101,8 @@ public static class SqlShapeExtractor
         try
         {
             var normalized = NormalizeSql(value);
-            var candidates = TableNameCandidates(normalized, ShapeOperation(normalized));
+            var operation = ShapeOperation(normalized);
+            var candidates = TableNameCandidates(TableSql(value, normalized, operation), operation);
             if (candidates.Count == 0)
                 return false;
             var parts = candidates[0]
@@ -233,9 +235,274 @@ public static class SqlShapeExtractor
         return offset >= value.Length ? string.Empty : value[offset..];
     }
 
+    private enum HashContext { Comment, SelectList, Predicate }
+
+    // Hash normalization is shared with the other adapters. A separate table-only
+    // view can retain simple delimited components without exposing quoted literals
+    // as column names or matching FROM/JOIN inside comments and string bodies.
+    private static string TableSql(string text, string normalized, string operation)
+    {
+        if (operation is not ("SELECT" or "INSERT" or "UPDATE" or "DELETE"))
+            return normalized;
+
+        var result = new StringBuilder(text.Length);
+        var arrayDepth = 0;
+        var scopes = new Stack<(HashContext Context, bool InQuery)>();
+        var hashContext = HashContext.Comment;
+        var inQuery = false;
+        // Retain one significant token across whitespace and comments instead
+        // of rescanning the accumulated prefix for every operator.
+        ReadOnlySpan<char> previous = default;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            var next = i + 1 < text.Length ? text[i + 1] : '\0';
+            // Treat hash comments conservatively. SQL Server #temp objects remain
+            // unsupported and must not turn the next line into a table name.
+            if ((c == '-' && next == '-') || (c == '#' && !IsHashOperator(hashContext, previous, text.AsSpan(i))))
+            {
+                while (i < text.Length && text[i] is not ('\r' or '\n')) i++;
+                result.Append(c == '#' ? '?' : ' ');
+            }
+            else if (c == '/' && next == '*')
+            {
+                var length = BlockCommentLength(text.AsSpan(i));
+                if (length == 0) return string.Empty;
+                i += length - 1;
+                result.Append(' ');
+            }
+            else if (c == '$' && (i == 0 || !IsWord(text[i - 1])))
+            {
+                var end = i + 1;
+                while (end < text.Length && IsWord(text[end]) && text[end] != '$') end++;
+                if (end == text.Length || text[end] != '$')
+                {
+                    result.Append(c);
+                    previous = text.AsSpan(i, 1);
+                    continue;
+                }
+                var tag = text[i..(end + 1)];
+                var close = text.IndexOf(tag, end + 1, StringComparison.Ordinal);
+                if (close < 0) return string.Empty;
+                i = close + tag.Length - 1;
+                result.Append('?');
+                previous = "?";
+            }
+            else if (c == '[' && (arrayDepth > 0 || IsArrayExpression(previous, text.AsSpan(i + 1))))
+            {
+                // ARRAY constructors and subscripts can contain strings. Read
+                // their contents normally, including brackets inside literals.
+                // Mark the synthetic grouping so a bracketed alias cannot
+                // look like the opening parenthesis of a function call.
+                result.Append("?(");
+                previous = "(";
+                arrayDepth++;
+            }
+            else if (c == ']' && arrayDepth > 0)
+            {
+                result.Append(')');
+                previous = ")";
+                arrayDepth--;
+            }
+            else if (c is '\'' or '"' or '[' or '`')
+            {
+                var delimiter = c == '[' ? ']' : c;
+                var start = ++i;
+                for (; i < text.Length; i++)
+                {
+                    // A backslash before a quote may or may not escape it.
+                    // Preserve already visible tables and stop before uncertain SQL.
+                    if (c != '[' && text[i] == '\\' && i + 1 < text.Length)
+                    {
+                        if (text[i + 1] == delimiter) return result.Append('?').ToString();
+                        if (text[i + 1] == '\\') i++;
+                        continue;
+                    }
+                    if (c == '[' && text[i] is '\'' or '"') return result.Append('?').ToString();
+                    if (text[i] != delimiter) continue;
+                    if (i + 1 == text.Length || text[i + 1] != delimiter) break;
+                    i++;
+                }
+                if (i >= text.Length) return string.Empty;
+                var component = text.AsSpan(start, i - start);
+                if (c != '\'' && Regex.IsMatch(component, @"^[A-Za-z_][A-Za-z0-9_]*\z", RegexOptions.CultureInvariant, RegexBudget.LoadTolerant))
+                    result.Append('[').Append(component).Append(']');
+                else
+                    result.Append('?');
+                previous = "?";
+            }
+            else if (IsWord(c))
+            {
+                var start = i;
+                while (i + 1 < text.Length && IsWord(text[i + 1])) i++;
+                var word = text.AsSpan(start, i - start + 1);
+                // A path in a predicate may precede another JOIN or UNION.
+                // Hash text immediately after a table still starts a comment.
+                if (operation == "SELECT" && arrayDepth == 0 && word.Equals("SELECT", StringComparison.OrdinalIgnoreCase))
+                {
+                    inQuery = true;
+                    hashContext = HashContext.SelectList;
+                }
+                else if (inQuery && arrayDepth == 0)
+                {
+                    if (word.Equals("JOIN", StringComparison.OrdinalIgnoreCase)
+                        || (word.Equals("FROM", StringComparison.OrdinalIgnoreCase)
+                            && !previous.Equals("DISTINCT", StringComparison.OrdinalIgnoreCase)))
+                        hashContext = HashContext.Comment;
+                    else if (word.Equals("ON", StringComparison.OrdinalIgnoreCase)
+                        || word.Equals("WHERE", StringComparison.OrdinalIgnoreCase)
+                        || word.Equals("HAVING", StringComparison.OrdinalIgnoreCase))
+                        hashContext = HashContext.Predicate;
+                }
+                previous = word;
+                result.Append(word);
+            }
+            else
+            {
+                result.Append(c);
+                // Parenthesized expressions inherit the current operator rules.
+                // Only a nested SELECT starts a new set of clauses at this depth.
+                if (c == '(')
+                {
+                    scopes.Push((hashContext, inQuery));
+                    inQuery = false;
+                }
+                else if (c == ')' && scopes.TryPop(out var outer))
+                    (hashContext, inQuery) = outer;
+                else if (c == ';')
+                    (hashContext, inQuery) = (HashContext.Comment, false);
+                if (!char.IsWhiteSpace(c)) previous = text.AsSpan(i, 1);
+            }
+        }
+        return result.ToString();
+
+        static int BlockCommentLength(ReadOnlySpan<char> comment)
+        {
+            var depth = 1;
+            for (var i = 2; i + 1 < comment.Length; i++)
+            {
+                if (comment[i] == '/' && comment[i + 1] == '*') { depth++; i++; }
+                else if (comment[i] == '*' && comment[i + 1] == '/')
+                {
+                    if (--depth == 0) return i + 2;
+                    i++;
+                }
+            }
+            return 0;
+        }
+
+        static bool IsHashOperator(HashContext context, ReadOnlySpan<char> before, ReadOnlySpan<char> remaining)
+        {
+            if (context == HashContext.Comment || remaining.Length < 2) return false;
+            if (context == HashContext.Predicate && remaining[1] is not ('>' or '-')) return false;
+            var jsonRead = remaining[1] == '>';
+            if (!EndsExpression(before) && (jsonRead || !IsInteger(before)))
+                return false;
+
+            // #- can introduce JSON deletion or an adjacent negative XOR operand.
+            var length = remaining.StartsWith("#>>", StringComparison.Ordinal) ? 3
+                : jsonRead || remaining[1] == '-' ? 2 : 1;
+            var operand = remaining[length..].TrimStart();
+            // Check the first operand token only. The main pass still masks
+            // literal contents and handles nested expressions and comments.
+            while (!operand.IsEmpty && (operand[0] == '(' || operand.StartsWith("/*", StringComparison.Ordinal)))
+            {
+                var skip = operand[0] == '(' ? 1 : BlockCommentLength(operand);
+                if (skip == 0) return false;
+                operand = operand[skip..].TrimStart();
+            }
+            if (operand.IsEmpty) return false;
+            if (operand[0] == '"') return operand.Length > 1 && operand[1] != '"';
+            if (operand[0] == '\'') return length > 1 && operand.StartsWith("'{", StringComparison.Ordinal);
+            if (operand[0] is '@' or ':' or '$') return operand.Length > 1 && IsWord(operand[1]);
+            if (!jsonRead && operand[0] is '+' or '-') operand = operand[1..].TrimStart();
+            var end = 0;
+            while (end < operand.Length && IsWord(operand[end])) end++;
+            if (!IsOperandName(operand[..end]) && (jsonRead || !IsInteger(operand[..end])))
+                return false;
+
+            // A plain XOR operand can have an alias, but an arbitrary run of
+            // words is likely comment prose. Stop at punctuation or FROM.
+            return length != 1 || Regex.IsMatch(operand[end..],
+                @"^\s*(?:(?:AS\s+)?[A-Za-z_][A-Za-z0-9_$]*(?![\w$])\s*)?(?:FROM\b|[^\w\s]|\z)",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexBudget.LoadTolerant);
+        }
+
+        static bool IsInteger(ReadOnlySpan<char> token) =>
+            !token.IsEmpty && !token.ContainsAnyExceptInRange('0', '9');
+
+        static bool IsArrayExpression(ReadOnlySpan<char> before, ReadOnlySpan<char> remaining)
+        {
+            if (before.Equals("ARRAY", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            // Numeric subscripts can use the same opaque token as numeric
+            // SQL Server aliases. Strings need lexical handling for embedded ']'.
+            var subscript = remaining.TrimStart();
+            return !subscript.IsEmpty && subscript[0] == '\'' && EndsExpression(before);
+        }
+
+        static bool EndsExpression(ReadOnlySpan<char> token) =>
+            token is ")" or "?" || IsOperandName(token);
+
+        static bool IsOperandName(ReadOnlySpan<char> word)
+        {
+            if (word.IsEmpty || !(char.IsAsciiLetter(word[0]) || word[0] == '_')) return false;
+            var token = word.ToString().ToUpperInvariant();
+            return !SqlStopWords.Contains(token) && !SqlVerbs.Contains(token) && token is not ("ONLY" or "INTO");
+        }
+
+        static bool IsWord(char c) => char.IsLetterOrDigit(c) || c is '_' or '$';
+    }
+
+    private const string Component = @"(?:[A-Za-z_][A-Za-z0-9_]*|\[[A-Za-z_][A-Za-z0-9_]*\])";
+    private const string MaskedComponent = @"(?:[A-Za-z_][A-Za-z0-9_]*|\[[A-Za-z_][A-Za-z0-9_]*\]|`[A-Za-z_][A-Za-z0-9_]*`|"" "")";
+    private const string QualifiedTable = @"(?>(?:ONLY\s+)?)(?!ONLY\b)(" + Component + @"(?:\s*\.\s*" + Component + @")*)(?=\s|[,;()]|$)(?!\s*\.)";
+
+    // A parenthesized suffix usually indicates a table-valued function. Accept
+    // only a separate, complete, single SQL Server hint without WITH.
+    // https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table
+    private const string BareTableHint = "(?:NOLOCK|READUNCOMMITTED|UPDLOCK|REPEATABLEREAD|SERIALIZABLE|READCOMMITTED|"
+        + "TABLOCK|TABLOCKX|PAGLOCK|ROWLOCK|NOWAIT|READPAST|XLOCK|SNAPSHOT|NOEXPAND)";
+    private const string SelectTable = QualifiedTable
+        + @"(?:(?!\s*\()|\s+\(\s*" + BareTableHint + @"\s*\)(?=\s|[,;]|$)(?!\s*[.()]))";
+
     private static IReadOnlyList<string> TableNames(string sql, string operation)
     {
         return Unique(TableNameCandidates(sql, operation).Select(CleanIdentifier));
+    }
+
+    private const string FromKeyword = @"(?<!\bIS\s+(?:NOT\s+)?DISTINCT\s+)\bFROM\b";
+
+    // A MySQL hash comment may look like a PostgreSQL expression. Two
+    // outer FROM clauses in one SELECT make either table attribution unsafe.
+    private static bool HasAmbiguousHashSource(string sql)
+    {
+        // Only recognized infix operators keep a hash in the masked projection.
+        if (!sql.Contains('#')) return false;
+        const string tokens = @"\[[A-Za-z_][A-Za-z0-9_]*\]|[()]|\b(?:SELECT|JOIN)\b|" + FromKeyword;
+        var depth = 0;
+        var seenFrom = false;
+        foreach (var match in Regex.EnumerateMatches(sql, tokens, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, RegexBudget.LoadTolerant))
+        {
+            var c = sql[match.Index];
+            if (c == '(') depth++;
+            else if (c == ')') depth = Math.Max(0, depth - 1);
+            else if (depth == 0 && c != '[')
+            {
+                if (c is 'F' or 'f')
+                {
+                    if (seenFrom) return true;
+                    seenFrom = true;
+                }
+                else if (c is 'J' or 'j')
+                {
+                    if (!seenFrom) return true;
+                }
+                else seenFrom = false;
+            }
+        }
+        return false;
     }
 
     private static IReadOnlyList<string> TableNameCandidates(string sql, string operation)
@@ -244,17 +511,18 @@ public static class SqlShapeExtractor
         switch (operation)
         {
             case "SELECT":
-                candidates.AddRange(TopLevelMatches(sql, @"\bFROM\s+([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
-                candidates.AddRange(TopLevelMatches(sql, @"\bJOIN\s+([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
+                if (HasAmbiguousHashSource(sql)) return [];
+                candidates.AddRange(TopLevelMatches(sql, FromKeyword + @"\s+" + SelectTable));
+                candidates.AddRange(TopLevelMatches(sql, @"\bJOIN\s+" + SelectTable));
                 break;
             case "INSERT":
-                candidates.AddRange(Matches(sql, @"\bINSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
+                candidates.AddRange(Matches(sql, @"\bINSERT\s+INTO\s+" + QualifiedTable));
                 break;
             case "UPDATE":
-                candidates.AddRange(Matches(sql, @"\bUPDATE\s+([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
+                candidates.AddRange(Matches(sql, @"\bUPDATE\s+" + QualifiedTable));
                 break;
             case "DELETE":
-                candidates.AddRange(Matches(sql, @"\bDELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
+                candidates.AddRange(Matches(sql, @"\bDELETE\s+FROM\s+" + QualifiedTable));
                 break;
             case "CREATE":
                 candidates.AddRange(Matches(sql, @"\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
@@ -262,7 +530,7 @@ public static class SqlShapeExtractor
             case "DROP":
             case "TRUNCATE":
             case "ALTER":
-                candidates.AddRange(Matches(sql, $@"\b{operation}\s+(?:TABLE\s+)?([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
+                candidates.AddRange(Matches(sql, $@"\b{operation}\s+(?>(?:TABLE\s+)?(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?)(?!ONLY\b)([A-Za-z_][A-Za-z0-9_.$\[\]""`]*)"));
                 break;
         }
 
@@ -275,7 +543,7 @@ public static class SqlShapeExtractor
         return operation switch
         {
             "SELECT" => SelectColumns(Between(sql, "SELECT", "FROM")),
-            "INSERT" => SplitIdentifierList(MatchGroup(sql, @"\bINSERT\s+INTO\s+[A-Za-z_][A-Za-z0-9_.$\[\]""`]*\s*\(([^)]*)\)")),
+            "INSERT" => SplitIdentifierList(MatchGroup(sql, @"\bINSERT\s+INTO\s+" + MaskedComponent + @"(?:\s*\.\s*" + MaskedComponent + @")*\s*\(([^)]*)\)")),
             "UPDATE" => Unique(SplitCsv(Between(sql, "SET", "WHERE")).Select(part => CleanIdentifier(part.Split('=', 2)[0]))),
             "CREATE" => CreateTableColumns(MatchGroup(sql, @"\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[A-Za-z_][A-Za-z0-9_.$\[\]""`]*\s*\((.*)\)", RegexOptions.IgnoreCase | RegexOptions.Singleline)),
             _ => []
@@ -412,7 +680,7 @@ public static class SqlShapeExtractor
         value = value.Trim().Trim(',', ';').Trim('"', '`', '[', ']');
         if (value.Contains('.', StringComparison.Ordinal))
         {
-            value = value[(value.LastIndexOf('.') + 1)..].Trim('"', '`', '[', ']');
+            value = value[(value.LastIndexOf('.') + 1)..].Trim().Trim('"', '`', '[', ']');
         }
 
         if (value.Length == 0 || !Regex.IsMatch(value, @"^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant, RegexBudget.LoadTolerant))

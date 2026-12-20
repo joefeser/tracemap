@@ -34,14 +34,22 @@ public static partial class PostgresSchemaMigrationExtractor
                     continue;
                 }
                 var statementHash = FactFactory.Hash(structural, 32);
-                if (snapshotFormat is null)
-                    recognizedStatementHashes.Add(statementHash);
                 if (!statement.LexicallyComplete || !HasBalancedParentheses(structural))
                 {
                     fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "IncompleteDdlStatement", statementHash));
                     AddUnsupportedSnapshotDdlFamily(snapshotFormat, structural, unsupportedSnapshotDdlFamilies);
                     continue;
                 }
+
+                // StructuralText already masks quoted identifiers and literals.
+                // Keep original statement hashes and spans, fold only the parser input.
+                // Mask non-ASCII code units in place so an unsupported column
+                // neither hides adjacent declarations nor folds into an ASCII name.
+                structural = string.Create(structural.Length, structural, static (output, input) =>
+                {
+                    for (var i = 0; i < input.Length; i++)
+                        output[i] = char.IsAscii(input[i]) ? char.ToLowerInvariant(input[i]) : '?';
+                });
 
                 if (TryCreateTable(structural, out var schema, out var table, out var columns, out var constraints, out var hasUnsupportedClauses))
                 {
@@ -55,7 +63,7 @@ public static partial class PostgresSchemaMigrationExtractor
                         fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "CreateTableClauseUnsupported", statementHash));
                     else if (columns.Count == 0)
                         fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "CreateTableColumnsUnavailable", statementHash));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
@@ -70,7 +78,7 @@ public static partial class PostgresSchemaMigrationExtractor
                 {
                     fileFacts.Add(Surface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, table, column, "add-column", "migration-operation"));
                     fileFacts.Add(Surface(manifest, FactTypes.PostgresSchemaColumnDeclared, file.RelativePath, statement, schema, table, column, "add-column", "column"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
@@ -78,35 +86,35 @@ public static partial class PostgresSchemaMigrationExtractor
                 {
                     fileFacts.Add(ConstraintSurface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, table, alterConstraint, "add-constraint", "migration-operation"));
                     fileFacts.Add(ConstraintSurface(manifest, FactTypes.PostgresSchemaConstraintDeclared, file.RelativePath, statement, schema, table, alterConstraint, "add-constraint", "constraint"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
                 if (TryAlterDropColumn(structural, out schema, out table, out column, out var dropBehavior))
                 {
                     fileFacts.Add(ChangeSurface(manifest, file.RelativePath, statement, schema, table, column, null, "drop-column", dropBehavior));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
                 if (TryAlterRenameColumn(structural, out schema, out table, out column, out var newColumn))
                 {
                     fileFacts.Add(ChangeSurface(manifest, file.RelativePath, statement, schema, table, column, newColumn, "rename-column"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
                 if (TryAlterRenameTable(structural, out schema, out table, out var newTable))
                 {
                     fileFacts.Add(ChangeSurface(manifest, file.RelativePath, statement, schema, table, null, newTable, "rename-table"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
                 if (TryDropTable(structural, out schema, out table, out dropBehavior))
                 {
                     fileFacts.Add(ChangeSurface(manifest, file.RelativePath, statement, schema, table, null, null, "drop-table", dropBehavior));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
@@ -114,7 +122,7 @@ public static partial class PostgresSchemaMigrationExtractor
                 {
                     fileFacts.Add(IndexSurface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, table, index, "migration-operation"));
                     fileFacts.Add(IndexSurface(manifest, FactTypes.PostgresSchemaIndexDeclared, file.RelativePath, statement, schema, table, index, "index"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
@@ -122,7 +130,7 @@ public static partial class PostgresSchemaMigrationExtractor
                 {
                     fileFacts.Add(EnumSurface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, enumName, "migration-operation"));
                     fileFacts.Add(EnumSurface(manifest, FactTypes.PostgresSchemaEnumDeclared, file.RelativePath, statement, schema, enumName, "enum"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
@@ -137,7 +145,7 @@ public static partial class PostgresSchemaMigrationExtractor
                 {
                     fileFacts.Add(RoutineSurface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, routineName, routineKind, "migration-operation"));
                     fileFacts.Add(RoutineSurface(manifest, FactTypes.PostgresSchemaRoutineDeclared, file.RelativePath, statement, schema, routineName, routineKind, "routine"));
-                    AddRecognizedSnapshotStatementHash(snapshotFormat, statementHash, recognizedStatementHashes);
+                    recognizedStatementHashes.Add(statementHash);
                     continue;
                 }
 
@@ -211,12 +219,6 @@ public static partial class PostgresSchemaMigrationExtractor
     {
         if (snapshotFormat is not null && TryUnsupportedSnapshotDdlFamily(sql, out var family))
             families.Add(family);
-    }
-
-    private static void AddRecognizedSnapshotStatementHash(string? snapshotFormat, string statementHash, ICollection<string> hashes)
-    {
-        if (snapshotFormat is not null)
-            hashes.Add(statementHash);
     }
 
     private static bool StartsSupportedFamily(string sql) =>
@@ -761,8 +763,10 @@ public static partial class PostgresSchemaMigrationExtractor
     [GeneratedRegex(@"^CREATE\s+TYPE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex CreateEnumPrefix();
     [GeneratedRegex(@"^CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex CreateRoutinePrefix();
     [GeneratedRegex(@"^CREATE\s+(?:UNLOGGED\s+|TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?<schema>[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>[A-Za-z_][A-Za-z0-9_$]*)\s*\((?<body>.*)\)\s*;?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline)] private static partial Regex CreateTable();
-    [GeneratedRegex(@"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:(?<schema>[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>[A-Za-z_][A-Za-z0-9_$]*)\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?!(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE)\b)(?<column>[A-Za-z_][A-Za-z0-9_$]*)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex AlterAddColumn();
-    [GeneratedRegex(@"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:(?<schema>[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>[A-Za-z_][A-Za-z0-9_$]*)\s+ADD\s+(?<constraint>CONSTRAINT\s+.*)\s*;?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline)] private static partial Regex AlterAddConstraint();
+    // Commit to optional keywords. Masked identifiers become "?" and must never
+    // cause the matcher to reinterpret COLUMN or IF as the column name.
+    [GeneratedRegex(@"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:(?<schema>[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>[A-Za-z_][A-Za-z0-9_$]*)\s+ADD\s+(?>(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?)(?!(?:COLUMN|IF|CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE)\s)(?<column>[A-Za-z_][A-Za-z0-9_$]*)\s+(?!(?:NOT|NULL|DEFAULT|GENERATED|CONSTRAINT|PRIMARY|UNIQUE|CHECK|REFERENCES|COLLATE)\b)[A-Za-z_][A-Za-z0-9_$]*(?=\s|[.(\[]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex AlterAddColumn();
+    [GeneratedRegex(@"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:(?<schema>[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>[A-Za-z_][A-Za-z0-9_$]*)\s+ADD\s+(?<constraint>CONSTRAINT\s+.*)\s*;?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline)] private static partial Regex AlterAddConstraint();
     [GeneratedRegex(@"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:(?<schema>[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>[A-Za-z_][A-Za-z0-9_$]*)\s+DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(?<column>[A-Za-z_][A-Za-z0-9_$]*)(?:\s+(?:(?<cascade>CASCADE)|(?<restrict>RESTRICT)))?\s*;?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex AlterDropColumn();
     [GeneratedRegex(@"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:(?<schema>[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>[A-Za-z_][A-Za-z0-9_$]*)\s+RENAME\s+(?:COLUMN\s+)?(?<column>[A-Za-z_][A-Za-z0-9_$]*)\s+TO\s+(?<newColumn>[A-Za-z_][A-Za-z0-9_$]*)\s*;?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex AlterRenameColumn();
     [GeneratedRegex(@"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:(?<schema>[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>[A-Za-z_][A-Za-z0-9_$]*)\s+RENAME\s+TO\s+(?<newTable>[A-Za-z_][A-Za-z0-9_$]*)\s*;?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex AlterRenameTable();

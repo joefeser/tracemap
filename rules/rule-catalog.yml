@@ -5601,9 +5601,16 @@ rules:
     limitations:
       - The v1 queryShapeHash is the Python normalized masked SQL text hash, not a full SQL parser or dialect-aware structural hash.
       - Normalization strips comments before masking strings; `--` inside string literals follows the v1 reference behavior.
-      - Double-quoted contents are masked like strings, so quoted SQL identifiers may be omitted or collapse until a parser-backed version exists.
+      - Double-quoted contents remain masked in v1 hashes. Different quoted identities can share a hash.
+      - .NET sql-shape/0.2.0 separately recognizes simple bracketed, double-quoted, and backtick-delimited table components in SELECT, INSERT, UPDATE, and DELETE. Other adapters may omit them.
+      - Table metadata retains the final component and its spelling. Delimiters containing escaped characters, embedded dots, or whitespace are unsupported. No case-folding, alias resolution, dynamic SQL, or dialect inference is attempted.
+      - The .NET table pass stops at ambiguous backslash-quote boundaries. It handles ARRAY constructors and literal string subscripts after simple operands. Numeric brackets are masked so a SQL Server alias such as `[2019]` cannot be mistaken for a function call.
+      - Hash-prefixed text is treated as a line comment except between plausible operands in a SELECT list or for JSON paths in ON, WHERE, and HAVING predicates. The .NET scanner recognizes PostgreSQL integer XOR (`#`) and JSON paths (`#>`, `#>>`, `#-`) with simple integers, brace literals, parameters, arrays, and plain or double-quoted names, including parenthesized forms.
+      - After a simple XOR name or integer, the bounded check accepts punctuation or FROM with an optional alias. Longer word sequences can be treated as comment prose.
+      - Competing top-level FROM clauses or JOIN before FROM suppress table metadata when a hash operator is present. Otherwise identical MySQL comment text remains ambiguous.
       - Shape-hash-only facts are allowed for SQL-like WITH/CTE text and omit unsupported operation/table/column fields.
-      - SELECT table extraction only claims visible top-level FROM/JOIN identifiers; subquery table positions may be left without table metadata to avoid overclaiming.
+      - In .NET FROM and JOIN positions, a parenthesized suffix without WITH suppresses the candidate unless separated by whitespace and containing one of NOLOCK, READUNCOMMITTED, UPDLOCK, REPEATABLEREAD, SERIALIZABLE, READCOMMITTED, TABLOCK, TABLOCKX, PAGLOCK, ROWLOCK, NOWAIT, READPAST, XLOCK, SNAPSHOT, or NOEXPAND. Functions with the same spelling and spacing remain ambiguous.
+      - SELECT table extraction only claims visible top-level FROM/JOIN identifiers. Nested SELECT clauses have their own operator context. Inner table positions are omitted.
       - Static SQL shape evidence does not prove runtime execution, schema existence, dialect validity, generated SQL equivalence, permissions, transaction behavior, or branch feasibility.
       - Raw SQL text, predicate literal values, source snippets, connection strings, raw URLs, and unsafe identifiers are not rendered.
 
@@ -5623,11 +5630,15 @@ rules:
       - PostgresMigrationOperation
     limitations:
       - Current bounded coverage recognizes unquoted identifiers in CREATE TABLE, single-subcommand ALTER TABLE ADD/DROP/RENAME COLUMN and RENAME TABLE, single-object DROP TABLE, named PRIMARY KEY/UNIQUE/FOREIGN KEY constraints, simple CREATE INDEX, CREATE TYPE AS ENUM, and CREATE FUNCTION/PROCEDURE statements; quoted identifiers and broader dialect shapes remain deferred.
+      - Supported unquoted ASCII identities fold to lowercase. Quoted names remain masked. Server truncation and search paths are unresolved.
+      - Schema-delta matches on PostgreSQL structural table and column facts retain underscores and dollar signs, require supplied schema qualifiers, and remain review-tier.
+      - Single ALTER TABLE ADD COLUMN and named ADD CONSTRAINT accept ONLY. ADD COLUMN requires a complete unquoted column name followed by a type token.
       - Column facts identify explicit declaration names but do not model types, defaults, generated expressions, constraints, ordering semantics, or compatibility.
       - Constraint and index facts do not model inline column constraints, check/exclusion expressions, foreign-key actions, expression/partial/include indexes, predicate semantics, index selection, uniqueness, or referential integrity.
       - Enum labels and routine signatures, parameters, returns, languages, bodies, dynamic SQL, overload identity, and runtime reachability are omitted.
       - Drop and rename facts record checked-in operation intent only; CASCADE/RESTRICT is categorical, omitted behavior remains unspecified, and dependency effects, data loss, rollback, and execution are not inferred.
       - Schema snapshot identity requires an active standard PostgreSQL dump header or versioned TraceMap directive; filenames alone are insufficient, source database identity is omitted, and dump generation, completeness, restoreability, and freshness are not verified.
+      - Migration-file evidence requires a projected operation and hashes only recognized statements in source order. Shared syntax does not establish the database dialect.
       - Snapshot coverage counts only recognized bounded DDL and aggregate unsupported CREATE/ALTER/DROP/TRUNCATE families; reduced coverage is a static parser limitation, not evidence that the source database or dump is incomplete.
       - Static DDL evidence does not prove migration execution, execution order, live schema existence, database state, data correctness, permissions, rollback, production use, or release safety.
       - Raw SQL, source snippets, literals, connection material, local paths, and unsupported identifiers are not stored in fact properties.
