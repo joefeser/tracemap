@@ -793,11 +793,11 @@ public static class ScannerVersions
     public const string ConfigExtractor = "config/0.1.0";
     public const string SqlTextExtractor = "sql-text/0.1.0";
     public const string SqlShapeExtractor = "sql-shape/0.2.0";
-    public const string SqlExecutionContextExtractor = "sql-execution-context/0.2.0"; // 0.2.0: engineFamily comes from engine evidence, not the recognized shape; facts gain engineEvidence and dialectMarkers; declared-engine-syntax-conflict gap (#1025)
+    public const string SqlExecutionContextExtractor = "sql-execution-context/0.2.1"; // 0.2.1: split standalone GO batch separators in shared SQL lexer, report out-of-range sidecar ordinals, and guard v1 sidecar bindings against GO ordinal shifts (#1040, #1041); 0.2.0: engineFamily comes from engine evidence, not the recognized shape; facts gain engineEvidence and dialectMarkers; declared-engine-syntax-conflict gap (#1025)
     public const string SqlSecretSafetyExtractor = "sql-secret-safety/0.1.0";
     public const string PostgresArchiveLinkExtractor = "postgres-archive-link/0.1.1"; // 0.1.1: surfaces, prerequisites, edges and gaps carry the statement's engineFamily, engineEvidence and dialectMarkers (#1025)
     public const string PostgresPermissionEvidenceExtractor = "postgres-permission-evidence/0.2.0"; // 0.2.0: portable permission statements use the engine-unknown database.sql.permission.* rules unless engine evidence is explicit; prerequisite candidates, coverage and gaps carry the engine evidence (#1025)
-    public const string PostgresSchemaMigrationExtractor = "postgres-schema-migration/0.7.0"; // 0.7.0: shared DDL grammar emits engine-unknown Sql* facts under database.sql.schema-migration.v1; Postgres* facts require declared or format-control engine evidence (#1025)
+    public const string PostgresSchemaMigrationExtractor = "postgres-schema-migration/0.7.1"; // 0.7.1: inherits standalone GO batch boundary splitting and ambiguous v1 sidecar engine-declaration gating from shared SQL lexer/context (#1040, #1041); 0.7.0: shared DDL grammar emits engine-unknown Sql* facts under database.sql.schema-migration.v1; Postgres* facts require declared or format-control engine evidence (#1025)
     public const string SqlProjectRefactorExtractor = "sql-project-refactor/0.1.0";
     public const string MsBuildBinlogExtractor = "msbuild-binlog/0.1.0";
     public const string LegacyWcfExtractor = "legacy-wcf/0.3.1";

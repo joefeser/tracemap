@@ -128,6 +128,7 @@ public static partial class SqlExecutionContextExtractor
             // or unused one is reported the same way in a file that holds none.
             var (sidecarDeclarations, sidecarGaps) = LoadSidecar(repoPath, file.RelativePath, manifest);
             facts.AddRange(sidecarGaps);
+            AddUnattachedSidecarStepGaps(manifest, file.RelativePath, sidecarDeclarations, statements.Count, facts);
             var directives = ParseDirectives(text, file.RelativePath, manifest, facts);
             var attachedDirectiveLines = new HashSet<int>();
             if (statements.Count == 0)
@@ -135,6 +136,9 @@ public static partial class SqlExecutionContextExtractor
                 AddUnattachedDirectiveGaps(manifest, file.RelativePath, directives, attachedDirectiveLines, facts);
                 continue;
             }
+
+            var ambiguousSidecarOrdinals = FindAmbiguousSidecarOrdinals(text, statements, sidecarDeclarations);
+            AddAmbiguousSidecarOrdinalGaps(manifest, file.RelativePath, sidecarDeclarations, ambiguousSidecarOrdinals, facts);
 
             // A dump or snapshot format control is file-level engine evidence for every statement.
             var fileFormat = PostgresSchemaMigrationExtractor.FileFormat(text);
@@ -181,7 +185,7 @@ public static partial class SqlExecutionContextExtractor
                 }
 
                 ContextDeclaration? directive = matchingDirective?.Declaration;
-                sidecarDeclarations.TryGetValue(statement.Ordinal, out var sidecar);
+                var sidecar = TryGetEligibleSidecar(sidecarDeclarations, ambiguousSidecarOrdinals, statement.Ordinal);
                 if (sidecar is not null && directive is not null && DeclarationLayersConflict(sidecar, directive))
                 {
                     facts.Add(StepGap("conflicting-declarations", "reduced", inferred));
@@ -569,11 +573,13 @@ public static partial class SqlExecutionContextExtractor
     {
         var (sidecarDeclarations, _) = LoadSidecar(repoPath, relativePath, manifest);
         var directives = ParseDirectives(text, relativePath, manifest, facts: []);
+        var statements = SplitStatements(text);
+        var ambiguousSidecarOrdinals = FindAmbiguousSidecarOrdinals(text, statements, sidecarDeclarations);
         var result = new Dictionary<int, SqlEngineEvidence.ExplicitEngine>();
         var previousEndLine = 0;
-        foreach (var statement in SplitStatements(text))
+        foreach (var statement in statements)
         {
-            sidecarDeclarations.TryGetValue(statement.Ordinal, out var sidecar);
+            var sidecar = TryGetEligibleSidecar(sidecarDeclarations, ambiguousSidecarOrdinals, statement.Ordinal);
             var explicitEngine = ExplicitEngine(MatchingDirective(directives, statement, previousEndLine), sidecar);
             previousEndLine = statement.EndLine;
             if (explicitEngine is not null)
@@ -584,6 +590,124 @@ public static partial class SqlExecutionContextExtractor
 
         return result;
     }
+
+    private static ContextDeclaration? TryGetEligibleSidecar(
+        IReadOnlyDictionary<int, ContextDeclaration> sidecarDeclarations,
+        IReadOnlySet<int> ambiguousSidecarOrdinals,
+        int statementOrdinal)
+    {
+        return !ambiguousSidecarOrdinals.Contains(statementOrdinal)
+            && sidecarDeclarations.TryGetValue(statementOrdinal, out var sidecar)
+            ? sidecar
+            : null;
+    }
+
+    private static void AddUnattachedSidecarStepGaps(
+        ScanManifest manifest,
+        string sqlRelativePath,
+        IReadOnlyDictionary<int, ContextDeclaration> sidecarDeclarations,
+        int statementCount,
+        ICollection<CodeFact> facts)
+    {
+        foreach (var entry in sidecarDeclarations
+            .Where(item => item.Key < 1 || item.Key > statementCount)
+            .OrderBy(item => item.Key))
+        {
+            var sidecarPath = entry.Value.EvidencePath ?? (sqlRelativePath + SidecarSuffix);
+            facts.Add(CreateGap(
+                manifest,
+                sidecarPath,
+                entry.Value.EvidenceStartLine ?? 1,
+                entry.Value.EvidenceEndLine ?? 1,
+                entry.Key,
+                "unattached-context-sidecar-step",
+                "reduced"));
+        }
+    }
+
+    // When standalone GO splitting changes statement boundaries relative to the legacy
+    // semicolon-only splitter, a v1 sidecar binding by statementOrdinal cannot prove which
+    // statement was intended unless the ordinal maps 1-to-1 to the same source span.
+    private static HashSet<int> FindAmbiguousSidecarOrdinals(
+        string text,
+        IReadOnlyList<SqlStatement> statements,
+        IReadOnlyDictionary<int, ContextDeclaration> sidecarDeclarations)
+    {
+        var ambiguous = new HashSet<int>();
+        if (sidecarDeclarations.Count == 0 || !statements.Any(statement => statement.BatchSeparator))
+        {
+            return ambiguous;
+        }
+
+        var legacyStatements = SplitStatements(text, splitStandaloneGo: false);
+
+        // Single linear O(N + L) sweep: both statement sequences are strictly ordered,
+        // disjoint source spans, and standalone GO splitting strictly refines legacy spans.
+        var containedCounts = new int[legacyStatements.Count];
+        var legacyIndex = 0;
+        foreach (var statement in statements)
+        {
+            while (legacyIndex < legacyStatements.Count
+                && legacyStatements[legacyIndex].RawStart + legacyStatements[legacyIndex].RawLength <= statement.RawStart)
+            {
+                legacyIndex++;
+            }
+
+            if (legacyIndex < legacyStatements.Count && IsSpanContained(statement, legacyStatements[legacyIndex]))
+            {
+                containedCounts[legacyIndex]++;
+            }
+        }
+
+        foreach (var ordinal in sidecarDeclarations.Keys)
+        {
+            if (ordinal < 1 || ordinal > statements.Count)
+            {
+                continue;
+            }
+
+            if (ordinal > legacyStatements.Count)
+            {
+                ambiguous.Add(ordinal);
+                continue;
+            }
+
+            var current = statements[ordinal - 1];
+            var legacy = legacyStatements[ordinal - 1];
+            if (!IsSpanContained(current, legacy) || containedCounts[ordinal - 1] != 1)
+            {
+                ambiguous.Add(ordinal);
+            }
+        }
+
+        return ambiguous;
+    }
+
+    private static void AddAmbiguousSidecarOrdinalGaps(
+        ScanManifest manifest,
+        string sqlRelativePath,
+        IReadOnlyDictionary<int, ContextDeclaration> sidecarDeclarations,
+        IReadOnlySet<int> ambiguousOrdinals,
+        ICollection<CodeFact> facts)
+    {
+        foreach (var ordinal in ambiguousOrdinals.OrderBy(value => value))
+        {
+            var declaration = sidecarDeclarations[ordinal];
+            var sidecarPath = declaration.EvidencePath ?? (sqlRelativePath + SidecarSuffix);
+            facts.Add(CreateGap(
+                manifest,
+                sidecarPath,
+                declaration.EvidenceStartLine ?? 1,
+                declaration.EvidenceEndLine ?? 1,
+                ordinal,
+                "ambiguous-context-sidecar-ordinal",
+                "reduced"));
+        }
+    }
+
+    private static bool IsSpanContained(SqlStatement inner, SqlStatement outer) =>
+        inner.RawStart >= outer.RawStart
+        && inner.RawStart + inner.RawLength <= outer.RawStart + outer.RawLength;
 
     // The one directive a statement can have. Directive lines are unique, so at most the line
     // between the previous statement and this statement's first token can match: a directive
@@ -750,14 +874,20 @@ public static partial class SqlExecutionContextExtractor
             engine.Markers);
     }
 
-    internal static IReadOnlyList<SqlStatement> SplitStatements(string text)
+    internal static IReadOnlyList<SqlStatement> SplitStatements(string text) =>
+        SplitStatements(text, splitStandaloneGo: true);
+
+    private static IReadOnlyList<SqlStatement> SplitStatements(string text, bool splitStandaloneGo)
     {
         var result = new List<SqlStatement>();
         var startIndex = 0;
         var startLine = 1;
         var line = 1;
         var state = LexState.Normal;
+        var blockCommentDepth = 0;
+        var brackets = new BracketIdentifierTracker();
         string? dollarTag = null;
+        var pendingBatchSeparator = false;
 
         for (var index = 0; index < text.Length; index++)
         {
@@ -774,10 +904,19 @@ public static partial class SqlExecutionContextExtractor
                     if (current == '\n') state = LexState.Normal;
                     continue;
                 case LexState.BlockComment:
-                    if (current == '*' && next == '/')
+                    if (current == '/' && next == '*')
                     {
-                        state = LexState.Normal;
+                        blockCommentDepth++;
                         index++;
+                    }
+                    else if (current == '*' && next == '/')
+                    {
+                        blockCommentDepth--;
+                        index++;
+                        if (blockCommentDepth == 0)
+                        {
+                            state = LexState.Normal;
+                        }
                     }
                     continue;
                 case LexState.SingleQuote:
@@ -800,6 +939,16 @@ public static partial class SqlExecutionContextExtractor
                         state = LexState.Normal;
                     }
                     continue;
+                case LexState.BracketIdentifier:
+                    if (current == ']' && next == ']')
+                    {
+                        index++;
+                    }
+                    else if (current == ']')
+                    {
+                        state = LexState.Normal;
+                    }
+                    continue;
                 case LexState.DollarQuote:
                     if (dollarTag is not null && text.AsSpan(index).StartsWith(dollarTag, StringComparison.Ordinal))
                     {
@@ -810,30 +959,84 @@ public static partial class SqlExecutionContextExtractor
                     continue;
             }
 
+            if (splitStandaloneGo
+                && (index == 0 || text[index - 1] == '\n')
+                && TryMatchStandaloneGoLine(text, index, out var goLineEnd, out var nextLineStart))
+            {
+                var segmentEnd = index;
+                if (segmentEnd > startIndex && text[segmentEnd - 1] == '\n')
+                {
+                    segmentEnd--;
+                    if (segmentEnd > startIndex && text[segmentEnd - 1] == '\r')
+                    {
+                        segmentEnd--;
+                    }
+                }
+
+                if (segmentEnd > startIndex)
+                {
+                    AddStatement(
+                        result,
+                        text,
+                        startIndex,
+                        segmentEnd - startIndex,
+                        startLine,
+                        segmentEndLine: null,
+                        lexicallyComplete: true,
+                        batchSeparator: true);
+                }
+
+                pendingBatchSeparator = true;
+                brackets.Reset();
+                if (nextLineStart > goLineEnd)
+                {
+                    line++;
+                }
+
+                startIndex = nextLineStart;
+                startLine = line;
+                index = nextLineStart - 1;
+                continue;
+            }
+
             if (current == '-' && next == '-')
             {
+                brackets.OnCommentStart(text, index);
                 state = LexState.LineComment;
                 index++;
                 continue;
             }
             if (current == '/' && next == '*')
             {
+                brackets.OnCommentStart(text, index);
                 state = LexState.BlockComment;
+                blockCommentDepth = 1;
                 index++;
                 continue;
             }
             if (current == '\'')
             {
+                brackets.OnSingleOrDollarQuoteStart(text, index);
                 state = LexState.SingleQuote;
                 continue;
             }
             if (current == '"')
             {
+                brackets.OnDoubleQuoteStart(text, index);
                 state = LexState.DoubleQuote;
+                continue;
+            }
+            if (current == '[')
+            {
+                if (brackets.TryEnterBracketIdentifier(text, index))
+                {
+                    state = LexState.BracketIdentifier;
+                }
                 continue;
             }
             if (current == '$' && TryReadDollarTag(text, index, out var tag))
             {
+                brackets.OnSingleOrDollarQuoteStart(text, index);
                 state = LexState.DollarQuote;
                 dollarTag = tag;
                 index += tag.Length - 1;
@@ -841,49 +1044,616 @@ public static partial class SqlExecutionContextExtractor
             }
             if (current != ';')
             {
+                brackets.OnNormalChar(text, index, current);
                 continue;
             }
 
-            AddStatement(result, text, startIndex, index + 1 - startIndex, startLine, line, lexicallyComplete: true);
+            brackets.Reset();
+            if (AddStatement(result, text, startIndex, index + 1 - startIndex, startLine, line, lexicallyComplete: true, batchSeparator: pendingBatchSeparator))
+            {
+                pendingBatchSeparator = false;
+            }
             startIndex = index + 1;
             startLine = line;
         }
 
         if (startIndex < text.Length)
         {
-            AddStatement(result, text, startIndex, text.Length - startIndex, startLine, line, lexicallyComplete: state == LexState.Normal);
+            if (AddStatement(result, text, startIndex, text.Length - startIndex, startLine, line, lexicallyComplete: state == LexState.Normal, batchSeparator: pendingBatchSeparator))
+            {
+                pendingBatchSeparator = false;
+            }
+        }
+
+        if (pendingBatchSeparator && result.Count > 0 && !result[^1].BatchSeparator)
+        {
+            result[^1] = result[^1] with { BatchSeparator = true };
         }
 
         return result;
     }
 
-    private static void AddStatement(
+    private static bool AddStatement(
         ICollection<SqlStatement> statements,
         string text,
         int rawStart,
         int rawLength,
         int segmentStartLine,
-        int segmentEndLine,
-        bool lexicallyComplete)
+        int? segmentEndLine,
+        bool lexicallyComplete,
+        bool batchSeparator)
     {
         var raw = text.Substring(rawStart, rawLength);
         var structural = StructuralText(raw, out var dollarQuoted);
         if (string.IsNullOrWhiteSpace(structural))
         {
-            return;
+            return false;
         }
 
         var tokenStartLine = FindFirstSqlTokenLine(raw, segmentStartLine);
+        var resolvedEndLine = segmentEndLine ?? FindLastSqlTokenLine(raw, segmentStartLine);
         statements.Add(new SqlStatement(
             statements.Count + 1,
             tokenStartLine,
-            Math.Max(tokenStartLine, segmentEndLine),
+            Math.Max(tokenStartLine, resolvedEndLine),
             CollapseWhitespace(structural),
             rawStart,
             rawLength,
             lexicallyComplete,
             dollarQuoted,
-            SqlEngineEvidence.IsBatchSeparator(structural)));
+            batchSeparator || SqlEngineEvidence.IsBatchSeparator(structural)));
+        return true;
+    }
+
+    private static bool TryMatchStandaloneGoLine(string text, int lineStart, out int lineEnd, out int nextLineStart)
+    {
+        lineEnd = lineStart;
+        nextLineStart = lineStart;
+        var cursor = SkipHorizontalTrivia(text, lineStart);
+        if (cursor + 1 >= text.Length
+            || (text[cursor] is not ('G' or 'g'))
+            || (text[cursor + 1] is not ('O' or 'o')))
+        {
+            return false;
+        }
+
+        cursor += 2;
+        if (cursor < text.Length && IsIdentifierChar(text[cursor]))
+        {
+            return false;
+        }
+
+        cursor = SkipHorizontalTrivia(text, cursor);
+        if (cursor + 1 < text.Length && text[cursor] == '-' && text[cursor + 1] == '-')
+        {
+            cursor += 2;
+            while (cursor < text.Length && text[cursor] is not '\r' and not '\n')
+            {
+                cursor++;
+            }
+        }
+
+        if (cursor < text.Length && text[cursor] == '\r')
+        {
+            cursor++;
+        }
+
+        if (cursor < text.Length && text[cursor] != '\n')
+        {
+            return false;
+        }
+
+        lineEnd = cursor;
+        nextLineStart = cursor < text.Length && text[cursor] == '\n' ? cursor + 1 : cursor;
+        return true;
+    }
+
+    private static int SkipHorizontalTrivia(string text, int cursor)
+    {
+        while (cursor < text.Length)
+        {
+            if (text[cursor] is ' ' or '\t')
+            {
+                cursor++;
+                continue;
+            }
+
+            if (cursor + 1 < text.Length && text[cursor] == '/' && text[cursor + 1] == '*')
+            {
+                var probe = cursor + 2;
+                var depth = 1;
+                var closed = false;
+                while (probe < text.Length && text[probe] is not '\r' and not '\n')
+                {
+                    if (probe + 1 < text.Length && text[probe] == '/' && text[probe + 1] == '*')
+                    {
+                        depth++;
+                        probe += 2;
+                        continue;
+                    }
+                    if (probe + 1 < text.Length && text[probe] == '*' && text[probe + 1] == '/')
+                    {
+                        depth--;
+                        probe += 2;
+                        if (depth == 0)
+                        {
+                            cursor = probe;
+                            closed = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    probe++;
+                }
+                if (closed)
+                {
+                    continue;
+                }
+            }
+
+            break;
+        }
+
+        return cursor;
+    }
+
+    private static bool IsIdentifierChar(char ch) =>
+        char.IsLetterOrDigit(ch) || ch is '_' or '$' or '#' or '@';
+
+    /// <summary>
+    /// Tracks preceding non-trivia tokens and non-identifier bracket depth so <c>[</c> enters
+    /// <see cref="LexState.BracketIdentifier"/> for T-SQL delimited identifiers and spaced
+    /// aliases (such as <c>SUM(Amount) [Customer's Total]</c>), while keeping PostgreSQL array
+    /// constructors (<c>ARRAY [...]</c>, <c>ARRAY [[...]]</c>), adjacent subscripts
+    /// (<c>matrix[idx[1]]</c>), empty array types (<c>text []</c>), and spaced nested or
+    /// string-keyed subscripts (<c>matrix [idx[1]]</c>, <c>doc [']']</c>) in normal state.
+    /// </summary>
+    private struct BracketIdentifierTracker
+    {
+        private bool _allowBracketIdentifier;
+        private bool _afterDot;
+        private bool _hadTriviaSinceLastToken;
+        private bool _lastTokenWasArray;
+        private int _bracketExpressionDepth;
+        private int _wordStart;
+        private int _lastCloseBracketIndex;
+
+        public BracketIdentifierTracker()
+        {
+            _allowBracketIdentifier = true;
+            _afterDot = false;
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = false;
+            _bracketExpressionDepth = 0;
+            _wordStart = -1;
+            _lastCloseBracketIndex = -2;
+        }
+
+        public void Reset()
+        {
+            _allowBracketIdentifier = true;
+            _afterDot = false;
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = false;
+            _bracketExpressionDepth = 0;
+            _wordStart = -1;
+        }
+
+        public void OnCommentStart(string text, int index)
+        {
+            FlushWord(text, index);
+            _hadTriviaSinceLastToken = true;
+        }
+
+        public void OnSingleOrDollarQuoteStart(string text, int index)
+        {
+            FlushWord(text, index);
+            _allowBracketIdentifier = true;
+            _afterDot = false;
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = false;
+        }
+
+        public void OnDoubleQuoteStart(string text, int index)
+        {
+            FlushWord(text, index);
+            _allowBracketIdentifier = false;
+            _afterDot = false;
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = false;
+        }
+
+        public bool TryEnterBracketIdentifier(string text, int index)
+        {
+            FlushWord(text, index);
+            var isEmptyBrackets = index + 1 < text.Length && text[index + 1] == ']';
+            if (_bracketExpressionDepth == 0
+                && !isEmptyBrackets
+                && (_allowBracketIdentifier
+                    || (_hadTriviaSinceLastToken
+                        && !_lastTokenWasArray
+                        && IsSpacedBracketIdentifier(text, index))))
+            {
+                _allowBracketIdentifier = false;
+                _afterDot = false;
+                _hadTriviaSinceLastToken = false;
+                _lastTokenWasArray = false;
+                return true;
+            }
+
+            _bracketExpressionDepth++;
+            _allowBracketIdentifier = false;
+            _afterDot = false;
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = false;
+            return false;
+        }
+
+        public void OnNormalChar(string text, int index, char current)
+        {
+            if (IsIdentifierChar(current))
+            {
+                if (_wordStart < 0)
+                {
+                    _wordStart = index;
+                }
+                return;
+            }
+
+            FlushWord(text, index);
+            if (char.IsWhiteSpace(current))
+            {
+                _hadTriviaSinceLastToken = true;
+                return;
+            }
+
+            if (current == ';')
+            {
+                Reset();
+                return;
+            }
+
+            if (current == ']')
+            {
+                if (_bracketExpressionDepth > 0)
+                {
+                    _bracketExpressionDepth--;
+                }
+                _allowBracketIdentifier = false;
+                _afterDot = false;
+                _hadTriviaSinceLastToken = false;
+                _lastTokenWasArray = false;
+                return;
+            }
+
+            if (current == ')')
+            {
+                _allowBracketIdentifier = false;
+                _afterDot = false;
+                _hadTriviaSinceLastToken = false;
+                _lastTokenWasArray = false;
+                return;
+            }
+
+            _allowBracketIdentifier = true;
+            _afterDot = current == '.';
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = false;
+        }
+
+        private void FlushWord(string text, int endIndex)
+        {
+            if (_wordStart < 0)
+            {
+                return;
+            }
+
+            var word = text.AsSpan(_wordStart, endIndex - _wordStart);
+            _wordStart = -1;
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = !_afterDot && word.Equals("ARRAY", StringComparison.OrdinalIgnoreCase);
+            _allowBracketIdentifier = IsAllAsciiDigits(word)
+                || (!_afterDot && SqlEngineEvidence.IsOperandIntroducingKeyword(word));
+            _afterDot = false;
+        }
+
+        private bool IsSpacedBracketIdentifier(string text, int openIndex)
+        {
+            if (_lastCloseBracketIndex == -2)
+            {
+                _lastCloseBracketIndex = text.LastIndexOf(']');
+            }
+
+            if (openIndex >= _lastCloseBracketIndex)
+            {
+                return false;
+            }
+
+            var nestedOpen = 0;
+            var inQuote = false;
+            for (var i = openIndex + 1; i <= _lastCloseBracketIndex; i++)
+            {
+                var ch = text[i];
+                var next = i + 1 < text.Length ? text[i + 1] : '\0';
+
+                if (inQuote)
+                {
+                    if (ch == '\'' && next == '\'')
+                    {
+                        i++;
+                        continue;
+                    }
+                    if (ch == '\'')
+                    {
+                        inQuote = false;
+                        continue;
+                    }
+                    if (ch == ']')
+                    {
+                        if (HasClosingQuoteForSubscript(text, i + 1))
+                        {
+                            return false;
+                        }
+
+                        inQuote = false;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+                else if (ch == '\'' && CanOpenSubscriptStringLiteral(text, openIndex, i))
+                {
+                    inQuote = true;
+                    continue;
+                }
+
+                if (ch == '[')
+                {
+                    nestedOpen++;
+                    continue;
+                }
+
+                if (ch == ']')
+                {
+                    var runEnd = i + 1;
+                    while (runEnd < text.Length && text[runEnd] == ']')
+                    {
+                        runEnd++;
+                    }
+                    var runLength = runEnd - i;
+
+                    if (nestedOpen > 0)
+                    {
+                        if (runLength >= nestedOpen + 1)
+                        {
+                            return false;
+                        }
+
+                        nestedOpen -= runLength;
+                        i = runEnd - 1;
+                        continue;
+                    }
+
+                    if ((runLength & 1) == 1)
+                    {
+                        return true;
+                    }
+
+                    i = runEnd - 1;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool CanOpenSubscriptStringLiteral(string text, int openIndex, int quoteIndex)
+        {
+            if (quoteIndex == openIndex + 1)
+            {
+                return true;
+            }
+
+            var prev = text[quoteIndex - 1];
+            if (!IsIdentifierChar(prev))
+            {
+                return true;
+            }
+
+            return prev is 'E' or 'e' or 'B' or 'b' or 'X' or 'x' or 'N' or 'n'
+                && (quoteIndex - 2 == openIndex || !IsIdentifierChar(text[quoteIndex - 2]));
+        }
+
+        private static bool HasClosingQuoteForSubscript(string text, int startIndex)
+        {
+            for (var i = startIndex; i < text.Length; i++)
+            {
+                var ch = text[i];
+                if (ch is '\n' or ';')
+                {
+                    return false;
+                }
+
+                if (ch != '\'')
+                {
+                    continue;
+                }
+
+                if (i + 1 < text.Length && text[i + 1] == '\'')
+                {
+                    i++;
+                    continue;
+                }
+
+                var afterQuote = i + 1;
+                while (afterQuote < text.Length && text[afterQuote] is ' ' or '\t')
+                {
+                    afterQuote++;
+                }
+
+                return afterQuote < text.Length && text[afterQuote] is ']' or ':' or ',' or ')' or '|';
+            }
+
+            return false;
+        }
+
+        private static bool IsAllAsciiDigits(ReadOnlySpan<char> word)
+        {
+            if (word.IsEmpty)
+            {
+                return false;
+            }
+
+            foreach (var ch in word)
+            {
+                if (ch is < '0' or > '9')
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    private static int FindLastSqlTokenLine(string text, int segmentStartLine)
+    {
+        var line = Math.Max(1, segmentStartLine);
+        var lastTokenLine = line;
+        var state = LexState.Normal;
+        var blockCommentDepth = 0;
+        var brackets = new BracketIdentifierTracker();
+        string? dollarTag = null;
+
+        for (var index = 0; index < text.Length; index++)
+        {
+            var current = text[index];
+            var next = index + 1 < text.Length ? text[index + 1] : '\0';
+            if (current == '\n')
+            {
+                line++;
+            }
+
+            switch (state)
+            {
+                case LexState.LineComment:
+                    if (current == '\n') state = LexState.Normal;
+                    continue;
+                case LexState.BlockComment:
+                    if (current == '/' && next == '*')
+                    {
+                        blockCommentDepth++;
+                        index++;
+                    }
+                    else if (current == '*' && next == '/')
+                    {
+                        blockCommentDepth--;
+                        index++;
+                        if (blockCommentDepth == 0)
+                        {
+                            state = LexState.Normal;
+                        }
+                    }
+                    continue;
+                case LexState.SingleQuote:
+                    if (current == '\'' && next == '\'')
+                    {
+                        index++;
+                    }
+                    else if (current == '\'')
+                    {
+                        lastTokenLine = line;
+                        state = LexState.Normal;
+                    }
+                    continue;
+                case LexState.DoubleQuote:
+                    if (current == '"' && next == '"')
+                    {
+                        index++;
+                    }
+                    else if (current == '"')
+                    {
+                        lastTokenLine = line;
+                        state = LexState.Normal;
+                    }
+                    continue;
+                case LexState.BracketIdentifier:
+                    if (current == ']' && next == ']')
+                    {
+                        index++;
+                    }
+                    else if (current == ']')
+                    {
+                        lastTokenLine = line;
+                        state = LexState.Normal;
+                    }
+                    continue;
+                case LexState.DollarQuote:
+                    if (dollarTag is not null && text.AsSpan(index).StartsWith(dollarTag, StringComparison.Ordinal))
+                    {
+                        lastTokenLine = line;
+                        index += dollarTag.Length - 1;
+                        state = LexState.Normal;
+                        dollarTag = null;
+                    }
+                    continue;
+            }
+
+            if (current == '-' && next == '-')
+            {
+                brackets.OnCommentStart(text, index);
+                state = LexState.LineComment;
+                index++;
+                continue;
+            }
+            if (current == '/' && next == '*')
+            {
+                brackets.OnCommentStart(text, index);
+                state = LexState.BlockComment;
+                blockCommentDepth = 1;
+                index++;
+                continue;
+            }
+            if (current == '\'')
+            {
+                brackets.OnSingleOrDollarQuoteStart(text, index);
+                lastTokenLine = line;
+                state = LexState.SingleQuote;
+                continue;
+            }
+            if (current == '"')
+            {
+                brackets.OnDoubleQuoteStart(text, index);
+                lastTokenLine = line;
+                state = LexState.DoubleQuote;
+                continue;
+            }
+            if (current == '[')
+            {
+                lastTokenLine = line;
+                if (brackets.TryEnterBracketIdentifier(text, index))
+                {
+                    state = LexState.BracketIdentifier;
+                }
+                continue;
+            }
+            if (current == '$' && TryReadDollarTag(text, index, out var tag))
+            {
+                brackets.OnSingleOrDollarQuoteStart(text, index);
+                lastTokenLine = line;
+                state = LexState.DollarQuote;
+                dollarTag = tag;
+                index += tag.Length - 1;
+                continue;
+            }
+            brackets.OnNormalChar(text, index, current);
+            if (!char.IsWhiteSpace(current))
+            {
+                lastTokenLine = line;
+            }
+        }
+
+        return lastTokenLine;
     }
 
     private static int FindFirstSqlTokenLine(string text, int segmentStartLine)
@@ -909,13 +1679,25 @@ public static partial class SqlExecutionContextExtractor
             if (index + 1 < text.Length && text[index] == '/' && text[index + 1] == '*')
             {
                 index += 2;
+                var depth = 1;
                 while (index < text.Length)
                 {
                     if (text[index] == '\n') line++;
+                    if (index + 1 < text.Length && text[index] == '/' && text[index + 1] == '*')
+                    {
+                        depth++;
+                        index += 2;
+                        continue;
+                    }
                     if (index + 1 < text.Length && text[index] == '*' && text[index + 1] == '/')
                     {
+                        depth--;
                         index += 2;
-                        break;
+                        if (depth == 0)
+                        {
+                            break;
+                        }
+                        continue;
                     }
                     index++;
                 }
@@ -932,6 +1714,8 @@ public static partial class SqlExecutionContextExtractor
     {
         var builder = new StringBuilder(text.Length);
         var state = LexState.Normal;
+        var blockCommentDepth = 0;
+        var brackets = new BracketIdentifierTracker();
         string? dollarTag = null;
         dollarQuoted = false;
         for (var index = 0; index < text.Length; index++)
@@ -953,11 +1737,20 @@ public static partial class SqlExecutionContextExtractor
                 {
                     builder.Append('\n');
                 }
-                if (current == '*' && next == '/')
+                if (current == '/' && next == '*')
                 {
-                    state = LexState.Normal;
-                    builder.Append(' ');
+                    blockCommentDepth++;
                     index++;
+                }
+                else if (current == '*' && next == '/')
+                {
+                    blockCommentDepth--;
+                    index++;
+                    if (blockCommentDepth == 0)
+                    {
+                        state = LexState.Normal;
+                        builder.Append(' ');
+                    }
                 }
                 continue;
             }
@@ -973,6 +1766,28 @@ public static partial class SqlExecutionContextExtractor
                 else if (current == '"') state = LexState.Normal;
                 continue;
             }
+            if (state == LexState.BracketIdentifier)
+            {
+                if (current == ']' && next == ']')
+                {
+                    builder.Append("]]");
+                    index++;
+                }
+                else if (current == ']')
+                {
+                    builder.Append(']');
+                    state = LexState.Normal;
+                }
+                else if (current is '\r' or '\n')
+                {
+                    builder.Append(' ');
+                }
+                else
+                {
+                    builder.Append(current);
+                }
+                continue;
+            }
             if (state == LexState.DollarQuote)
             {
                 if (dollarTag is not null && text.AsSpan(index).StartsWith(dollarTag, StringComparison.Ordinal))
@@ -986,27 +1801,41 @@ public static partial class SqlExecutionContextExtractor
 
             if (current == '-' && next == '-')
             {
+                brackets.OnCommentStart(text, index);
                 state = LexState.LineComment;
                 index++;
             }
             else if (current == '/' && next == '*')
             {
+                brackets.OnCommentStart(text, index);
                 state = LexState.BlockComment;
+                blockCommentDepth = 1;
                 builder.Append(' ');
                 index++;
             }
             else if (current == '\'')
             {
+                brackets.OnSingleOrDollarQuoteStart(text, index);
                 state = LexState.SingleQuote;
                 builder.Append(" ? ");
             }
             else if (current == '"')
             {
+                brackets.OnDoubleQuoteStart(text, index);
                 state = LexState.DoubleQuote;
                 builder.Append(" ? ");
             }
+            else if (current == '[')
+            {
+                if (brackets.TryEnterBracketIdentifier(text, index))
+                {
+                    state = LexState.BracketIdentifier;
+                }
+                builder.Append(current);
+            }
             else if (current == '$' && TryReadDollarTag(text, index, out var tag))
             {
+                brackets.OnSingleOrDollarQuoteStart(text, index);
                 state = LexState.DollarQuote;
                 dollarTag = tag;
                 dollarQuoted = true;
@@ -1015,6 +1844,7 @@ public static partial class SqlExecutionContextExtractor
             }
             else
             {
+                brackets.OnNormalChar(text, index, current);
                 builder.Append(current);
             }
         }
@@ -1164,6 +1994,8 @@ public static partial class SqlExecutionContextExtractor
     {
         var comments = new List<(int Line, string Comment)>();
         var state = LexState.Normal;
+        var blockCommentDepth = 0;
+        var brackets = new BracketIdentifierTracker();
         string? dollarTag = null;
         var line = 1;
         for (var index = 0; index < text.Length; index++)
@@ -1177,10 +2009,19 @@ public static partial class SqlExecutionContextExtractor
 
             if (state == LexState.BlockComment)
             {
-                if (current == '*' && next == '/')
+                if (current == '/' && next == '*')
                 {
-                    state = LexState.Normal;
+                    blockCommentDepth++;
                     index++;
+                }
+                else if (current == '*' && next == '/')
+                {
+                    blockCommentDepth--;
+                    index++;
+                    if (blockCommentDepth == 0)
+                    {
+                        state = LexState.Normal;
+                    }
                 }
                 continue;
             }
@@ -1196,6 +2037,12 @@ public static partial class SqlExecutionContextExtractor
                 else if (current == '"') state = LexState.Normal;
                 continue;
             }
+            if (state == LexState.BracketIdentifier)
+            {
+                if (current == ']' && next == ']') index++;
+                else if (current == ']') state = LexState.Normal;
+                continue;
+            }
             if (state == LexState.DollarQuote)
             {
                 if (dollarTag is not null && text.AsSpan(index).StartsWith(dollarTag, StringComparison.Ordinal))
@@ -1207,27 +2054,46 @@ public static partial class SqlExecutionContextExtractor
                 continue;
             }
 
+            if ((index == 0 || text[index - 1] == '\n')
+                && TryMatchStandaloneGoLine(text, index, out _, out _))
+            {
+                brackets.Reset();
+            }
+
             if (current == '/' && next == '*')
             {
+                brackets.OnCommentStart(text, index);
                 state = LexState.BlockComment;
+                blockCommentDepth = 1;
                 index++;
             }
             else if (current == '\'')
             {
+                brackets.OnSingleOrDollarQuoteStart(text, index);
                 state = LexState.SingleQuote;
             }
             else if (current == '"')
             {
+                brackets.OnDoubleQuoteStart(text, index);
                 state = LexState.DoubleQuote;
+            }
+            else if (current == '[')
+            {
+                if (brackets.TryEnterBracketIdentifier(text, index))
+                {
+                    state = LexState.BracketIdentifier;
+                }
             }
             else if (current == '$' && TryReadDollarTag(text, index, out var tag))
             {
+                brackets.OnSingleOrDollarQuoteStart(text, index);
                 state = LexState.DollarQuote;
                 dollarTag = tag;
                 index += tag.Length - 1;
             }
             else if (current == '-' && next == '-')
             {
+                brackets.OnCommentStart(text, index);
                 var end = text.IndexOf('\n', index + 2);
                 if (end < 0)
                 {
@@ -1235,6 +2101,10 @@ public static partial class SqlExecutionContextExtractor
                 }
                 comments.Add((line, text[index..end].TrimEnd('\r')));
                 index = end - 1;
+            }
+            else
+            {
+                brackets.OnNormalChar(text, index, current);
             }
         }
 
@@ -1369,6 +2239,7 @@ public static partial class SqlExecutionContextExtractor
         Normal,
         SingleQuote,
         DoubleQuote,
+        BracketIdentifier,
         DollarQuote,
         LineComment,
         BlockComment

@@ -143,6 +143,15 @@ index holds neither.
 
 `postgres-schema-migration/0.6.0` folded unquoted identities, changed ADD
 coverage, and limited migration-file hashes to recognized statements.
+`postgres-schema-migration/0.7.1` and `sql-execution-context/0.2.1` treat
+standalone `GO` lines outside comments, literals, and dollar-quoted bodies as
+statement batch boundaries in the shared SQL splitter while preserving the
+`go-batch-separator` dialect marker, report out-of-range sidecar ordinals as
+`unattached-context-sidecar-step` gaps, and withhold ambiguous v1 sidecar
+ordinals affected by `GO` boundary changes (`ambiguous-context-sidecar-ordinal`)
+from both context declarations and PostgreSQL engine attribution. Files without
+standalone `GO` lines keep identical ordinals, spans, and migration-file hashes.
+
 `postgres-schema-migration/0.7.0` requires explicit engine evidence for the
 PostgreSQL surface. The same statement yields the same identity, operation,
 span and statement hash as before, but a file without a scoped declaration or

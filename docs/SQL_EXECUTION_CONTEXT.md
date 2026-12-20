@@ -28,9 +28,21 @@ The root accepts only `schemaVersion` and `steps`. Each step requires a positive
   destructive, or unknown step kinds
 - `requiredCapabilities` and `stopConditions`: closed cataloged code arrays
 
-Unknown fields, versions, values, duplicate ordinals, or malformed JSON produce
-`database.sql.context.gap.v1` evidence and reduced coverage, whether or not the
-SQL file holds a statement. Values from an invalid sidecar are not rendered.
+Unknown fields, versions, values, duplicate ordinals, out-of-range ordinals, or
+malformed JSON produce `database.sql.context.gap.v1` evidence and reduced
+coverage, whether or not the SQL file holds a statement. A sidecar step whose
+`statementOrdinal` exceeds the file's final statement count emits
+`unattached-context-sidecar-step` on the sidecar's repository-relative path
+without shifting the binding onto another statement. When standalone `GO` batch
+splitting changes statement boundaries relative to the legacy semicolon-only
+splitter, any in-range v1 sidecar ordinal that does not map 1-to-1 onto the same
+statement source span is withheld from both context declaration and engine
+attribution and emits `ambiguous-context-sidecar-ordinal` on the sidecar path
+with reduced coverage, while unaffected prefix bindings and independent inline
+directives are preserved. Values from an invalid, unattached, or ambiguous
+sidecar step are not rendered. Because v1 sidecars bind by `statementOrdinal`
+without a statement-hash anchor, manual edits that add or remove statements in
+files without `GO` boundary changes remain outside v1 shift detection.
 
 The `engineFamily` vocabulary stays closed to `postgresql` and `unknown`.
 A value outside it, such as `engine=sql-server`, is an invalid directive and
@@ -92,8 +104,14 @@ Every context fact carries `engineFamily` and `engineEvidence`, plus
 PostgreSQL-distinctive syntax and syntax PostgreSQL rejects, including bracketed
 identifiers, `IDENTITY(seed,increment)`, `TOP`, table hints, `GO` separators,
 `AUTO_INCREMENT`, backticks, `WITHOUT ROWID`, `PRAGMA` calls and exclusive type
-tokens. A batch separator is a line that holds nothing but `GO`; the markers are
-read after comments and literals are removed, so `GO` inside either is text.
+tokens. A batch separator is a standalone `GO` line (optional horizontal whitespace,
+same-line inline block comments, and an optional trailing `--` comment) outside
+comments, quoted literals, quoted identifiers, and dollar-quoted bodies. The
+shared SQL splitter (`sql-execution-context/0.2.1`) splits statements at
+standalone `GO` lines and preserves `go-batch-separator` dialect evidence
+without inferring an engine or simulating counted batch directives such as
+`GO 2`. Files without standalone `GO` lines keep identical statement ordinals,
+spans, and hashes.
 A conflict marker never comes from an identifier alone, so a column named
 `rowversion`, `engine`, `top` or `pragma` does not override a declaration or a
 format control:

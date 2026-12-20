@@ -169,7 +169,7 @@ internal static partial class SqlEngineEvidence
     }
 
     // Words after which a token or a bracket is a name or an operand, never a type or a subscript.
-    private static readonly HashSet<string> OperandIntroducingKeywords = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> OperandIntroducingKeywords = new(StringComparer.OrdinalIgnoreCase)
     {
         "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "ON", "USING", "JOIN", "INNER", "LEFT", "RIGHT", "FULL",
         "OUTER", "CROSS", "NATURAL", "SET", "BY", "WHEN", "THEN", "ELSE", "LIKE", "ILIKE", "IN", "IS", "EXISTS",
@@ -185,6 +185,12 @@ internal static partial class SqlEngineEvidence
         "PUBLICATION", "SUBSCRIPTION", "MATERIALIZED", "UNLOGGED", "TEMP", "TEMPORARY", "REPLACE", "ONLY",
         "INHERITS", "TABLESPACE", "RETURNS"
     };
+
+    private static readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> OperandIntroducingKeywordsLookup =
+        OperandIntroducingKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
+
+    internal static bool IsOperandIntroducingKeyword(ReadOnlySpan<char> word) =>
+        OperandIntroducingKeywordsLookup.Contains(word);
 
     /// <summary>
     /// A bracket is a delimited identifier unless something that can be subscripted ends right
