@@ -73,7 +73,9 @@ step kinds. It resolves the engine separately from evidence, strongest first:
 - `declared`: a scoped directive or sidecar declares `engineFamily`. A valid
   declaration wins over weaker hints. When the declared engine meets syntax
   that engine rejects, TraceMap keeps the declaration and emits a
-  `declared-engine-syntax-conflict` gap for review.
+  `declared-engine-syntax-conflict` gap for review. A declaration of `unknown`
+  is a wildcard that names no engine; it conflicts with no syntax and emits
+  neither gap.
 - `format-control`: the file carries an active `-- PostgreSQL database dump`
   header or a `-- tracemap-postgres-schema-snapshot: v1` directive. A statement
   whose syntax that engine rejects stays `unknown`.
@@ -91,7 +93,33 @@ PostgreSQL-distinctive syntax and syntax PostgreSQL rejects, including bracketed
 identifiers, `IDENTITY(seed,increment)`, `TOP`, table hints, `GO` separators,
 `AUTO_INCREMENT`, backticks, `WITHOUT ROWID`, `PRAGMA` calls and exclusive type
 tokens. A batch separator is a line that holds nothing but `GO`; the markers are
-read after comments and literals are removed, so `GO` inside either is text. Markers never name another engine, and their absence proves nothing.
+read after comments and literals are removed, so `GO` inside either is text.
+A conflict marker never comes from an identifier alone, so a column named
+`rowversion`, `engine`, `top` or `pragma` does not override a declaration or a
+format control:
+
+- an exclusive type token counts only in a type position: the declaration part
+  of a `CREATE`, `ALTER` or `DECLARE` statement before its first `SELECT`,
+  ending where a type ends (a size, an initializer, a separator, a column
+  option or the end of the declaration), inside `CONVERT(…)`, after the `AS` of
+  a `CAST(…)` or `PARSE(…)` call, or as a bare `DEFAULT SYSDATE` in Oracle;
+- a bracket is a delimited identifier only where an array subscript cannot
+  stand, so `nums[idx]`, `nums [idx]` and `t.nums [i]` are subscripts while
+  `SELECT [dbo].[t]` and `SELECT TOP 10 [Id]` are identifiers;
+- `TOP` needs a count, a variable or a parenthesis, with or without whitespace
+  before it; `ENGINE=` must follow a table element list or an `ALTER TABLE`
+  name; `PRAGMA` must start its statement.
+
+Because the same text is valid PostgreSQL, the positions above leave
+documented limits. Not read as markers: a type declaration that follows a
+subquery, an Oracle parameter typed after `IN` (`p IN NUMBER`), `SYSDATE` used
+as a value (`SELECT SYSDATE FROM dual`), a `PRAGMA` inside a routine body, and
+a bracketed alias that directly follows a closing parenthesis or bracket
+(`COUNT(*) [Total]`). Read as a marker although it may be valid PostgreSQL: a
+function called `top` and written with whitespace before its parenthesis
+(`SELECT top (n) FROM t`), and a user-defined type or domain named like an
+exclusive token (`CREATE DOMAIN nvarchar AS text`). Markers never name another
+engine, and their absence proves nothing.
 Common type tokens such as `int`, `varchar`, `text` or `timestamp` are never
 engine evidence. A provider package reference near a SQL file is a dependency
 hint; TraceMap does not establish which project owns a SQL file, so package

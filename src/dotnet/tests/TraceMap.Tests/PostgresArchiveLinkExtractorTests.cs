@@ -100,6 +100,49 @@ public sealed class PostgresArchiveLinkExtractorTests
             && fact.Properties.GetValueOrDefault("gapKind") == "reduced-evidence:publication-declaration");
     }
 
+    [Theory]
+    [InlineData("postgresql", "postgresql", "established-static-evidence", "postgresql", "declared", true)]
+    [InlineData("unknown", "postgresql", "reduced-static-evidence", "unknown", "declared", false)]
+    [InlineData("inferred", "postgresql", "reduced-static-evidence", "postgresql", "inferred-distinctive-syntax", false)]
+    [InlineData("postgresql", "inferred", "reduced-static-evidence", "postgresql", "declared", false)]
+    public void A_prerequisite_is_established_only_between_explicitly_attributed_statements(
+        string serverEngine,
+        string importEngine,
+        string satisfaction,
+        string supportingEngineFamily,
+        string supportingEngineEvidence,
+        bool edge)
+    {
+        using var temp = new TempDirectory();
+        // Roles are declared around both cross-file statements. "inferred" leaves the engine
+        // undeclared, so the PostgreSQL shape of the statement is an inference only.
+        static string Declaration(string engine, string roles) =>
+            $"-- tracemap-sql-context: {(engine == "inferred" ? string.Empty : $"engine={engine} ")}{roles}";
+        WriteSql(temp.Path, "server.sql",
+            Declaration(serverEngine, "server=source database=source-data schema=application") + "\nCREATE SERVER fixture_remote FOREIGN DATA WRAPPER postgres_fdw;\n");
+        WriteSql(temp.Path, "import.sql",
+            Declaration(importEngine, "server=archive-target database=archive-data schema=archive") + "\nIMPORT FOREIGN SCHEMA public FROM SERVER fixture_remote INTO archive;\n");
+
+        var facts = Extract(temp.Path);
+        var candidate = Assert.Single(facts, fact => fact.FactType == FactTypes.DatabasePrerequisiteCandidate
+            && fact.Properties.GetValueOrDefault("prerequisiteCode") == "foreign-server-declaration");
+        var server = Assert.Single(facts, fact => fact.FactType == FactTypes.DatabaseLinkSurfaceDeclared
+            && fact.Properties["surfaceKind"] == "foreign-server");
+        var import = Assert.Single(facts, fact => fact.FactType == FactTypes.DatabaseLinkSurfaceDeclared
+            && fact.Properties["surfaceKind"] == "schema-import");
+
+        // The supporting statement never borrows the engine basis of the surface it supports:
+        // only explicit evidence on both sides establishes the prerequisite and its edge.
+        Assert.Equal(satisfaction, candidate.Properties["satisfaction"]);
+        Assert.Equal(edge ? "complete" : "reduced", candidate.Properties["coverage"]);
+        Assert.Equal([server.FactId], candidate.Properties["supportingFactIds"].Split(','));
+        Assert.Equal(supportingEngineFamily, candidate.Properties["supportingEngineFamily"]);
+        Assert.Equal(supportingEngineEvidence, candidate.Properties["supportingEngineEvidence"]);
+        Assert.Equal(import.Properties["engineEvidence"], candidate.Properties["engineEvidence"]);
+        Assert.Equal(edge, facts.Any(fact => fact.FactType == FactTypes.DatabaseLinkEdgeCandidate));
+        Assert.Equal(!edge, facts.Any(fact => fact.Properties.GetValueOrDefault("gapKind") == "reduced-evidence:foreign-server-declaration"));
+    }
+
     [Fact]
     public void Extract_does_not_use_an_unrelated_link_as_prerequisite_evidence()
     {

@@ -20,6 +20,7 @@ chosen only by the engine evidence for that statement:
 | --- | --- | --- |
 | Scoped `-- tracemap-sql-context: engine=postgresql` directive or sidecar `engineFamily` | `declared` | `database.postgres.schema-migration.v1`, `Postgres*` fact types |
 | Active `-- PostgreSQL database dump` header or `-- tracemap-postgres-schema-snapshot: v1` directive | `format-control` | Same PostgreSQL surface |
+| Scoped `engine=unknown` directive or sidecar | `declared` with `engineFamily=unknown` | Same neutral surface as shared grammar; no conflict gap whatever the syntax |
 | PostgreSQL-distinctive syntax only | `inferred-distinctive-syntax` | `database.sql.schema-migration.v1`, `Sql*` fact types, `engineFamily=postgresql` |
 | Shared grammar, or markers that conflict with PostgreSQL | `unknown` or `conflicting` | Same neutral surface, `engineFamily=unknown` |
 
@@ -34,7 +35,8 @@ evidence under the neutral surface and never becomes a PostgreSQL claim.
   even where the statement's syntax disagrees. TraceMap keeps the PostgreSQL
   projection and emits an `EngineSyntaxConflict` gap for review. A declaration
   cannot rescue a failed parse: an unsupported or incomplete statement stays a
-  gap.
+  gap. A declaration of `engine=unknown` names no engine, so it conflicts with
+  no syntax and emits no gap.
 - **Format control is file-level.** The dump header or snapshot directive
   attributes every statement in the file. A statement carrying syntax
   PostgreSQL rejects stays engine-unknown with `engineEvidence=conflicting`
@@ -50,7 +52,13 @@ evidence under the neutral surface and never becomes a PostgreSQL claim.
   bracketed identifiers, `IDENTITY(seed,increment)`, `TOP`, table hints, `GO`
   batch separators (a line that holds nothing but `GO`, read after comments and
   literals are removed), `AUTO_INCREMENT`, backticks, `WITHOUT ROWID`, `PRAGMA`
-  calls and exclusive type tokens. Markers do not identify another engine, and their
+  calls and exclusive type tokens. A conflict marker never comes from an
+  identifier alone: a type token counts only in a type position, a bracket is a
+  delimited identifier only where an array subscript cannot stand (whitespace
+  before the bracket included), and `TOP`, `ENGINE=` and `PRAGMA` are anchored
+  to the syntax that defines them, so a column named `rowversion`, `engine`,
+  `top` or `pragma` keeps valid DDL attributed. The exact positions and known
+  misreads are in [SQL Execution Context](SQL_EXECUTION_CONTEXT.md). Markers do not identify another engine, and their
   absence proves nothing. Common type tokens such as `int`, `varchar`, `text`,
   `bigint` or `timestamp` are never engine evidence.
 - **Dependency hints do not attribute.** A provider package reference near a

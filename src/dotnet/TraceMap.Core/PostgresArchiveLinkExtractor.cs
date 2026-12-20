@@ -150,7 +150,14 @@ public static partial class PostgresArchiveLinkExtractor
             foreach (var prerequisiteCode in Prerequisites(mechanism, surfaceKind))
             {
                 prerequisiteIndex.TryGetValue(PrerequisiteLookupKey(prerequisiteCode, surface), out var supporting);
-                var supportingComplete = supporting?.Properties.GetValueOrDefault("coverage") == "complete";
+                // A prerequisite is established only between two statements that explicit engine
+                // evidence attributes to PostgreSQL, the same rule the permission coverage applies.
+                // A supporting statement that is merely inferred or engine-unknown is reduced
+                // evidence, and it never borrows the engine basis of the surface it supports.
+                var supportingComplete = supporting is not null
+                    && supporting.Properties.GetValueOrDefault("coverage") == "complete"
+                    && SqlEngineEvidence.IsAttributedToPostgreSql(supporting)
+                    && SqlEngineEvidence.IsAttributedToPostgreSql(surface);
                 var satisfaction = supporting is null
                     ? "missing-evidence"
                     : supportingComplete
@@ -169,6 +176,9 @@ public static partial class PostgresArchiveLinkExtractor
                 if (supporting is not null)
                 {
                     properties["supportingFactIds"] = supporting.FactId;
+                    // The supporting statement states its own engine basis, never the surface's.
+                    properties["supportingEngineFamily"] = supporting.Properties.GetValueOrDefault("engineFamily") ?? SqlEngineEvidence.Unknown;
+                    properties["supportingEngineEvidence"] = supporting.Properties.GetValueOrDefault("engineEvidence") ?? SqlEngineEvidence.UnknownEvidence;
                 }
 
                 facts.Add(FactFactory.Create(

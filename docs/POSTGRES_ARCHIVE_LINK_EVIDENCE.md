@@ -44,3 +44,13 @@ an inference rather than an attribution, and a statement that also carries
 syntax PostgreSQL rejects stays engine-unknown with `engineEvidence=conflicting`.
 The archive-link grammar is unchanged; only the unresolved engine is now
 stated on the facts instead of being implied by the rule name.
+
+A prerequisite is established only between two statements that explicit engine
+evidence attributes to PostgreSQL: the surface and its supporting statement
+must both be `declared` or `format-control`, and the supporting statement must
+have complete context coverage. A supporting statement or a surface that is
+only `inferred-distinctive-syntax` or engine-unknown is
+`reduced-static-evidence` and creates no edge, the same rule the permission
+coverage applies. Each prerequisite candidate that names a supporting statement
+also states `supportingEngineFamily` and `supportingEngineEvidence`, the engine
+basis of that statement, so support never borrows the basis of the surface.

@@ -990,36 +990,52 @@ public static class MarkdownReportWriter
             return;
         }
 
+        // The section is PostgreSQL evidence only when explicit engine evidence attributes at
+        // least one row to PostgreSQL. Engine-unknown and inferred rows are SQL evidence and say so.
+        var attributed = permissions.Concat(evidence).Any(IsAttributedToPostgreSqlEvidence);
+
         lines.Add("");
-        lines.Add("## PostgreSQL Permission Prerequisite Evidence");
+        lines.Add(attributed ? "## PostgreSQL Permission Prerequisite Evidence" : "## SQL Permission Prerequisite Evidence (engine not established)");
         lines.Add("");
         lines.Add("Static script-set evidence only. `present-in-scripts` does not mean a permission is active or sufficient. Effective access, role inheritance, object state, provider/version behavior, and execution authorization require DBA/operator validation. TraceMap does not generate or execute grants.");
 
         lines.Add("");
         lines.Add("### Explicit Permission Statements");
         lines.Add("");
-        lines.Add("| Action | Object | Capability | Context | Coverage | Rule / tier | Evidence |");
-        lines.Add("| --- | --- | --- | --- | --- | --- | --- |");
+        lines.Add("| Action | Object | Capability | Context | Engine | Coverage | Rule / tier | Evidence |");
+        lines.Add("| --- | --- | --- | --- | --- | --- | --- | --- |");
         foreach (var fact in permissions)
         {
             var span = CombinedReportHelpers.SafePath(fact.Evidence.FilePath) + $":{fact.Evidence.StartLine}-{fact.Evidence.EndLine}";
-            lines.Add($"| `{DisplayCodeValue(fact.Properties.GetValueOrDefault("actionKind") ?? "unknown")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("objectKind") ?? "unknown")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("capabilityCode") ?? "unknown-permission")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("contextRole") ?? "unknown")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("coverage") ?? "reduced")}` | `{fact.RuleId}` / `{fact.EvidenceTier}` | `{span}` |");
+            lines.Add($"| `{DisplayCodeValue(fact.Properties.GetValueOrDefault("actionKind") ?? "unknown")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("objectKind") ?? "unknown")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("capabilityCode") ?? "unknown-permission")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("contextRole") ?? "unknown")}` | {EngineBasis(fact)} | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("coverage") ?? "reduced")}` | `{fact.RuleId}` / `{fact.EvidenceTier}` | `{span}` |");
         }
 
         lines.Add("");
         lines.Add("### Operation Prerequisite Coverage");
         lines.Add("");
-        lines.Add("| Operation | Capability | Context | Status | Coverage | Owner question | Rule / tier | Evidence |");
-        lines.Add("| --- | --- | --- | --- | --- | --- | --- | --- |");
+        lines.Add("| Operation | Capability | Context | Engine | Status | Coverage | Owner question | Rule / tier | Evidence |");
+        lines.Add("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
         foreach (var fact in evidence)
         {
             var span = CombinedReportHelpers.SafePath(fact.Evidence.FilePath) + $":{fact.Evidence.StartLine}-{fact.Evidence.EndLine}";
-            lines.Add($"| `{DisplayCodeValue(fact.Properties.GetValueOrDefault("operationKind") ?? "unknown-sql-step")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("candidateCapability") ?? "unknown")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("contextRole") ?? "unknown")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("evidenceStatus") ?? "unknown")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("coverage") ?? "reduced")}` | {DisplayTableValue(fact.Properties.GetValueOrDefault("ownerQuestion") ?? "Owner validation required.")} | `{fact.RuleId}` / `{fact.EvidenceTier}` | `{span}` |");
+            lines.Add($"| `{DisplayCodeValue(fact.Properties.GetValueOrDefault("operationKind") ?? "unknown-sql-step")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("candidateCapability") ?? "unknown")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("contextRole") ?? "unknown")}` | {EngineBasis(fact)} | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("evidenceStatus") ?? "unknown")}` | `{DisplayCodeValue(fact.Properties.GetValueOrDefault("coverage") ?? "reduced")}` | {DisplayTableValue(fact.Properties.GetValueOrDefault("ownerQuestion") ?? "Owner validation required.")} | `{fact.RuleId}` / `{fact.EvidenceTier}` | `{span}` |");
         }
 
         lines.Add("");
-        lines.Add("Permission limitations: order is not a PostgreSQL state simulation; cross-file order, transactions, conditional/procedural execution, role inheritance, RLS/policies, live catalog state, and cloud IAM remain unknown unless separately validated with provenance.");
+        lines.Add("Permission limitations: order is not a PostgreSQL state simulation; cross-file order, transactions, conditional/procedural execution, role inheritance, RLS/policies, live catalog state, and cloud IAM remain unknown unless separately validated with provenance. A row reaches `present-in-scripts` only when explicit engine evidence attributes both the operation and its supporting grant to PostgreSQL.");
     }
+
+    /// <summary>The engine basis a SQL row states: its engine family over its evidence.</summary>
+    private static string EngineBasis(CodeFact fact) =>
+        $"`{DisplayCodeValue(fact.Properties.GetValueOrDefault("engineFamily") ?? "unknown")}` / `{DisplayCodeValue(fact.Properties.GetValueOrDefault("engineEvidence") ?? "unknown")}`";
+
+    /// <summary>
+    /// Explicit evidence attributes a SQL row's statement to PostgreSQL. Mirrors
+    /// <c>SqlEngineEvidence.IsAttributedToPostgreSql</c>, which is internal to Core.
+    /// </summary>
+    private static bool IsAttributedToPostgreSqlEvidence(CodeFact fact) =>
+        fact.Properties.GetValueOrDefault("engineFamily") == "postgresql"
+            && fact.Properties.GetValueOrDefault("engineEvidence") is "declared" or "format-control";
 
     private static bool IsContextTransition(CodeFact left, CodeFact right)
     {

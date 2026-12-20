@@ -277,6 +277,255 @@ public sealed class SqlEngineAttributionTests
         Assert.DoesNotContain(schema, fact => fact.FactType.StartsWith("Postgres", StringComparison.Ordinal));
     }
 
+    public static TheoryData<string, string> DialectSyntaxWithItsMarker => new()
+    {
+        // The token, bracket or clause stands where its dialect defines it.
+        { "CREATE TABLE dbo.lines (id int IDENTITY(1,1), name NVARCHAR(80), rv rowversion, ts DATETIME2(7));", "identity-column,tsql-type-token" },
+        { "CREATE TABLE dbo.t (c rowversion NOT NULL, d NVARCHAR(10) NULL, e DATETIME2(7) PRIMARY KEY);", "tsql-type-token" },
+        { "DECLARE @v NVARCHAR(50), @w rowversion;", "tsql-type-token" },
+        { "DECLARE @buffer NVARCHAR;", "tsql-type-token" },
+        { "CREATE PROCEDURE dbo.p @a NVARCHAR(200) OUTPUT AS SELECT 1;", "tsql-type-token" },
+        { "SELECT CONVERT(NVARCHAR(50), x) FROM t;", "tsql-type-token" },
+        { "SELECT CAST(x AS NVARCHAR(50)) FROM t;", "tsql-type-token" },
+        { "SELECT CAST(x AS uniqueidentifier) FROM t;", "tsql-type-token" },
+        { "SELECT TRY_CAST(f(a, b) AS datetime2) FROM t;", "tsql-type-token" },
+        { "DECLARE @x NVARCHAR = 'a';", "tsql-type-token" },
+        { "SELECT TOP 10 [Id] FROM [dbo].[Orders] WITH (NOLOCK);", "bracket-identifier,table-hint,top-clause" },
+        { "SELECT TOP @n * FROM [dbo].[Orders];", "bracket-identifier,top-clause" },
+        { "SELECT DISTINCT TOP (10) PERCENT id FROM dbo.orders;", "top-clause" },
+        { "SELECT TOP(10) * FROM dbo.orders;", "top-clause" },
+        { "DELETE TOP(10) FROM dbo.orders;", "top-clause" },
+        { "INSERT [dbo].[t] ([a]) VALUES (1);", "bracket-identifier" },
+        { "UPDATE [dbo].[t] SET [a] = 1 WHERE [b] = 2;", "bracket-identifier" },
+        { "DELETE FROM [dbo].[t] WHERE [a] = 1;", "bracket-identifier" },
+        { "CREATE INDEX [ix] ON [dbo].[t] ([a]);", "bracket-identifier" },
+        { "ALTER TABLE [dbo].[t] ADD [c] int;", "bracket-identifier" },
+        { "EXEC [dbo].[proc];", "bracket-identifier" },
+        { "USE [master];", "bracket-identifier" },
+        { "WITH [c] AS (SELECT 1 AS x) SELECT x FROM [c];", "bracket-identifier" },
+        { "CREATE TABLE m (id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB;", "auto-increment,engine-table-option" },
+        { "ALTER TABLE m ENGINE=InnoDB;", "engine-table-option" },
+        { "ALTER TABLE archive.m ENGINE=InnoDB;", "engine-table-option" },
+        { "PRAGMA table_info(t);", "pragma-call" },
+        { "SELECT * FROM sqlite_master WHERE name = pragma_table_info('t');", "pragma-call" },
+        { "CREATE TABLE o (d DATE DEFAULT SYSDATE, n NUMBER(10), v VARCHAR2(10));", "oracle-type-token" },
+        // Each Oracle token on its own, so no token hides behind another.
+        { "CREATE TABLE o (n NUMBER(10));", "oracle-type-token" },
+        { "ALTER TABLE o MODIFY n NUMBER(10,2);", "oracle-type-token" },
+        { "CREATE TABLE o (v VARCHAR2(10));", "oracle-type-token" },
+        { "CREATE TABLE o (d DATE DEFAULT SYSDATE);", "oracle-type-token" }
+    };
+
+    [Theory]
+    [MemberData(nameof(DialectSyntaxWithItsMarker))]
+    public void Conflict_markers_come_only_from_the_syntax_that_defines_them(string statement, string expected)
+    {
+        using var temp = new TempDirectory();
+        Write(temp.Path, "statement.sql", statement + "\n");
+
+        var candidate = Assert.Single(SqlExecutionContextExtractor.Extract(temp.Path, Manifest(), FileInventory.Collect(temp.Path)),
+            fact => fact.FactType == FactTypes.SqlExecutionContextCandidate);
+
+        Assert.Equal(expected, candidate.Properties["dialectMarkers"]);
+    }
+
+    public static TheoryData<string, string> NamesThatResembleDialectTokens => new()
+    {
+        // The statement, and the marker its plain PostgreSQL names would otherwise resemble.
+        { "CREATE TABLE public.orders (id int, rowversion bigint);", "tsql-type-token" },
+        { "SELECT rowversion FROM public.orders;", "tsql-type-token" },
+        { "SELECT id rowversion FROM public.orders;", "tsql-type-token" },
+        { "CREATE VIEW v AS SELECT id nvarchar FROM public.orders;", "tsql-type-token" },
+        { "CREATE TABLE o (sysdate timestamp, varchar2 text, number numeric);", "oracle-type-token" },
+        { "SELECT sysdate FROM o;", "oracle-type-token" },
+        { "CREATE TABLE t (nums int[], idx int, item int GENERATED ALWAYS AS (nums [idx]) STORED);", "bracket-identifier" },
+        { "SELECT nums[idx], nums [idx] FROM t;", "bracket-identifier" },
+        { "CREATE TABLE cars (engine text);", "engine-table-option" },
+        { "SELECT * FROM cars WHERE engine = 'v6';", "engine-table-option" },
+        { "UPDATE jobs SET engine = 'pg';", "engine-table-option" },
+        { "SELECT top FROM jobs;", "top-clause" },
+        { "UPDATE top SET y = 0;", "top-clause" },
+        { "CREATE TABLE headers (pragma text);", "pragma-call" },
+        { "SELECT pragma FROM headers;", "pragma-call" },
+        // The same tokens as PostgreSQL object names, in the clauses that follow a name.
+        { "CREATE DOMAIN rowversion AS bigint;", "tsql-type-token" },
+        { "ALTER TABLE ONLY rowversion ADD COLUMN amount numeric;", "tsql-type-token" },
+        { "CREATE INDEX nvarchar ON public.orders (id);", "tsql-type-token" },
+        { "CREATE SEQUENCE rowversion START 1;", "tsql-type-token" },
+        { "CREATE VIEW nvarchar AS SELECT 1 AS id;", "tsql-type-token" },
+        { "CREATE POLICY rowversion ON public.orders USING (true);", "tsql-type-token" },
+        { "ALTER TABLE public.orders RENAME TO nvarchar;", "tsql-type-token" },
+        { "SELECT number(x) FROM t;", "oracle-type-token" },
+        { "CREATE FUNCTION number(n numeric) RETURNS numeric;", "oracle-type-token" },
+        { "CREATE TABLE t (d timestamp DEFAULT sysdate());", "oracle-type-token" },
+        { "SELECT CAST(x AS text) FROM t;", "tsql-type-token" },
+        { "SELECT (SELECT max(y) AS nvarchar) FROM t;", "tsql-type-token" },
+        { "SELECT t.nums [i] FROM t;", "bracket-identifier" },
+        { "CREATE AGGREGATE number(base) (sfunc = numeric_add, stype = numeric);", "oracle-type-token" },
+        { "CREATE TABLE archive.engine (id int);", "engine-table-option" }
+    };
+
+    // Shapes whose markers are deliberately not read, or misread, because the same text is valid
+    // PostgreSQL. Each one is a documented limit of the marker rules, pinned here.
+    public static TheoryData<string, string> DocumentedMarkerLimits => new()
+    {
+        { "SELECT SYSDATE FROM dual;", "" },
+        { "INSERT INTO o (d) VALUES (SYSDATE);", "" },
+        { "SELECT COUNT(*) [Total] FROM dbo.orders;", "" },
+        { "SELECT top (n) FROM t;", "top-clause" }
+    };
+
+    [Theory]
+    [MemberData(nameof(DocumentedMarkerLimits))]
+    public void Documented_marker_limits_stay_as_documented(string statement, string expected)
+    {
+        using var temp = new TempDirectory();
+        Write(temp.Path, "statement.sql", statement + "\n");
+
+        var candidate = Assert.Single(SqlExecutionContextExtractor.Extract(temp.Path, Manifest(), FileInventory.Collect(temp.Path)),
+            fact => fact.FactType == FactTypes.SqlExecutionContextCandidate);
+
+        if (expected.Length == 0)
+        {
+            Assert.False(candidate.Properties.ContainsKey("dialectMarkers"), JsonSerializer.Serialize(candidate.Properties));
+        }
+        else
+        {
+            Assert.Equal(expected, candidate.Properties["dialectMarkers"]);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(NamesThatResembleDialectTokens))]
+    public void Names_that_resemble_dialect_tokens_are_not_markers(string statement, string resemblingMarker)
+    {
+        using var temp = new TempDirectory();
+        Write(temp.Path, "statement.sql", statement + "\n");
+
+        var candidate = Assert.Single(SqlExecutionContextExtractor.Extract(temp.Path, Manifest(), FileInventory.Collect(temp.Path)),
+            fact => fact.FactType == FactTypes.SqlExecutionContextCandidate);
+
+        Assert.DoesNotContain(resemblingMarker, JsonSerializer.Serialize(candidate.Properties), StringComparison.Ordinal);
+        Assert.False(candidate.Properties.ContainsKey("dialectMarkers"), JsonSerializer.Serialize(candidate.Properties));
+    }
+
+    [Theory]
+    [InlineData("directive")]
+    [InlineData("sidecar")]
+    [InlineData("pg-dump")]
+    [InlineData("snapshot-directive")]
+    public void Explicit_postgresql_evidence_survives_names_that_resemble_dialect_tokens(string source)
+    {
+        using var temp = new TempDirectory();
+        var expectedEvidence = source is "pg-dump" or "snapshot-directive" ? "format-control" : "declared";
+        var statements = NamesThatResembleDialectTokens.Select(row => (string)row[0]).ToArray();
+        for (var index = 0; index < statements.Length; index++)
+        {
+            var (sql, sidecar) = Attributed(source, statements[index]);
+            Write(temp.Path, $"case{index}.sql", sql + "\n");
+            if (sidecar is not null) Write(temp.Path, $"case{index}.sql" + SqlExecutionContextExtractor.SidecarSuffix, sidecar);
+        }
+
+        var schema = Extract(temp.Path);
+        var context = SqlExecutionContextExtractor.Extract(temp.Path, Manifest(), FileInventory.Collect(temp.Path));
+
+        // Explicit evidence is not overridden by a name that happens to equal another dialect's token:
+        // every file, statement and declaration stays PostgreSQL evidence with no conflict recorded.
+        // Whatever DDL family the extractor projects, it is projected on the PostgreSQL surface only.
+        Assert.Contains(schema, fact => fact.FactType == FactTypes.PostgresMigrationFileDeclared);
+        Assert.DoesNotContain(schema, fact => fact.RuleId.StartsWith("database.sql.", StringComparison.Ordinal));
+        Assert.DoesNotContain(schema, fact => fact.Properties.ContainsKey("dialectMarkers"));
+        Assert.DoesNotContain(schema, fact => fact.Properties.GetValueOrDefault("classification") == "EngineSyntaxConflict");
+        Assert.DoesNotContain(schema, fact => fact.Properties.GetValueOrDefault("engineFamily", "postgresql") != "postgresql");
+        Assert.DoesNotContain(schema, fact => !IsFileLevel(fact)
+            && fact.Properties.GetValueOrDefault("engineEvidence", expectedEvidence) != expectedEvidence);
+
+        // A directive or a sidecar declares the engine of every statement; a format control
+        // attributes the statement itself. Neither records a marker.
+        var declared = context.Where(fact => fact.FactType == FactTypes.SqlExecutionContextDeclared).ToArray();
+        Assert.Equal(source is "pg-dump" or "snapshot-directive" ? 0 : statements.Length, declared.Length);
+        Assert.All(declared, fact =>
+        {
+            Assert.Equal("postgresql", fact.Properties["engineFamily"]);
+            Assert.Equal("declared", fact.Properties["engineEvidence"]);
+            Assert.Equal("declared", fact.Properties["contextClassification"]);
+        });
+        var candidates = context.Where(fact => fact.FactType == FactTypes.SqlExecutionContextCandidate).ToArray();
+        Assert.Equal(statements.Length, candidates.Length);
+        Assert.All(candidates, fact => Assert.Equal(expectedEvidence == "format-control" ? "postgresql" : "unknown", fact.Properties["engineFamily"]));
+        Assert.DoesNotContain(context, fact => fact.Properties.ContainsKey("dialectMarkers"));
+        Assert.DoesNotContain(context, fact => fact.Properties.GetValueOrDefault("gapKind") == "declared-engine-syntax-conflict");
+    }
+
+    [Theory]
+    [InlineData("directive")]
+    [InlineData("sidecar")]
+    public void A_declared_wildcard_engine_cannot_conflict_with_any_syntax(string layer)
+    {
+        using var temp = new TempDirectory();
+        const string statements = "CREATE TABLE dbo.Lines (Id int IDENTITY(1,1), Name nvarchar(80));\nCREATE TABLE m (id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB;\nPRAGMA table_info(t);\n";
+        Write(temp.Path, "wildcard.sql", layer == "directive" ? WithEngine("unknown", statements) : statements);
+        if (layer == "sidecar")
+        {
+            Write(temp.Path, "wildcard.sql" + SqlExecutionContextExtractor.SidecarSuffix,
+                Sidecar(("1", "unknown"), ("2", "unknown"), ("3", "unknown")));
+        }
+        // Control: the same statements under a declared PostgreSQL engine do conflict.
+        Write(temp.Path, "postgresql.sql", WithDeclaredEngine(statements));
+
+        var schema = Extract(temp.Path);
+        var context = SqlExecutionContextExtractor.Extract(temp.Path, Manifest(), FileInventory.Collect(temp.Path));
+
+        // `engine=unknown` names no engine, so no syntax can disagree with it. The declaration
+        // is still a declaration: the statements stay engine-unknown and keep their markers.
+        // A sidecar-sourced declaration carries the sidecar as its evidence path.
+        var wildcard = context.Where(fact => fact.Evidence.FilePath.StartsWith("wildcard.sql", StringComparison.Ordinal)).ToArray();
+        var declared = wildcard.Where(fact => fact.FactType == FactTypes.SqlExecutionContextDeclared).ToArray();
+        Assert.Equal(3, declared.Length);
+        Assert.All(declared, fact =>
+        {
+            Assert.Equal("unknown", fact.Properties["engineFamily"]);
+            Assert.Equal("declared", fact.Properties["engineEvidence"]);
+            Assert.Equal("declared", fact.Properties["contextClassification"]);
+        });
+        Assert.DoesNotContain(wildcard, fact => fact.Properties.GetValueOrDefault("gapKind") == "declared-engine-syntax-conflict");
+        Assert.Equal(3, context.Count(fact => fact.Evidence.FilePath == "postgresql.sql"
+            && fact.Properties.GetValueOrDefault("gapKind") == "declared-engine-syntax-conflict"));
+
+        var wildcardSchema = schema.Where(fact => fact.Evidence.FilePath == "wildcard.sql").ToArray();
+        Assert.Contains(wildcardSchema, fact => fact.FactType == FactTypes.SqlMigrationFileDeclared);
+        Assert.DoesNotContain(wildcardSchema, fact => fact.Properties.GetValueOrDefault("classification") == "EngineSyntaxConflict");
+        Assert.DoesNotContain(wildcardSchema, fact => fact.RuleId.StartsWith("database.postgres.", StringComparison.Ordinal));
+        var lines = Assert.Single(wildcardSchema, fact => fact.FactType == FactTypes.SqlSchemaTableDeclared && fact.TargetSymbol == "dbo.lines");
+        Assert.Equal("identity-column,tsql-type-token", lines.Properties["dialectMarkers"]);
+        // The schema extractor evaluates DDL only, so the PRAGMA statement has no schema conflict.
+        Assert.Equal(2, schema.Count(fact => fact.Evidence.FilePath == "postgresql.sql"
+            && fact.Properties.GetValueOrDefault("classification") == "EngineSyntaxConflict"));
+    }
+
+    [Fact]
+    public void Contradicting_explicit_layers_never_attribute_an_engine()
+    {
+        var markers = new[] { "identity-column" };
+
+        var contradicted = SqlEngineEvidence.Assess(new SqlEngineEvidence.ExplicitEngine(SqlEngineEvidence.PostgreSQL, Valid: false), "pg-dump", markers);
+
+        Assert.Equal(SqlEngineEvidence.Unknown, contradicted.EngineFamily);
+        Assert.Equal(SqlEngineEvidence.Conflicting, contradicted.Evidence);
+        Assert.Equal(markers, contradicted.ConflictMarkers);
+        Assert.False(contradicted.IsAttributed);
+        // Controls for the weaker layers an invalid declaration must not fall through to, and
+        // for the wildcard that cannot disagree with any syntax.
+        var valid = SqlEngineEvidence.Assess(new SqlEngineEvidence.ExplicitEngine(SqlEngineEvidence.PostgreSQL, Valid: true), "pg-dump", markers);
+        Assert.Equal((SqlEngineEvidence.PostgreSQL, SqlEngineEvidence.Declared), (valid.EngineFamily, valid.Evidence));
+        Assert.True(valid.DeclaredEngineNeedsReview);
+        var format = SqlEngineEvidence.Assess(explicitEngine: null, "pg-dump", []);
+        Assert.Equal((SqlEngineEvidence.PostgreSQL, SqlEngineEvidence.FormatControl), (format.EngineFamily, format.Evidence));
+        var wildcard = SqlEngineEvidence.Assess(new SqlEngineEvidence.ExplicitEngine(SqlEngineEvidence.Unknown, Valid: true), null, markers);
+        Assert.Equal((SqlEngineEvidence.Unknown, SqlEngineEvidence.Declared), (wildcard.EngineFamily, wildcard.Evidence));
+        Assert.False(wildcard.DeclaredEngineNeedsReview);
+    }
+
     [Fact]
     public void Format_controls_attribute_postgresql_but_mixed_markers_stay_unresolved()
     {
@@ -748,6 +997,48 @@ public sealed class SqlEngineAttributionTests
         Assert.Contains(row.Properties["supportingFactIds"].Split(','), id => id == grant.FactId);
     }
 
+    [Theory]
+    [InlineData(false, false, "unknown", "reduced-operation-evidence")]
+    [InlineData(false, true, "needs-owner-review", "permission-context-unknown")]
+    [InlineData(true, false, "unknown", "reduced-operation-evidence")]
+    [InlineData(true, true, "present-in-scripts", "compatible-grant-in-scripts")]
+    public void Prerequisite_coverage_takes_only_explicit_postgresql_evidence(
+        bool grantDeclared, bool operationDeclared, string status, string reason)
+    {
+        using var temp = new TempDirectory();
+        // Roles are declared around both statements. Without an engine declaration the
+        // PostgreSQL shape of a statement is an inference, never an attribution.
+        static string Roles(bool declared) => $"-- tracemap-sql-context: {(declared ? "engine=postgresql " : string.Empty)}server=admin database=admin";
+        Write(temp.Path, "user_mapping.sql",
+            $"{Roles(grantDeclared)}\nGRANT USAGE ON FOREIGN SERVER fixture_server TO fixture_operator;\n" +
+            $"{Roles(operationDeclared)}\nCREATE USER MAPPING FOR fixture_operator SERVER fixture_server;\n");
+
+        var facts = SqlExecutionContextExtractor.Extract(temp.Path, Manifest(), FileInventory.Collect(temp.Path));
+        var grant = Assert.Single(facts, fact => fact.FactType == FactTypes.DatabasePermissionDeclared);
+        var operation = Assert.Single(facts, fact => fact.FactType == FactTypes.DatabasePrerequisiteCandidate
+            && fact.Properties.GetValueOrDefault("candidateCapability") == "usage-foreign-server");
+        var row = Assert.Single(facts, fact => fact.FactType == FactTypes.DatabasePrerequisiteEvidence
+            && fact.Properties.GetValueOrDefault("candidateCapability") == "usage-foreign-server");
+
+        // A grant or an operation that only resembles PostgreSQL cannot complete a PostgreSQL
+        // prerequisite, whatever roles were declared: distinctive syntax is an inference.
+        var grantEvidence = grantDeclared ? "declared" : "inferred-distinctive-syntax";
+        Assert.Equal("postgresql", grant.Properties["engineFamily"]);
+        Assert.Equal(grantEvidence, grant.Properties["engineEvidence"]);
+        Assert.Equal(grantDeclared ? RuleIds.DatabasePostgresPermissionStatement : RuleIds.DatabaseSqlPermissionStatement, grant.RuleId);
+        // The permission fact keeps the markers of its statement, so the inference stays visible.
+        Assert.Equal("pg-foreign-data", grant.Properties["dialectMarkers"]);
+        Assert.Equal(operationDeclared ? "complete" : "reduced", operation.Properties["coverage"]);
+        Assert.Equal("postgresql", row.Properties["engineFamily"]);
+        Assert.Equal(operationDeclared ? "declared" : "inferred-distinctive-syntax", row.Properties["engineEvidence"]);
+        Assert.Equal(status, row.Properties["evidenceStatus"]);
+        Assert.Equal(reason, row.Properties["reasonCode"]);
+        Assert.Equal(status == "present-in-scripts" ? "complete" : "reduced", row.Properties["coverage"]);
+        Assert.Equal(status != "present-in-scripts", facts.Any(fact => fact.FactType == FactTypes.AnalysisGap
+            && fact.Properties.GetValueOrDefault("gapKind") == $"{status}:usage-foreign-server"));
+        Assert.Contains(row.Properties["supportingFactIds"].Split(','), id => id == grant.FactId);
+    }
+
     [Fact]
     public async Task Design_review_projects_engine_unknown_items_with_their_engine_evidence()
     {
@@ -947,11 +1238,13 @@ public sealed class SqlEngineAttributionTests
 
     // Prefix every statement with the scoped declaration; a directive applies to the
     // statement that starts on the next line.
-    private static string WithDeclaredEngine(string sql)
+    private static string WithDeclaredEngine(string sql) => WithEngine("postgresql", sql);
+
+    private static string WithEngine(string engine, string sql)
     {
         var lines = sql.Replace("\r\n", "\n").Split('\n');
         foreach (var statement in SqlExecutionContextExtractor.SplitStatements(sql).OrderBy(statement => statement.StartLine))
-            lines[statement.StartLine - 1] = DeclaredPostgreSql + "\n" + lines[statement.StartLine - 1];
+            lines[statement.StartLine - 1] = $"-- tracemap-sql-context: engine={engine}\n" + lines[statement.StartLine - 1];
         return string.Join('\n', lines);
     }
 

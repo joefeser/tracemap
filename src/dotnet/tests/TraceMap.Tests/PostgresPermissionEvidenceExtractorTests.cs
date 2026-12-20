@@ -267,11 +267,52 @@ public sealed class PostgresPermissionEvidenceExtractorTests
         var report = MarkdownReportWriter.Build(new ScanResult(CreateManifest(), facts, FileInventory.Collect(temp.Path)));
         var catalog = File.ReadAllText(Path.Combine(FindRepoRoot(), "rules", "rule-catalog.yml"));
 
-        Assert.Contains("## PostgreSQL Permission Prerequisite Evidence", report);
+        // Nothing in this script is attributed to PostgreSQL, so the section is SQL evidence
+        // and its heading says so instead of naming an engine the facts do not state.
+        Assert.Contains("## SQL Permission Prerequisite Evidence (engine not established)", report);
+        Assert.DoesNotContain("## PostgreSQL Permission Prerequisite Evidence", report);
         Assert.Contains("does not mean a permission is active or sufficient", report);
         Assert.DoesNotContain("GRANT USAGE", report, StringComparison.Ordinal);
         foreach (var rule in new[] { RuleIds.DatabasePostgresPermissionStatement, RuleIds.DatabasePostgresPermissionPrerequisite, RuleIds.DatabasePostgresPermissionCoverage, RuleIds.DatabasePostgresPermissionGap })
             Assert.Contains($"- id: {rule}", catalog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Report_states_the_engine_basis_of_each_permission_row()
+    {
+        using var temp = new TempDirectory();
+        string Build() => MarkdownReportWriter.Build(new ScanResult(CreateManifest(), Extract(temp.Path), FileInventory.Collect(temp.Path)));
+        // A plain grant states no engine at all.
+        WriteSql(temp.Path, "unknown.sql", "GRANT SELECT ON TABLE fixture_orders TO fixture_role;\n");
+
+        // Nothing attributed to PostgreSQL: the section is SQL evidence and every row says so.
+        var unknownOnly = Build();
+        Assert.Contains("| Action | Object | Capability | Context | Engine | Coverage | Rule / tier | Evidence |", unknownOnly);
+        Assert.Contains("| Context | Engine | Status | Coverage | Owner question | Rule / tier | Evidence |", unknownOnly);
+        Assert.Contains("| `unknown` / `unknown` |", unknownOnly);
+
+        WriteSql(temp.Path, "inferred.sql", """
+            -- tracemap-sql-context: server=archive-target database=archive-data schema=archive mode=manual
+            CREATE USER MAPPING FOR fixture_role SERVER fixture_server;
+            """);
+        // A grant whose PostgreSQL shape is an inference, not an attribution.
+        WriteSql(temp.Path, "inferred_grant.sql", "-- tracemap-sql-context: server=source database=source-data schema=application mode=manual\nGRANT USAGE ON FOREIGN SERVER fixture_server TO fixture_role;\n");
+        WriteSql(temp.Path, "declared.sql", """
+            -- tracemap-sql-context: engine=postgresql server=archive-target database=archive-data schema=archive mode=manual step=user-mapping capabilities=create-user-mapping stops=secret-owner-review,verify-active-connection
+            CREATE USER MAPPING FOR fixture_role SERVER fixture_server OPTIONS (password '${FIXTURE_PASSWORD}');
+            """);
+
+        // A grant under a format control is attributed evidence as well.
+        WriteSql(temp.Path, "format.sql", "-- PostgreSQL database dump\nGRANT SELECT ON TABLE fixture_orders TO fixture_role;\n");
+
+        // One attributed row is enough for the PostgreSQL heading; every row still states its own basis.
+        var mixed = Build();
+        Assert.Contains("## PostgreSQL Permission Prerequisite Evidence", mixed);
+        Assert.Contains("| `unknown` / `unknown` |", mixed);
+        Assert.Contains("| `postgresql` / `inferred-distinctive-syntax` |", mixed);
+        Assert.Contains("| `postgresql` / `format-control` |", mixed);
+        Assert.Contains("| `postgresql` / `declared` |", mixed);
+        Assert.Contains("explicit engine evidence attributes both the operation and its supporting grant to PostgreSQL", mixed, StringComparison.Ordinal);
     }
 
     private static IReadOnlyList<CodeFact> Extract(string repoPath) =>

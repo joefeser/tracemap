@@ -2186,7 +2186,14 @@ Expected output includes `DatabaseLinkSurfaceDeclared`,
 archive-link gaps. Surfaces, prerequisite candidates, edges and gaps carry the
 `engineFamily` and `engineEvidence` of their statement: `declared` under a
 scoped context declaration, otherwise `inferred-distinctive-syntax` at best,
-never an attribution from the mechanism syntax alone. Inspect NDJSON, SQLite,
+never an attribution from the mechanism syntax alone. A prerequisite is
+`established-static-evidence` with an edge only when explicit engine evidence
+attributes both the surface and its supporting statement to PostgreSQL and the
+supporting statement has complete context coverage. In this fixture that holds
+for the declared `fdw.sql` and `logical.sql` chains; `cron.sql` and `dblink.sql`
+declare no engine, so their extension prerequisite is `reduced-static-evidence`
+with no edge. A candidate that names a supporting statement also carries
+`supportingEngineFamily` and `supportingEngineEvidence`. Inspect NDJSON, SQLite,
 Markdown, and logs for rule IDs, tiers, commit SHA, extractor version,
 coverage, limitations, supporting fact IDs, and category-only
 context/direction. Connection inputs, user-mapping values, subscription data,
@@ -2211,6 +2218,9 @@ permission gaps. The grants under a scoped `engine=postgresql` declaration use
 TO`, `ALTER DEFAULT PRIVILEGES` and role-membership statements use
 `database.sql.permission.statement.v1` with `engineFamily=unknown`. Prerequisite
 candidates, coverage rows and gaps carry the engine evidence of their operation.
+The report section is `PostgreSQL Permission Prerequisite Evidence` because the
+declared grants are attributed, and each row states its own
+`engineFamily` / `engineEvidence` in the Engine column.
 Inspect NDJSON, SQLite, Markdown, and logs for the registry version, closed
 capability/status/reason codes, supporting or contradicting fact IDs, safe
 spans, rule/tier, coverage, and limitations. Raw SQL, role/object/
@@ -2271,6 +2281,14 @@ The fixture README lists the expected surface for each file. Confirm:
 - A declared engine wins over conflicting syntax and emits
   `EngineSyntaxConflict` and `declared-engine-syntax-conflict` gaps. Under a
   format control, conflicting syntax leaves the statement engine-unknown.
+- A declared `engine=unknown` names no engine, so it emits neither conflict gap
+  whatever the syntax.
+- A conflict marker never comes from an identifier alone. Under a dump header,
+  a snapshot directive or a declaration, a column named `rowversion`, `engine`,
+  `top` or `pragma`, an array subscript with whitespace (`nums [idx]`) and a
+  bare `SELECT top FROM jobs` stay attributed with no `dialectMarkers`, while
+  `SELECT TOP 10 [Id]`, `ENGINE=InnoDB` after a table element list, a
+  statement-initial `PRAGMA` and a type in a declaration position keep theirs.
 - Portable `SELECT`, `DROP`, `GRANT`, `DELETE`, `SHOW` and `TRUNCATE` keep
   their step kinds, stop conditions, capability requirements, query hashes and
   permission identities with `engineFamily=unknown` and a

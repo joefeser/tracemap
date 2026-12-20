@@ -97,9 +97,10 @@ public static partial class PostgresSchemaMigrationExtractor
                 }
 
                 // PostgreSQL evidence and syntax PostgreSQL rejects disagree; keep the
-                // disagreement visible instead of letting either side pass silently.
+                // disagreement visible instead of letting either side pass silently. A declared
+                // wildcard engine names nothing, so it cannot disagree with any syntax.
                 if (engine.ConflictMarkers.Count > 0
-                    && (engine.Evidence == SqlEngineEvidence.Declared || engine.Evidence == SqlEngineEvidence.Conflicting))
+                    && (engine.DeclaredEngineNeedsReview || engine.Evidence == SqlEngineEvidence.Conflicting))
                 {
                     fileFacts.Add(Gap(manifest, projection.GapRuleId, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "EngineSyntaxConflict", statementHash, engine));
                 }

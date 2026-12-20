@@ -56,14 +56,13 @@ public static partial class PostgresPermissionEvidenceExtractor
                 ["capabilityCode"] = permission.CapabilityCode,
                 ["contextRole"] = ContextRole(contextFact),
                 ["coverage"] = coverage,
-                ["engineFamily"] = contextFact?.Properties.GetValueOrDefault("engineFamily") ?? SqlEngineEvidence.Unknown,
-                ["engineEvidence"] = contextFact?.Properties.GetValueOrDefault("engineEvidence") ?? SqlEngineEvidence.UnknownEvidence,
                 ["identityPrecision"] = permission.IdentityEstablished ? "opaque-object-and-role" : "unknown",
                 ["limitation"] = StatementLimitation,
                 ["objectKind"] = permission.ObjectKind,
                 ["registryVersion"] = RegistryVersion,
                 ["statementOrdinal"] = statement.Ordinal.ToString()
             };
+            SqlEngineEvidence.CopyTo(properties, contextFact);
             if (permission.ObjectIdentity is not null) properties["objectIdentity"] = permission.ObjectIdentity;
             if (permission.RoleIdentity is not null) properties["roleIdentity"] = permission.RoleIdentity;
             if (permission.LinkIdentity is not null) properties["linkIdentity"] = permission.LinkIdentity;
@@ -101,15 +100,16 @@ public static partial class PostgresPermissionEvidenceExtractor
             {
                 var identity = OperationIdentity(statement.StructuralText, stepKind, capability, archiveSurface);
                 // The registry is PostgreSQL-specific review guidance. The candidate keeps the
-                // engine basis of its operation visible and is complete only for a PostgreSQL family.
-                var engineFamily = contextFact?.Properties.GetValueOrDefault("engineFamily") ?? SqlEngineEvidence.Unknown;
+                // engine basis of its operation visible and is complete only when explicit engine
+                // evidence attributes the operation to PostgreSQL. Distinctive syntax alone is an
+                // inference and does not make a PostgreSQL prerequisite complete.
                 var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["candidateCapability"] = capability,
                     ["contextRole"] = ContextRole(contextFact),
                     ["coverage"] = contextFact?.Properties.GetValueOrDefault("coverage") == "complete"
                         && statement.LexicallyComplete
-                        && engineFamily == SqlEngineEvidence.PostgreSQL
+                        && IsAttributedToPostgreSql(contextFact)
                         ? "complete"
                         : "reduced",
                     ["limitation"] = PrerequisiteLimitation,
@@ -190,17 +190,20 @@ public static partial class PostgresPermissionEvidenceExtractor
                 && permission.Evidence.EndLine < declaration.Evidence.StartLine
                 && declaration.Evidence.EndLine < operation.Evidence.StartLine));
             var operationContext = operation.Properties.GetValueOrDefault("contextRole") ?? "unknown";
-            // A grant with an unknown engine has an unknown permission context, whatever roles
-            // were declared around it, so it can support a candidate only up to owner review.
+            // A grant needs explicit engine evidence to establish a PostgreSQL permission context.
+            // Without it the context is unknown, whatever roles were declared around it, so the
+            // grant can support a candidate only up to owner review. Distinctive syntax is an
+            // inference, not attribution.
             var permissionContextUnknown = grants.Any(permission => permission.Properties.GetValueOrDefault("contextRole") == "unknown"
-                || permission.Properties.GetValueOrDefault("engineFamily") != SqlEngineEvidence.PostgreSQL);
+                || !IsAttributedToPostgreSql(permission));
             var incompatibleContext = grants.Any(permission => operationContext != "unknown"
                 && permission.Properties.GetValueOrDefault("contextRole") is { } permissionContext
                 && permissionContext != "unknown"
                 && permissionContext != operationContext);
-            // The operation's evidence is reduced whenever its engine family is not PostgreSQL.
+            // The operation's evidence is reduced unless explicit engine evidence attributes it to
+            // PostgreSQL; an inferred or unknown engine cannot reach present-in-scripts.
             var operationReduced = operation.Properties.GetValueOrDefault("coverage") == "reduced"
-                || operation.Properties.GetValueOrDefault("engineFamily") != SqlEngineEvidence.PostgreSQL;
+                || !IsAttributedToPostgreSql(operation);
 
             var (status, reason) = OwnerReviewCapabilities.Contains(capability)
                 ? ("needs-owner-review", "capability-requires-owner-validation")
