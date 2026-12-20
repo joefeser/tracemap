@@ -132,20 +132,43 @@ def create_scan_id(
 
 
 def package_roots(repo: Path, inventory: list[FileInventoryItem]) -> list[Path]:
-    roots: set[Path] = set()
-    src = repo / "src"
-    if src.is_dir():
-        roots.add(src.resolve())
+    repo_resolved = repo.resolve()
+    init_dirs: set[Path] = set()
+    manifest_dirs: set[Path] = set()
     for item in inventory:
-        path = repo / item.relative_path
+        path = (repo_resolved / item.relative_path).resolve()
         if path.name == "__init__.py":
-            roots.add(path.parent.resolve())
-    return sorted(roots or {repo.resolve()}, key=lambda p: str(p))
+            init_dirs.add(path.parent)
+        elif path.name in {"pyproject.toml", "setup.py", "setup.cfg"}:
+            manifest_dirs.add(path.parent)
+
+    established_roots: set[Path] = set()
+    src = (repo_resolved / "src").resolve()
+    if src.is_dir() and src not in init_dirs:
+        established_roots.add(src)
+    for manifest_dir in manifest_dirs:
+        sub_src = (manifest_dir / "src").resolve()
+        if sub_src.is_dir() and sub_src not in init_dirs:
+            established_roots.add(sub_src)
+
+    roots: set[Path] = set(established_roots)
+    for pkg_dir in init_dirs:
+        top_pkg = pkg_dir
+        while top_pkg != repo_resolved and top_pkg.parent in init_dirs:
+            top_pkg = top_pkg.parent
+        candidate = top_pkg.parent if top_pkg != repo_resolved else repo_resolved
+        # Preserve PEP 420 namespace prefixes beneath an already-established source root.
+        if any(root == candidate or root in candidate.parents for root in established_roots):
+            continue
+        roots.add(candidate)
+
+    return sorted(roots or {repo_resolved}, key=lambda p: str(p))
 
 
 def module_name(path: Path, repo: Path, roots: list[Path]) -> str:
     resolved = path.resolve()
-    for root in sorted(roots, key=lambda p: len(str(p)), reverse=True):
+    repo_resolved = repo.resolve()
+    for root in sorted(roots, key=lambda p: (len(p.parts), str(p)), reverse=True):
         try:
             rel = resolved.relative_to(root)
         except ValueError:
@@ -153,10 +176,12 @@ def module_name(path: Path, repo: Path, roots: list[Path]) -> str:
         parts = list(rel.with_suffix("").parts)
         if parts and parts[-1] == "__init__":
             parts = parts[:-1]
-        return ".".join(parts)
-    rel = resolved.relative_to(repo.resolve()).with_suffix("")
+        if parts:
+            return ".".join(parts)
+        return "__init__"
+    rel = resolved.relative_to(repo_resolved).with_suffix("")
     parts = [part for part in rel.parts if part != "__init__"]
-    return ".".join(parts)
+    return ".".join(parts) if parts else "__init__"
 
 
 def _scope_roots(repo: Path, project_paths: list[str]) -> list[Path]:

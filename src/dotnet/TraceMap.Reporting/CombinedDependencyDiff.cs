@@ -285,6 +285,13 @@ public static class CombinedDependencyDiffer
             return ("C# method", csharpGeneration);
         }
 
+        const string pyPrefix = "python-adapter/";
+        if (version.StartsWith(pyPrefix, StringComparison.Ordinal)
+            && TryParseMajorMinor(version.AsSpan(pyPrefix.Length), out var pyMajor, out var pyMinor))
+        {
+            return ("Python symbol", pyMajor > 0 || pyMinor >= 3 ? 2 : 1);
+        }
+
         const string tsPrefix = "tracemap-typescript/";
         if (version.StartsWith(tsPrefix, StringComparison.Ordinal)
             && TryParseMajorMinor(version.AsSpan(tsPrefix.Length), out var tsMajor, out var tsMinor))

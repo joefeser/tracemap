@@ -38,6 +38,15 @@ public sealed class CombinedDependencyDiffTests
                 new(after, before, temp.Path, Scope: "graph")));
             await CombinedDependencyDiffer.BuildReportAsync(new(before, after, temp.Path, Scope: "sources"));
         }
+        var pyV1 = await Combined("python-adapter/0.2.0");
+        var pyV2 = await Combined("python-adapter/0.3.0");
+        var pyError = await Assert.ThrowsAsync<InvalidDataException>(() => CombinedDependencyDiffer.BuildReportAsync(
+            new(pyV1, pyV2, temp.Path, Scope: "edges", AllowIdentityMismatch: true)));
+        Assert.Contains("Python symbol identity", pyError.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotDiffReporter.BuildReportAsync(
+            new(pyV2, pyV1, temp.Path, Scope: "graph")));
+        await CombinedDependencyDiffer.BuildReportAsync(new(pyV1, pyV2, temp.Path, Scope: "sources"));
+
         var tsV1 = await Combined("tracemap-typescript/0.1.0");
         var tsV2 = await Combined("tracemap-typescript/0.2.0");
         var tsError = await Assert.ThrowsAsync<InvalidDataException>(() => CombinedDependencyDiffer.BuildReportAsync(
