@@ -52,6 +52,11 @@ Keys and values are closed. Comma separates multiple capability or stop codes.
 Ordinary comments are not declarations. A sidecar declaration has precedence;
 conflicting declarations emit a gap.
 
+A directive scopes exactly the statement whose first token is on the next line.
+A directive anywhere else, including the upper lines of a stack of directives,
+scopes nothing and is recorded as an `unattached-context-directive` gap instead
+of being ignored silently.
+
 ## Statement Inference and Engine Evidence
 
 Recognizing a statement shape does not prove the database engine. TraceMap
@@ -80,7 +85,8 @@ Every context fact carries `engineFamily` and `engineEvidence`, plus
 PostgreSQL-distinctive syntax and syntax PostgreSQL rejects, including bracketed
 identifiers, `IDENTITY(seed,increment)`, `TOP`, table hints, `GO` separators,
 `AUTO_INCREMENT`, backticks, `WITHOUT ROWID`, `PRAGMA` calls and exclusive type
-tokens. Markers never name another engine, and their absence proves nothing.
+tokens. A batch separator is a line that holds nothing but `GO`; the markers are
+read after comments and literals are removed, so `GO` inside either is text. Markers never name another engine, and their absence proves nothing.
 Common type tokens such as `int`, `varchar`, `text` or `timestamp` are never
 engine evidence. A provider package reference near a SQL file is a dependency
 hint; TraceMap does not establish which project owns a SQL file, so package

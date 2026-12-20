@@ -134,6 +134,7 @@ public static partial class SqlExecutionContextExtractor
             var (sidecarDeclarations, sidecarGaps) = LoadSidecar(repoPath, file.RelativePath, manifest);
             facts.AddRange(sidecarGaps);
             var directives = ParseDirectives(text, file.RelativePath, manifest, facts);
+            var attachedDirectiveLines = new HashSet<int>();
 
             var previousEndLine = 0;
             foreach (var statement in statements)
@@ -165,7 +166,7 @@ public static partial class SqlExecutionContextExtractor
                 }
                 // The recognized shape never proves the engine; engine evidence is resolved
                 // from explicit declarations, the file format control and observed syntax.
-                var markers = SqlEngineEvidence.Markers(statement.StructuralText, rawStatement, statement.DollarQuoted);
+                var markers = SqlEngineEvidence.Markers(statement.StructuralText, statement.DollarQuoted, statement.BatchSeparator);
                 var inferred = Classify(
                     statement.StructuralText,
                     SqlEngineEvidence.Assess(explicitEngine: null, fileFormat, markers));
@@ -174,6 +175,7 @@ public static partial class SqlExecutionContextExtractor
 
                 ContextDirective? matchingDirective = matchingDirectives.LastOrDefault();
                 ContextDeclaration? directive = matchingDirective?.Declaration;
+                attachedDirectiveLines.UnionWith(matchingDirectives.Select(item => item.Line));
                 if (matchingDirectives.Length > 1)
                 {
                     facts.Add(CreateGap(
@@ -264,6 +266,20 @@ public static partial class SqlExecutionContextExtractor
                 {
                     facts.Add(StepGap("missing-context-evidence", "reduced", effective));
                 }
+            }
+
+            // A directive scopes exactly the statement that starts on the next line. Any other
+            // directive, including the upper lines of a stack, declares intent that was not applied.
+            foreach (var directive in directives.Where(item => !attachedDirectiveLines.Contains(item.Line)))
+            {
+                facts.Add(CreateGap(
+                    manifest,
+                    file.RelativePath,
+                    directive.Line,
+                    directive.Line,
+                    0,
+                    "unattached-context-directive",
+                    "reduced"));
             }
 
             facts.AddRange(PostgresArchiveLinkExtractor.ExtractFileSurfaces(
@@ -864,7 +880,8 @@ public static partial class SqlExecutionContextExtractor
             rawStart,
             rawLength,
             lexicallyComplete,
-            dollarQuoted));
+            dollarQuoted,
+            SqlEngineEvidence.IsBatchSeparator(structural)));
     }
 
     private static int FindFirstSqlTokenLine(string text, int segmentStartLine)
@@ -1322,7 +1339,8 @@ public static partial class SqlExecutionContextExtractor
         int RawStart,
         int RawLength,
         bool LexicallyComplete,
-        bool DollarQuoted)
+        bool DollarQuoted,
+        bool BatchSeparator)
     {
         internal string Slice(string text) => text.Substring(RawStart, RawLength);
     }

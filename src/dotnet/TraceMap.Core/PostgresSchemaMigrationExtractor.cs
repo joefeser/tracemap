@@ -87,7 +87,7 @@ public static partial class PostgresSchemaMigrationExtractor
                 var engine = SqlEngineEvidence.Assess(
                     explicitEngine,
                     snapshotFormat,
-                    SqlEngineEvidence.Markers(structural, statement.Slice(text), statement.DollarQuoted));
+                    SqlEngineEvidence.Markers(structural, statement.DollarQuoted, statement.BatchSeparator));
                 var projection = engine.IsAttributed ? Projection.PostgreSQL : Projection.Neutral;
                 if (!statement.LexicallyComplete || !HasBalancedParentheses(structural))
                 {
@@ -812,7 +812,8 @@ public static partial class PostgresSchemaMigrationExtractor
             ("classification", classification),
             ("statementOrdinal", ordinal.ToString()),
             ("coverageLabel", "reduced-static-evidence"),
-            ("limitations", engine?.IsAttributed == false ? NeutralLimitation : Limitation));
+            // The limitation names the surface the gap belongs to, also when no engine was assessed.
+            ("limitations", gapRuleId == RuleIds.DatabaseSqlSchemaMigrationGap ? NeutralLimitation : Limitation));
         return FactFactory.Create(manifest, FactTypes.AnalysisGap, gapRuleId, EvidenceTiers.Tier4Unknown,
             new EvidenceSpan(path, start, end, snippetHash, nameof(PostgresSchemaMigrationExtractor), ScannerVersions.PostgresSchemaMigrationExtractor),
             properties: engine is null

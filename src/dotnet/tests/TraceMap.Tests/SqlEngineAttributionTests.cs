@@ -434,6 +434,59 @@ public sealed class SqlEngineAttributionTests
     }
 
     [Fact]
+    public void A_directive_that_scopes_no_statement_is_reported_not_ignored()
+    {
+        using var temp = new TempDirectory();
+        // A directive applies only to the statement that starts on the next line: a blank line
+        // detaches the first one, and in a stack only the bottom line reaches the statement.
+        Write(temp.Path, "detached.sql", $"{DeclaredPostgreSql}\n\nCREATE TABLE a (id int);\n");
+        Write(temp.Path, "stacked.sql", $"{DeclaredPostgreSql}\n{DeclaredPostgreSql.Replace("postgresql", "unknown", StringComparison.Ordinal)}\nCREATE TABLE b (id int);\n");
+
+        var schema = Extract(temp.Path);
+        var context = SqlExecutionContextExtractor.Extract(temp.Path, Manifest(), FileInventory.Collect(temp.Path));
+
+        Assert.Equal(FactTypes.SqlSchemaTableDeclared, Assert.Single(schema, fact => (fact.FactType is FactTypes.SqlSchemaTableDeclared or FactTypes.PostgresSchemaTableDeclared) && fact.TargetSymbol == "a").FactType);
+        // The adjacent line declared an explicit unknown, so the statement is declared and unknown.
+        var bTable = Assert.Single(schema, fact => (fact.FactType is FactTypes.SqlSchemaTableDeclared or FactTypes.PostgresSchemaTableDeclared) && fact.TargetSymbol == "b");
+        Assert.Equal(FactTypes.SqlSchemaTableDeclared, bTable.FactType);
+        Assert.Equal("unknown", bTable.Properties["engineFamily"]);
+        Assert.Equal("declared", bTable.Properties["engineEvidence"]);
+        var unattached = context.Where(fact => fact.Properties.GetValueOrDefault("gapKind") == "unattached-context-directive").ToArray();
+        Assert.Equal(2, unattached.Length);
+        Assert.Equal(1, Assert.Single(unattached, fact => fact.Evidence.FilePath == "detached.sql").Evidence.StartLine);
+        // The upper line of the stack declared PostgreSQL and reached nothing; say so.
+        var stacked = Assert.Single(unattached, fact => fact.Evidence.FilePath == "stacked.sql");
+        Assert.Equal(1, stacked.Evidence.StartLine);
+        Assert.Equal(RuleIds.DatabaseSqlContextGap, stacked.RuleId);
+        Assert.Equal(EvidenceTiers.Tier4Unknown, stacked.EvidenceTier);
+        Assert.Equal("reduced", stacked.Properties["coverage"]);
+    }
+
+    [Fact]
+    public void A_batch_separator_marker_comes_only_from_sql_structure()
+    {
+        using var temp = new TempDirectory();
+        // GO inside a block comment or a literal is text, not a batch separator.
+        Write(temp.Path, "commented.sql", "-- PostgreSQL database dump\nCREATE TABLE a (id int /* multi\nGO\nline */);\nSELECT 'line\nGO\nline' AS note;\n");
+        // A line that holds nothing but GO is a batch separator PostgreSQL does not accept.
+        Write(temp.Path, "separator.sql", "-- PostgreSQL database dump\nCREATE TABLE b (id int);\nGO\nSELECT 1;\n");
+
+        var schema = Extract(temp.Path);
+        var context = SqlExecutionContextExtractor.Extract(temp.Path, Manifest(), FileInventory.Collect(temp.Path));
+
+        var commented = schema.Where(fact => fact.Evidence.FilePath == "commented.sql").ToArray();
+        Assert.Equal("format-control", Assert.Single(commented, fact => fact.FactType == FactTypes.PostgresSchemaTableDeclared).Properties["engineEvidence"]);
+        Assert.DoesNotContain(commented, fact => fact.Properties.GetValueOrDefault("classification") == "EngineSyntaxConflict");
+        Assert.DoesNotContain(context, fact => fact.Evidence.FilePath == "commented.sql" && fact.Properties.GetValueOrDefault("dialectMarkers")?.Contains("go-batch-separator", StringComparison.Ordinal) == true);
+
+        var separator = Assert.Single(context, fact => fact.FactType == FactTypes.SqlExecutionContextCandidate && fact.Evidence.FilePath == "separator.sql" && fact.Evidence.StartLine == 3);
+        Assert.Equal("go-batch-separator", separator.Properties["dialectMarkers"]);
+        Assert.Equal("unknown", separator.Properties["engineFamily"]);
+        Assert.Equal("conflicting", separator.Properties["engineEvidence"]);
+        Assert.Equal("postgresql", Assert.Single(context, fact => fact.FactType == FactTypes.SqlExecutionContextCandidate && fact.Evidence.FilePath == "separator.sql" && fact.Evidence.StartLine == 2).Properties["engineFamily"]);
+    }
+
+    [Fact]
     public void Portable_statement_kinds_keep_safety_evidence_without_an_engine()
     {
         using var temp = new TempDirectory();

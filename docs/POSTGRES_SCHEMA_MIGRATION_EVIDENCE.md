@@ -48,8 +48,9 @@ evidence under the neutral surface and never becomes a PostgreSQL claim.
 - **Markers do not name engines.** `dialectMarkers` lists categorical codes for
   observed PostgreSQL-distinctive syntax and for syntax PostgreSQL rejects:
   bracketed identifiers, `IDENTITY(seed,increment)`, `TOP`, table hints, `GO`
-  separators, `AUTO_INCREMENT`, backticks, `WITHOUT ROWID`, `PRAGMA` calls and
-  exclusive type tokens. Markers do not identify another engine, and their
+  batch separators (a line that holds nothing but `GO`, read after comments and
+  literals are removed), `AUTO_INCREMENT`, backticks, `WITHOUT ROWID`, `PRAGMA`
+  calls and exclusive type tokens. Markers do not identify another engine, and their
   absence proves nothing. Common type tokens such as `int`, `varchar`, `text`,
   `bigint` or `timestamp` are never engine evidence.
 - **Dependency hints do not attribute.** A provider package reference near a
@@ -139,7 +140,11 @@ PostgreSQL surface. The same statement yields the same identity, operation,
 span and statement hash as before, but a file without a scoped declaration or
 a format control now produces `Sql*` facts under
 `database.sql.schema-migration.v1` instead of `Postgres*` facts. Every fact
-gains `engineFamily` and `engineEvidence`. The file hash formula is unchanged.
+gains `engineFamily` and `engineEvidence`. The file hash formula is unchanged,
+but fact IDs are not: the fact ID covers a fact's properties, so the new engine
+properties give every fact of these extractors a new ID. Join across versions on
+rule ID, fact type, file path, span, target symbol and statement hash, not on
+fact ID.
 `sql-execution-context/0.2.0` stops assigning `postgresql` to recognized
 portable shapes and adds `engineEvidence`, `dialectMarkers` and the
 `declared-engine-syntax-conflict` gap. `postgres-permission-evidence/0.2.0`

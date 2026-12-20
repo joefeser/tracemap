@@ -105,13 +105,13 @@ internal static partial class SqlEngineEvidence
     /// arise from SQL structure. Markers never name an engine; conflict markers are syntax that
     /// PostgreSQL rejects, and their absence proves nothing about the engine.
     /// </summary>
-    internal static IReadOnlyList<string> Markers(string structural, string raw, bool dollarQuoted)
+    internal static IReadOnlyList<string> Markers(string structural, bool dollarQuoted, bool batchSeparator)
     {
         var markers = new SortedSet<string>(StringComparer.Ordinal);
         if (dollarQuoted) markers.Add("pg-dollar-quote");
         if (structural.Contains("::", StringComparison.Ordinal)) markers.Add("pg-cast-operator");
         if (structural.Contains('`')) markers.Add("backtick-identifier");
-        if (GoBatchSeparator().IsMatch(raw)) markers.Add("go-batch-separator");
+        if (batchSeparator) markers.Add("go-batch-separator");
         Add(markers, structural, PgEnumType(), "pg-enum-type");
         Add(markers, structural, PgExtension(), "pg-extension");
         Add(markers, structural, PgForeignData(), "pg-foreign-data");
@@ -132,6 +132,13 @@ internal static partial class SqlEngineEvidence
         Add(markers, structural, OracleTypeToken(), "oracle-type-token");
         return markers.ToArray();
     }
+
+    /// <summary>
+    /// A batch separator is a line that holds nothing but GO. It is tested on the masked text of a
+    /// statement before whitespace is collapsed, where comments and literals are already removed
+    /// and line breaks are kept, so a GO inside a comment or a literal is not a separator.
+    /// </summary>
+    internal static bool IsBatchSeparator(string maskedLinePreservingText) => GoBatchSeparator().IsMatch(maskedLinePreservingText);
 
     internal static bool IsPostgreSqlMarker(string marker) => marker.StartsWith("pg-", StringComparison.Ordinal);
 
