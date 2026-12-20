@@ -534,9 +534,13 @@ public sealed class PackageUpgradeImpactTests
             null,
             name,
             "PackageManifest",
-            new EvidenceSpan(file, 5, 5, null, "TestExtractor", "test-extractor/1.0.0"),
+            group == "PackageReference"
+                ? new EvidenceSpan(file, 5, 5, null, "ProjectFileExtractor", ScannerVersions.ProjectFileExtractor)
+                : new EvidenceSpan(file, 5, 5, null, "TestExtractor", "test-extractor/1.0.0"),
             new SortedDictionary<string, string>(StringComparer.Ordinal)
             {
+                ["operation"] = "Include",
+                ["declarationEligibility"] = "declared",
                 ["dependencyGroup"] = group,
                 ["ecosystem"] = ecosystem,
                 ["manifestKind"] = file.EndsWith(".json", StringComparison.Ordinal) ? "package.json" : "csproj",

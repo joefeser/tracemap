@@ -5,6 +5,15 @@ namespace TraceMap.Core;
 
 public static partial class ProjectFileReader
 {
+    // Do not infer operation from historical row shape. A version bump needs explicit reader qualification.
+    public static bool IsUnqualifiedProjectReference(string factType, string ruleId, string? extractorVersion,
+        IReadOnlyDictionary<string, string> properties) =>
+        factType == FactTypes.PackageReferenced && ruleId == RuleIds.ProjectFile
+        && properties.GetValueOrDefault("dependencyGroup") == "PackageReference"
+        && (extractorVersion != "project-file/0.5.0"
+            || properties.GetValueOrDefault("operation") != "Include"
+            || properties.GetValueOrDefault("declarationEligibility") != "declared");
+
     // A project owns its own operation stream, including occurrences in shared props.
     // Read only inventory paths. Never expand expressions, evaluate guards or load SDKs.
     private sealed class DeclarationReader(string root, FileInventoryItem project, HashSet<string> paths)

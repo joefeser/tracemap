@@ -1,3 +1,7 @@
+using TraceMap.Combine;
+using TraceMap.Reduction;
+using TraceMap.Reporting;
+using TraceMap.Storage;
 using TraceMap.Core;
 
 namespace TraceMap.Tests;
@@ -13,7 +17,7 @@ public sealed class NuGetDeclarationTests
     [Theory]
     [InlineData("csproj")]
     [InlineData("vbproj")]
-    public void Legacy_consumer_sees_only_surviving_includes(string extension)
+    public async Task Legacy_consumer_sees_only_surviving_includes(string extension)
     {
         using var temp = new TempDirectory();
         File.WriteAllText(Path.Combine(temp.Path, $"App.{extension}"), """
@@ -50,6 +54,45 @@ public sealed class NuGetDeclarationTests
         Assert.Equal("all", n.Properties["includeAssets"]);
         Assert.Equal(6, scan.Facts.Count(f => f.FactType == "NuGetPackageOperation"));
         Assert.Equal(scan.Facts.Select(f => f.FactId), Scan(temp.Path).Facts.Select(f => f.FactId));
+        var index = Path.Combine(temp.Path, "index.sqlite");
+        SqliteIndexWriter.Write(index, scan.Manifest, scan.Facts);
+        var delta = Path.Combine(temp.Path, "delta.json");
+        File.WriteAllText(delta, """
+            {"version":"package-delta.v1","changes":[
+            {"id":"a","packageName":"Npgsql","ecosystem":"nuget","changeType":"updated"},
+            {"id":"b","packageName":"Orphan","ecosystem":"nuget","changeType":"updated"},
+            {"id":"c","packageName":"Microsoft.Data.Sqlite","ecosystem":"nuget","changeType":"updated"}]}
+            """);
+        var result = await PackageUpgradeImpactReporter.WriteAsync(new PackageImpactOptions(index, delta, Path.Combine(temp.Path, "out")));
+        var finding = Assert.Single(result.Report.Findings);
+        Assert.Equal("Npgsql", finding.PackageName);
+        Assert.Null(finding.ObservedVersion);
+        Assert.Contains(finding.Metadata, p => p.Key == "versionOverride" && p.Value == "3.0");
+        var legacy = Path.Combine(temp.Path, "legacy.sqlite");
+        var historical = scan.Manifest with { ScanId = "legacy", RepoName = "legacy", CommitSha = new string('a', 40),
+            AnalysisLevel = "Level1SemanticAnalysis", BuildStatus = "Succeeded", KnownGaps = [] };
+        var oldProperties = n.Properties.Where(p => p.Key is not ("operation" or "declarationEligibility"))
+            .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        var old = FactFactory.Create(historical, FactTypes.PackageReferenced, RuleIds.ProjectFile, EvidenceTiers.Tier2Structural,
+            n.Evidence with { ExtractorVersion = "project-file/0.4.2" }, targetSymbol: "Npgsql", properties: oldProperties);
+        SqliteIndexWriter.Write(legacy, historical, [old]);
+        var combined = Path.Combine(temp.Path, "combined.sqlite");
+        await CombinedIndexBuilder.CombineAsync(new CombineOptions([index, legacy], combined, ["current", "legacy"]));
+        var mixed = await PackageUpgradeImpactReporter.WriteAsync(new PackageImpactOptions(combined, delta, Path.Combine(temp.Path, "mixed")));
+        Assert.Equal("current", Assert.Single(mixed.Report.Findings).SourceLabel);
+        Assert.Contains(mixed.Report.Gaps, g => g.SourceLabel == "legacy" && g.Message.Contains("Rescan", StringComparison.Ordinal));
+
+        var contract = Path.Combine(temp.Path, "contract.json");
+        File.WriteAllText(contract, """
+            {"version":"contract-delta-v2","contract":"Test","changes":[
+            {"id":"a","kind":"package","changeType":"removed","reference":{"packageName":"Npgsql","ecosystem":"nuget"}},
+            {"id":"b","kind":"dependency-surface","changeType":"changed","reference":{"surfaceKind":"package-config","packageName":"Npgsql","ecosystem":"nuget"}}]}
+            """);
+        var prior = await ContractDeltaReducer.ReduceAsync(new ReduceOptions(legacy, contract, Path.Combine(temp.Path, "prior")));
+        Assert.All(prior.Report.Findings, f => Assert.Equal(ImpactClassifications.NoEvidenceReducedCoverage, f.Classification));
+        var reduced = await ContractDeltaReducer.ReduceAsync(new ReduceOptions(combined, contract, Path.Combine(temp.Path, "reduce")));
+        Assert.All(reduced.Report.Findings, f => Assert.Equal("current", Assert.Single(f.Evidence, e => e.FactType == FactTypes.PackageReferenced).SourceLabel));
+        Assert.Contains(reduced.Report.Gaps, g => g.Message.Contains("Rescan", StringComparison.Ordinal));
     }
 
     [Fact]

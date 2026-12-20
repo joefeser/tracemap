@@ -5935,6 +5935,7 @@ rules:
       - ImpactFinding
       - ContractDeltaImpactGap
     limitations:
+      - Project-file PackageReference rows require project-file/0.5.0 with operation Include and declarationEligibility declared. Unqualified historical rows require rescanning and reduce NuGet evidence coverage. A displayed version override is descriptive only and conveys no edit authority.
       - Findings describe deterministic static evidence, not runtime reachability, traffic, or business impact.
       - Endpoint, package, SQL, schema, and dependency-surface matches are limited to indexed static facts.
       - Algorithm 2.1 applies package.upgrade.impact.v1 report 1.2 identity rules to package and package-config references. Unresolved identities and manifest gaps prevent a clean absence claim. Generic symbol comparisons are unchanged.
@@ -7128,6 +7129,7 @@ rules:
     limitations:
       - Report 1.2 matches only known ecosystems. NuGet and npm preserve punctuation and ignore case. Python ignores case and collapses runs of dots, underscores and hyphens to one hyphen. Maven and Gradle require exact case-sensitive group and artifact segments. Swift uses ordinal names. Maven type and classifier remain unverified.
       - Missing or unsupported requested ecosystems and incomplete coordinates require review. Different explicit ecosystems never match. A package manager alone cannot prove ecosystem. Matching preserves declaration spelling and safe extractor versions when available.
+      - Project-file PackageReference rows require project-file/0.5.0 with operation Include and declarationEligibility declared. Unqualified historical rows require rescanning and reduce NuGet evidence coverage. A displayed version override is descriptive only and conveys no edit authority.
       - Package impact report version 1.1 identifies the source-attributed coverage-gap projection; identical warnings across sources retain separate source/scan/commit identities. The delta input and rule IDs remain v1.
       - Build-output freshness gaps retain at most 256 sorted unique supporting fact IDs in JSON and eight in Markdown, with explicit supportingFactIdsOmittedCount in JSON and an omitted-ID count in Markdown.
       - Package findings are static package declaration evidence only and do not prove package restore, installed versions, transitive dependency resolution, runtime loading, deployment, or API compatibility.

@@ -186,7 +186,9 @@ public static class PackageUpgradeImpactReporter
         var read = await ReadIndexAsync(connection, cancellationToken);
         var selectedSources = ApplySourceFilter(read.Sources, options.Source);
         var selectedSourceIds = selectedSources.Select(source => source.SourceIndexId).ToHashSet(StringComparer.Ordinal);
+        var unqualified = read.Facts.Where(IsUnqualifiedProjectReference).Select(f => f.SourceIndexId).ToHashSet(StringComparer.Ordinal);
         var packages = read.Facts.Where(fact => fact.FactType == FactTypes.PackageReferenced
+                && !IsUnqualifiedProjectReference(fact)
                 && !PackageDecisionCorrelationReporter.IsBuildOutputPackage(fact) && selectedSourceIds.Contains(fact.SourceIndexId))
             .ToDictionary(fact => fact.CombinedFactId, StringComparer.Ordinal);
         var surfaces = CombinedDependencyReporter.BuildSurfaces(packages.Values.ToArray())
@@ -216,6 +218,8 @@ public static class PackageUpgradeImpactReporter
                 .Where(gap => gap.SourceIndexId == source.SourceIndexId || string.Equals(gap.SourceLabel, source.Label, StringComparison.Ordinal))
                 .Select(gap => $"{gap.Category}: {gap.Example}")
                 .ToArray())
+                .Concat(unqualified.Contains(source.SourceIndexId)
+                    ? new[] { "Unqualified NuGet project references excluded. Rescan to establish declaration operations." } : [])
                 .Concat(buildOutputFactsBySource.ContainsKey(source.SourceIndexId)
                     ? new[] { "Build-output package evidence has unknown freshness and is excluded from current-source impact findings." } : [])
                 .Distinct(StringComparer.Ordinal)
@@ -248,7 +252,9 @@ public static class PackageUpgradeImpactReporter
                     break;
                 }
 
-                findings.Add(ToFinding(change, surface, packages[surface.CombinedFactId].ExtractorVersion));
+                var package = packages[surface.CombinedFactId];
+                findings.Add(ToFinding(change, surface, package.ExtractorVersion,
+                    SafeVersion(package.Properties.GetValueOrDefault("versionOverride"), out _)));
             }
 
             if (!matched)
@@ -485,7 +491,10 @@ public static class PackageUpgradeImpactReporter
         return facts;
     }
 
-    private static PackageImpactFinding ToFinding(PackageImpactChange change, CombinedDependencySurfaceRow surface, string? extractorVersion)
+    private static bool IsUnqualifiedProjectReference(CombinedFactRow fact) =>
+        ProjectFileReader.IsUnqualifiedProjectReference(fact.FactType, fact.RuleId, fact.ExtractorVersion, fact.Properties);
+
+    private static PackageImpactFinding ToFinding(PackageImpactChange change, CombinedDependencySurfaceRow surface, string? extractorVersion, string? versionOverride)
     {
         return new PackageImpactFinding(
             $"package-impact:{CombinedReportHelpers.Hash($"{change.Id}:{surface.CombinedFactId}", 24)}",
@@ -517,6 +526,7 @@ public static class PackageUpgradeImpactReporter
             surface.RedactionReason,
             CombinedReportHelpers.SortedMetadata([
                 Pair("extractorVersion", PackageDeltaIdentity.SafeExtractorVersion(extractorVersion)),
+                Pair("versionOverride", versionOverride),
                 Pair("packageManager", surface.PackageManager),
                 Pair("manifestKind", surface.ManifestKind),
                 Pair("dependencyScope", surface.DependencyScope),
@@ -688,6 +698,8 @@ public static class PackageUpgradeImpactReporter
             {
                 var requested = VersionRange(finding);
                 var observed = finding.ObservedVersion ?? finding.VersionHash ?? finding.ObservedVersionHash ?? "n/a";
+                if (finding.Metadata.FirstOrDefault(pair => pair.Key == "versionOverride").Value is { } versionOverride)
+                    observed += $" (declared override {versionOverride}, effective version unknown)";
                 builder.AppendLine($"| {Cell(finding.PackageName)} | {Cell($"{finding.ChangeType} {requested}")} | {Cell(finding.SourceLabel)} | {Cell($"{finding.Classification} {finding.EvidenceTier}")} | {Cell(observed)} | {Cell($"{finding.FilePath}:{finding.StartLine}-{finding.EndLine}")} | {Cell($"{finding.RuleId}; evidence {finding.EvidenceRuleId}")} |");
             }
 

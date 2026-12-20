@@ -438,6 +438,14 @@ public static class ContractDeltaReducer
         var selectedChanges = SelectChanges(input.Changes, options, out var ignoredSelectors).ToArray();
         var gaps = new List<ContractDeltaImpactGap>();
         gaps.AddRange(BuildCoverageGaps(index, input.Changes.Count));
+        if (selectedChanges.Any(IsPackageChange))
+        {
+            foreach (var label in index.Facts.Where(f => f.UnqualifiedDeclaration)
+                         .Select(f => f.SourceLabel ?? "default").Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+                gaps.Add(new ContractDeltaImpactGap($"gap:nuget-declarations:{Hash(label, 16)}", "UnqualifiedDeclaration",
+                    null, label, RuleIds.ContractDeltaImpact, EvidenceTiers.Tier4Unknown, ImpactClassifications.UnknownAnalysisGap,
+                    "Unqualified NuGet project references excluded. Rescan to establish declaration operations.", []));
+        }
         gaps.AddRange(ignoredSelectors.Select((message, indexValue) => new ContractDeltaImpactGap(
             $"gap:selector:{Hash($"{indexValue}:{message}", 16)}",
             "IgnoredSelector",
@@ -1101,7 +1109,9 @@ public static class ContractDeltaReducer
         if (matchedItems.Length == 0)
         {
             var noEvidenceClassification = unresolvedPackage || (index.HasKnownGaps && IsPackageChange(change))
-                ? ImpactClassifications.UnknownAnalysisGap : NoEvidenceClassification(index, isCombined);
+                ? ImpactClassifications.UnknownAnalysisGap : IsPackageChange(change) && index.Facts.Any(f => f.UnqualifiedDeclaration)
+                    ? isCombined ? ImpactClassifications.UnknownAnalysisGap : ImpactClassifications.NoEvidenceReducedCoverage
+                    : NoEvidenceClassification(index, isCombined);
             var coverageEvidence = BuildNoMatchEvidence(index, change, options, noEvidenceClassification);
             return BuildFinding(input, change, noEvidenceClassification,
                 unresolvedPackage ? "Missing or unsupported package ecosystem or incomplete package coordinate requires review."
@@ -1358,6 +1368,9 @@ public static class ContractDeltaReducer
 
     private static EvidenceMatch MatchFact(NormalizedChange change, IndexedFact fact)
     {
+        if (fact.UnqualifiedDeclaration || fact.FactType == FactTypes.NuGetPackageOperation)
+            return EvidenceMatch.None;
+
         if (fact.FactType is FactTypes.FrameworkMigrationDeclared or FactTypes.FrameworkMigrationOperationCandidate
             || fact.RuleId == RuleIds.DatabaseFrameworkMigrationGap
             || fact.RuleId is RuleIds.CSharpRazorSemanticModelBinding or RuleIds.CSharpRazorSemanticModelBindingGap
@@ -2901,6 +2914,8 @@ public static class ContractDeltaReducer
         string? ScanId,
         string? ExtractorVersion = null)
     {
+        public bool UnqualifiedDeclaration => ProjectFileReader.IsUnqualifiedProjectReference(FactType, RuleId, ExtractorVersion, Properties);
+
         public IEnumerable<string> MemberCandidates
         {
             get
