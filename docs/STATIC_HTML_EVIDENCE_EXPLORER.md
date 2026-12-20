@@ -60,7 +60,7 @@ packets fail closed as unsupported input rather than being partially rendered.
 
 The `impact-report.json` reader accepts only `contract-delta-impact-single` or
 `contract-delta-impact-combined` version `2.0` output produced by
-`contract-delta-fact-match/2.0`. It preserves the reducer's closed
+`contract-delta-fact-match/2.0` or `contract-delta-fact-match/2.1`. It preserves the reducer's closed
 classification, confidence, rule ID, evidence tier, coverage, scanner version,
 commit SHA, safe file span, supporting fact identities, and explicit gaps. It
 does not run a reducer or infer impact. Finding/change labels, reasons,

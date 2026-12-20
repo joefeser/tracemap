@@ -132,7 +132,7 @@ public sealed record PackageImpactGap(
 
 public static class PackageUpgradeImpactReporter
 {
-    private const string Version = "1.1";
+    private const string Version = "1.2";
     private const string DeltaVersion = "package-delta.v1";
     private const string RuleId = "package.upgrade.impact.v1";
     private const int MarkdownRowLimit = 200;
@@ -151,7 +151,8 @@ public static class PackageUpgradeImpactReporter
         "Package upgrade findings are static package declaration evidence only. They do not prove package restore, installed versions, transitive dependency resolution, runtime loading, deployment, or API compatibility.",
         "Version values are descriptive and safely rendered or hashed. TraceMap does not interpret semantic versioning or compatibility.",
         "Missing package evidence under reduced coverage is an analysis gap, not proof that a package is absent.",
-        "Exact package-name matching can miss aliases, relocated packages, shaded dependencies, generated manifests, imported build files, and dynamically declared dependencies.",
+        PackageDeltaIdentity.Limitation,
+        "Package-name matching can miss aliases, relocated packages, shaded dependencies, generated manifests, imported build files, and dynamically declared dependencies.",
         "No vulnerability database, registry, changelog, license, LLM, embedding, vector, or prompt-based analysis is used."
     ];
 
@@ -185,11 +186,14 @@ public static class PackageUpgradeImpactReporter
         var read = await ReadIndexAsync(connection, cancellationToken);
         var selectedSources = ApplySourceFilter(read.Sources, options.Source);
         var selectedSourceIds = selectedSources.Select(source => source.SourceIndexId).ToHashSet(StringComparer.Ordinal);
-        var surfaces = CombinedDependencyReporter.BuildSurfaces(read.Facts.Where(fact => !PackageDecisionCorrelationReporter.IsBuildOutputPackage(fact)).ToArray())
+        var unqualified = read.Facts.Where(IsUnqualifiedProjectReference).Select(f => f.SourceIndexId).ToHashSet(StringComparer.Ordinal);
+        var packages = read.Facts.Where(fact => fact.FactType == FactTypes.PackageReferenced
+                && !IsUnqualifiedProjectReference(fact)
+                && !PackageDecisionCorrelationReporter.IsBuildOutputPackage(fact) && selectedSourceIds.Contains(fact.SourceIndexId))
+            .ToDictionary(fact => fact.CombinedFactId, StringComparer.Ordinal);
+        var surfaces = CombinedDependencyReporter.BuildSurfaces(packages.Values.ToArray())
             .Where(surface => surface.SurfaceKind == "package-config")
-            .Where(surface => surface.FactType == FactTypes.PackageReferenced)
-            .Where(surface => !string.IsNullOrWhiteSpace(surface.PackageName))
-            .Where(surface => selectedSourceIds.Contains(surface.SourceIndexId))
+            .Select(surface => surface with { Ecosystem = PackageDeltaIdentity.Ecosystem(packages[surface.CombinedFactId].Properties) })
             .OrderBy(surface => surface.SourceLabel, StringComparer.Ordinal)
             .ThenBy(surface => surface.PackageName ?? surface.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(surface => surface.FilePath, StringComparer.Ordinal)
@@ -197,7 +201,10 @@ public static class PackageUpgradeImpactReporter
             .ToArray();
 
         var selectedChanges = delta.Changes
-            .Where(change => MatchesSelector(change.PackageName, options.Package))
+            .Where(change => string.IsNullOrWhiteSpace(options.Package)
+                || (!PackageDeltaIdentity.IsComplete(change.Ecosystem, change.PackageName)
+                    && string.Equals(change.PackageName, options.Package, StringComparison.OrdinalIgnoreCase))
+                || PackageDeltaIdentity.Compare(change.Ecosystem, options.Package, change.Ecosystem, change.PackageName) == PackageComparison.Equal)
             .Where(change => MatchesSelector(change.Ecosystem, options.Ecosystem))
             .OrderBy(change => change.PackageName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(change => change.Ecosystem ?? string.Empty, StringComparer.OrdinalIgnoreCase)
@@ -213,6 +220,8 @@ public static class PackageUpgradeImpactReporter
                 .Where(gap => gap.SourceIndexId == source.SourceIndexId || string.Equals(gap.SourceLabel, source.Label, StringComparison.Ordinal))
                 .Select(gap => $"{gap.Category}: {gap.Example}")
                 .ToArray())
+                .Concat(unqualified.Contains(source.SourceIndexId)
+                    ? new[] { "Unqualified NuGet project references excluded. Rescan to establish declaration operations." } : [])
                 .Concat(buildOutputFactsBySource.ContainsKey(source.SourceIndexId)
                     ? new[] { "Build-output package evidence has unknown freshness and is excluded from current-source impact findings." } : [])
                 .Distinct(StringComparer.Ordinal)
@@ -229,30 +238,29 @@ public static class PackageUpgradeImpactReporter
 
         foreach (var change in selectedChanges)
         {
-            var matches = surfaces
-                .Where(surface => PackageMatches(surface, change))
-                .OrderBy(surface => surface.SourceLabel, StringComparer.Ordinal)
-                .ThenBy(surface => surface.PackageName ?? surface.DisplayName, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(surface => surface.FilePath, StringComparer.Ordinal)
-                .ThenBy(surface => surface.StartLine)
-                .ToArray();
-
-            if (matches.Length == 0)
+            var unresolved = !PackageDeltaIdentity.IsComplete(change.Ecosystem, change.PackageName);
+            var matched = false;
+            foreach (var surface in surfaces)
             {
-                AddGap(gaps, options.MaxGaps, ref gapCapReached, NoMatchGap(change, read, selectedSources, reducedCoverage));
-                continue;
-            }
+                var comparison = PackageDeltaIdentity.Compare(change.Ecosystem, change.PackageName, surface.Ecosystem, surface.PackageName);
+                unresolved |= comparison == PackageComparison.Unresolved;
+                if (comparison != PackageComparison.Equal)
+                    continue;
 
-            foreach (var surface in matches)
-            {
+                matched = true;
                 if (findings.Count >= options.MaxFindings)
                 {
                     findingCapReached = true;
                     break;
                 }
 
-                findings.Add(ToFinding(change, surface));
+                var package = packages[surface.CombinedFactId];
+                findings.Add(ToFinding(change, surface, package.ExtractorVersion,
+                    SafeVersion(package.Properties.GetValueOrDefault("versionOverride"), out _)));
             }
+
+            if (!matched)
+                AddGap(gaps, options.MaxGaps, ref gapCapReached, NoMatchGap(change, read, selectedSources, reducedCoverage, unresolved));
         }
 
         foreach (var item in coverageWarnings)
@@ -260,7 +268,7 @@ public static class PackageUpgradeImpactReporter
             AddGap(gaps, options.MaxGaps, ref gapCapReached, CoverageGap(item.Warning, item.Source) with { SupportingFactIds = item.FactIds.Ids, SupportingFactIdsOmittedCount = item.FactIds.OmittedCount });
         }
 
-        var reportCoverage = reducedCoverage || gapCapReached || findingCapReached ? "ReducedCoverage" : "FullEvidenceAvailable";
+        var reportCoverage = reducedCoverage || gaps.Any(gap => gap.Classification == "UnknownAnalysisGap") || gapCapReached || findingCapReached ? "ReducedCoverage" : "FullEvidenceAvailable";
         var report = new PackageImpactDocument(
             Version,
             reportCoverage,
@@ -436,7 +444,8 @@ public static class PackageUpgradeImpactReporter
     private static async Task<IReadOnlyList<CombinedFactRow>> ReadSingleFactsAsync(SqliteConnection connection, CombinedReportSource source, CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = """
+        var hasVersion = await CombinedDependencyReporter.ColumnExistsAsync(connection, "facts", "extractor_version", cancellationToken);
+        command.CommandText = $"""
             select fact_id,
                    scan_id,
                    repo,
@@ -450,7 +459,8 @@ public static class PackageUpgradeImpactReporter
                    file_path,
                    start_line,
                    end_line,
-                   properties_json
+                   properties_json,
+                   {(hasVersion ? "extractor_version" : "null")}
             from facts
             order by file_path, start_line, fact_type, fact_id;
             """;
@@ -476,13 +486,17 @@ public static class PackageUpgradeImpactReporter
                 reader.GetString(10),
                 reader.GetInt32(11),
                 reader.GetInt32(12),
-                ParseProperties(reader.GetString(13))));
+                ParseProperties(reader.GetString(13)),
+                reader.IsDBNull(14) ? null : reader.GetString(14)));
         }
 
         return facts;
     }
 
-    private static PackageImpactFinding ToFinding(PackageImpactChange change, CombinedDependencySurfaceRow surface)
+    private static bool IsUnqualifiedProjectReference(CombinedFactRow fact) =>
+        ProjectFileReader.IsUnqualifiedProjectReference(fact.FactType, fact.RuleId, fact.ExtractorVersion, fact.Properties);
+
+    private static PackageImpactFinding ToFinding(PackageImpactChange change, CombinedDependencySurfaceRow surface, string? extractorVersion, string? versionOverride)
     {
         return new PackageImpactFinding(
             $"package-impact:{CombinedReportHelpers.Hash($"{change.Id}:{surface.CombinedFactId}", 24)}",
@@ -513,6 +527,8 @@ public static class PackageUpgradeImpactReporter
             surface.VersionHash,
             surface.RedactionReason,
             CombinedReportHelpers.SortedMetadata([
+                Pair("extractorVersion", PackageDeltaIdentity.SafeExtractorVersion(extractorVersion)),
+                Pair("versionOverride", versionOverride),
                 Pair("packageManager", surface.PackageManager),
                 Pair("manifestKind", surface.ManifestKind),
                 Pair("dependencyScope", surface.DependencyScope),
@@ -528,12 +544,15 @@ public static class PackageUpgradeImpactReporter
         PackageImpactChange change,
         PackageIndexReadResult read,
         IReadOnlyList<CombinedReportSource> selectedSources,
-        bool reducedCoverage)
+        bool reducedCoverage,
+        bool unresolved)
     {
         var source = selectedSources.OrderBy(item => item.Label, StringComparer.Ordinal).FirstOrDefault()
             ?? read.Sources.OrderBy(item => item.Label, StringComparer.Ordinal).FirstOrDefault();
-        var classification = reducedCoverage ? "UnknownAnalysisGap" : "NoStaticPackageEvidence";
-        var message = reducedCoverage
+        var classification = reducedCoverage || unresolved ? "UnknownAnalysisGap" : "NoStaticPackageEvidence";
+        var message = unresolved
+            ? $"Missing or unsupported package ecosystem or incomplete coordinate for {change.PackageName} requires review."
+            : reducedCoverage
             ? $"No matching package evidence for {change.PackageName}; selected coverage is reduced."
             : $"No matching static package declaration evidence for {change.PackageName}.";
         return new PackageImpactGap(
@@ -541,7 +560,7 @@ public static class PackageUpgradeImpactReporter
             classification,
             message,
             RuleId,
-            reducedCoverage ? EvidenceTiers.Tier4Unknown : EvidenceTiers.Tier2Structural,
+            reducedCoverage || unresolved ? EvidenceTiers.Tier4Unknown : EvidenceTiers.Tier2Structural,
             change.Id,
             change.PackageName,
             change.Ecosystem,
@@ -595,19 +614,6 @@ public static class PackageUpgradeImpactReporter
         }
 
         return filtered;
-    }
-
-    private static bool PackageMatches(CombinedDependencySurfaceRow surface, PackageImpactChange change)
-    {
-        if (string.IsNullOrWhiteSpace(surface.PackageName)
-            || !string.Equals(surface.PackageName, change.PackageName, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        return string.IsNullOrWhiteSpace(change.Ecosystem)
-            || (!string.IsNullOrWhiteSpace(surface.Ecosystem)
-                && string.Equals(surface.Ecosystem, change.Ecosystem, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool MatchesSelector(string? value, string? selector)
@@ -694,6 +700,8 @@ public static class PackageUpgradeImpactReporter
             {
                 var requested = VersionRange(finding);
                 var observed = finding.ObservedVersion ?? finding.VersionHash ?? finding.ObservedVersionHash ?? "n/a";
+                if (finding.Metadata.FirstOrDefault(pair => pair.Key == "versionOverride").Value is { } versionOverride)
+                    observed += $" (declared override {versionOverride}, effective version unknown)";
                 builder.AppendLine($"| {Cell(finding.PackageName)} | {Cell($"{finding.ChangeType} {requested}")} | {Cell(finding.SourceLabel)} | {Cell($"{finding.Classification} {finding.EvidenceTier}")} | {Cell(observed)} | {Cell($"{finding.FilePath}:{finding.StartLine}-{finding.EndLine}")} | {Cell($"{finding.RuleId}; evidence {finding.EvidenceRuleId}")} |");
             }
 

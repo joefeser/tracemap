@@ -18,7 +18,12 @@ public sealed record PackageReferenceInfo(
     string DependencyScope,
     string? TargetFramework,
     string? VersionOverride = null,
-    int? EndLine = null); // span end when the value rides a child element on a later line
+    int? EndLine = null)
+{
+    internal string? Origin { get; init; }
+    internal string? Reason { get; set; }
+    internal Dictionary<string, string> Metadata { get; } = new(StringComparer.Ordinal);
+}
 
 public sealed record NuGetLockfileEntry(
     string LockfilePath,
@@ -99,7 +104,7 @@ public sealed record CentralPackageVersionInfo(
     int Line,
     int EndLine); // span covers the item opening through the value element when they differ
 
-public static class ProjectFileReader
+public static partial class ProjectFileReader
 {
     public const int MaxProducerProjectBytes = 1024 * 1024;
     public const int MaxProducerReferences = 256;
@@ -125,16 +130,16 @@ public static class ProjectFileReader
     }
 
     public static IReadOnlyList<PackageReferenceInfo> ReadPackageReferences(string repoPath, IEnumerable<FileInventoryItem> inventory)
+        => ReadPackageSites(repoPath, inventory.ToArray()).Where(item => item.Reason is null).ToArray();
+
+    internal static IReadOnlyList<PackageReferenceInfo> ReadPackageSites(string repoPath, IReadOnlyList<FileInventoryItem> inventory)
     {
         var results = new List<PackageReferenceInfo>();
+        var paths = inventory.Where(item => item.Kind is "MSBuildProps" or "MSBuildTargets")
+            .Select(item => item.RelativePath).ToHashSet(StringComparer.Ordinal);
+        var foldedPaths = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var project in inventory.Where(item => item.Kind is "Project" or "VisualBasicProject"))
-        {
-            var fullPath = Path.Combine(repoPath, project.RelativePath);
-            results.AddRange(ReadPackageReferencesFromProject(
-                fullPath,
-                project.RelativePath,
-                project.Kind == "VisualBasicProject" ? "vbproj" : "csproj"));
-        }
+            results.AddRange(new DeclarationReader(repoPath, project, paths, foldedPaths).Read());
 
         foreach (var packagesConfig in inventory.Where(item => item.Kind == "PackagesConfig"))
         {
@@ -1112,40 +1117,6 @@ public static class ProjectFileReader
             }
 
             yield return (value, GetLine(element));
-        }
-    }
-
-    private static IEnumerable<PackageReferenceInfo> ReadPackageReferencesFromProject(string fullPath, string relativePath, string manifestKind)
-    {
-        if (!TryLoadXml(fullPath, out var document))
-        {
-            yield break;
-        }
-
-        foreach (var element in document.Descendants().Where(element => element.Name.LocalName == "PackageReference"))
-        {
-            var packageName = AttributeValue(element, "Include") ?? AttributeValue(element, "Update");
-            if (string.IsNullOrWhiteSpace(packageName))
-            {
-                continue;
-            }
-
-            var version = AttributeValue(element, "Version")
-                ?? element.Elements().FirstOrDefault(child => child.Name.LocalName == "Version")?.Value.Trim();
-            var overrideElement = element.Elements().FirstOrDefault(child => child.Name.LocalName == "VersionOverride");
-            var versionOverride = AttributeValue(element, "VersionOverride") ?? overrideElement?.Value.Trim();
-            var endLine = overrideElement is not null ? Math.Max(GetLine(element), GetLine(overrideElement)) : (int?)null;
-            yield return new PackageReferenceInfo(
-                relativePath,
-                packageName,
-                version,
-                GetLine(element),
-                manifestKind,
-                "PackageReference",
-                "runtime",
-                null,
-                versionOverride,
-                endLine);
         }
     }
 

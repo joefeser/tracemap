@@ -1,5 +1,7 @@
+using System.Text.Json;
 using TraceMap.Cli;
 using TraceMap.Core;
+using TraceMap.Storage;
 
 namespace TraceMap.Tests;
 
@@ -117,11 +119,17 @@ public sealed class CliTests
         Assert.True(File.Exists(Path.Combine(outputPath, "report.md")));
         Assert.True(File.Exists(Path.Combine(outputPath, "logs", "analyzer.log")));
         var facts = await File.ReadAllTextAsync(Path.Combine(outputPath, "facts.ndjson"));
-        Assert.Contains("\"factType\":\"PackageReferenced\"", facts);
-        Assert.Contains("\"surfaceKind\":\"package-config\"", facts);
-        Assert.Contains("\"ecosystem\":\"nuget\"", facts);
-        Assert.Contains("\"packageName\":\"Example.Package\"", facts);
-        Assert.Contains("\"dependencyScope\":\"runtime\"", facts);
+        var package = Assert.Single(facts.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonSerializer.Deserialize<CodeFact>(line, JsonOptions.StableLine)!),
+            fact => fact.FactType == FactTypes.PackageReferenced);
+        Assert.Equal("package-config", package.Properties["surfaceKind"]);
+        Assert.Equal("nuget", package.Properties["ecosystem"]);
+        Assert.Equal("Example.Package", package.Properties["packageName"]);
+        Assert.Equal("Include", package.Properties["operation"]);
+        Assert.Equal("declared", package.Properties["declarationEligibility"]);
+        Assert.Equal("unknown", package.Properties["dependencyScope"]);
+        Assert.Equal("unknown", package.Properties["effectiveVersionStatus"]);
+        Assert.Equal("unknown", package.Properties["editAuthority"]);
         Assert.Contains("\"factType\":\"SqlFileDeclared\"", facts);
         Assert.Contains("\"analysisLevel\": \"Level1SemanticAnalysisReduced\"", await File.ReadAllTextAsync(Path.Combine(outputPath, "scan-manifest.json")));
         Assert.Equal(string.Empty, error.ToString());

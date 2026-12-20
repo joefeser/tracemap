@@ -146,11 +146,14 @@ public sealed class ContractDeltaImpactV2Tests
                 FactTypes.PackageReferenced,
                 RuleIds.ProjectFile,
                 EvidenceTiers.Tier2Structural,
-                new EvidenceSpan("Api.csproj", 5, 5, null, "test", "test/1.0"),
+                new EvidenceSpan("Api.csproj", 5, 5, null, "ProjectFileExtractor", ScannerVersions.ProjectFileExtractor),
                 properties: new SortedDictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["ecosystem"] = "nuget",
                     ["manifestKind"] = "csproj",
+                    ["dependencyGroup"] = "PackageReference",
+                    ["operation"] = "Include",
+                    ["declarationEligibility"] = "declared",
                     ["packageName"] = "Newtonsoft.Json",
                     ["surfaceKind"] = "package-config"
                 }),

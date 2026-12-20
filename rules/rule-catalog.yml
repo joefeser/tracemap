@@ -814,7 +814,7 @@ rules:
       - reducer compatibility limitation
     limitations:
       - Projected impact wording is copied only from existing reducer classifications and rule-backed evidence; the explorer does not infer impact, risk, runtime reachability, execution, production behavior, business effect, release safety, or complete dependency coverage.
-      - The reader supports contract-delta-impact-single and contract-delta-impact-combined version 2.0 with contract-delta-fact-match version 2.0 only; SQL impact, combined-change-impact, package, route-flow, and other reducer families remain unsupported.
+      - The reader supports contract-delta-impact-single and contract-delta-impact-combined version 2.0 with contract-delta-fact-match versions 2.0 and 2.1 only; SQL impact, combined-change-impact, package, route-flow, and other reducer families remain unsupported.
       - Full, Reduced, and Partial reducer coverage remain distinct; Partial includes bounded truncation and never becomes full explorer coverage.
       - Finding elements, reasons, warnings, references, source labels, scan IDs, evidence symbols and metadata, gap kinds and messages, and free-text upstream limitations are omitted rather than rendered.
       - Finding, fact, source-index, and gap identities are projected as stable explorer-local hashes; repository paths use the existing public-safe path policy while commit SHA, scanner version, rule ID, tier, and spans remain provenance.
@@ -4523,12 +4523,17 @@ rules:
       - ProjectDeclared
       - TargetFrameworkDeclared
       - PackageReferenced
+      - NuGetPackageOperation
       - CentralPackageVersionDeclared
       - PackageProduced
       - AnalysisGap
     limitations:
       - XML files that cannot be parsed are still inventoried but do not emit project metadata facts.
       - Conditional MSBuild properties are not evaluated in Milestone 1.
+      - project-file/0.5.0 restricts csproj and vbproj PackageReferenced to surviving literal PackageReference Include declarations (operation=Include, declarationEligibility=declared). ProjectPath identifies the owning project, evidence identifies the declaring file. Scope, target applicability, effective version and edit authority remain unknown. Older project-file rows lack operation provenance and need rescanning. packages.config, central pins and resolved dependencies retain separate groups.
+      - NuGetPackageOperation rows are audit evidence only (declarationEligibility=unqualified). Zero-based operationOrder distinguishes occurrences within each project. Literal lists split before ordinal case-insensitive removal. Update never introduces an item. Asset-filtering Updates and uncertain removals can disqualify earlier Includes. PrivateAssets alone does not disqualify a local declaration. Conditional metadata, guards, global references, dynamic or escaped identities, exclusions and unsupported imports reduce coverage. Guards record categories only. No property, configuration or TFM evaluation.
+      - PackageReference item and metadata names are case-insensitive. Include, Update and Remove attributes must be spelled exactly. Item definition defaults and explicit directory import switches or path overrides prevent qualification. Only bounded literal numeric package versions with optional prerelease or build suffixes are projected on these operations. Unsupported values, including ranges and expressions, are unknown and omitted without hashing.
+      - The static import model reads nearest Directory.Build.props, Directory.Packages.props and Directory.Build.targets for SDK projects and literal relative imports of inventoried props or targets. It cannot establish SDK behavior, custom search paths, external imports or final ordering. The reader limits each XML input to 1 MiB and each project to 64 imported files and 8192 package operations. Unresolved or repeated imports prevent unconditional declaration claims.
       - PackageReferenced facts are static project-file or packages.config declarations and do not prove NuGet restore, resolved transitive dependencies, runtime loading, or deployment.
       - packages.lock.json rows are checked-in lockfile metadata only; the direct/transitive relation comes from the lockfile's own type field and never from package presence alone.
       - NuGet packages.lock.json carries no registry artifact digest; its contentHash is package-content metadata and is never emitted as artifactDigest, so exact-artifact matching is unavailable for NuGet evidence.
@@ -5931,8 +5936,11 @@ rules:
       - ImpactFinding
       - ContractDeltaImpactGap
     limitations:
+      - Project-file PackageReference rows require project-file/0.5.0 with operation Include and declarationEligibility declared. Unqualified historical rows require rescanning and reduce NuGet evidence coverage. A displayed version override is descriptive only and conveys no edit authority.
       - Findings describe deterministic static evidence, not runtime reachability, traffic, or business impact.
       - Endpoint, package, SQL, schema, and dependency-surface matches are limited to indexed static facts.
+      - Unkeyed analysis gaps cannot identify a package. Build-output package rows are excluded from declaration matches and reported as unknown freshness per selected source with up to ten supporting fact IDs.
+      - Algorithm 2.1 applies package.upgrade.impact.v1 report 1.2 identity rules to package and package-config references. Unresolved identities and manifest gaps prevent a clean absence claim. Generic symbol comparisons are unchanged.
       - Generic, high fan-out, name-only, and syntax/text matches are review-sensitive.
       - NoEvidence and NoImpactEvidence classifications are coverage-relative and depend on scan identity, commit SHA, build status, and known gaps.
       - Raw SQL, literal values, connection strings, URLs, local absolute paths, and source snippets are not rendered in public reports.
@@ -7121,13 +7129,16 @@ rules:
       - PackageImpactFinding
       - PackageImpactGap
     limitations:
+      - Report 1.2 matches only known ecosystems. NuGet and npm preserve punctuation and ignore case. Python ignores case and collapses runs of dots, underscores and hyphens to one hyphen. Maven and Gradle require exact case-sensitive group and artifact segments. Swift uses ordinal names. Maven type and classifier remain unverified.
+      - Missing or unsupported requested ecosystems and incomplete coordinates require review. Different explicit ecosystems never match. A package manager alone cannot prove ecosystem. Matching preserves declaration spelling and safe extractor versions when available.
+      - Project-file PackageReference rows require project-file/0.5.0 with operation Include and declarationEligibility declared. Unqualified historical rows require rescanning and reduce NuGet evidence coverage. A displayed version override is descriptive only and conveys no edit authority.
       - Package impact report version 1.1 identifies the source-attributed coverage-gap projection; identical warnings across sources retain separate source/scan/commit identities. The delta input and rule IDs remain v1.
       - Build-output freshness gaps retain at most 256 sorted unique supporting fact IDs in JSON and eight in Markdown, with explicit supportingFactIdsOmittedCount in JSON and an omitted-ID count in Markdown.
       - Package findings are static package declaration evidence only and do not prove package restore, installed versions, transitive dependency resolution, runtime loading, deployment, or API compatibility.
       - Lockfile, import/usage, and package-call evidence is adapter-dependent and is only included when deterministic package identity facts with documented limitations exist.
       - Version values are descriptive and safely rendered or hashed; TraceMap does not interpret semantic versioning, changelog impact, or compatibility.
       - Missing package evidence under reduced coverage is an analysis gap, not proof that a package is absent.
-      - Exact package-name matching can miss aliases, relocated packages, shaded dependencies, generated manifests, imported build files, and dynamically declared dependencies.
+      - Package-name matching can miss aliases, relocated packages, shaded dependencies, generated manifests, imported build files, and dynamically declared dependencies.
       - No vulnerability database, registry, changelog, license, LLM, embedding, vector, or prompt-based analysis is used.
 
   - id: package.decision.record.v1
