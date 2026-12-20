@@ -304,6 +304,115 @@ public sealed class SqlBatchSeparatorSplitterTests
             && fact.Evidence.StartLine == 4);
     }
 
+    [Fact]
+    public void Multiline_bracketed_identifiers_with_escaped_brackets_never_split_on_go_or_shift_sidecars()
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "011_multiline_brackets.sql", """
+            SELECT [first
+            GO
+            last];
+            SELECT [a]]b;c
+            GO
+            d] FROM [dbo].[t];
+            CREATE TABLE after_brackets (id int);
+            """);
+        WriteSql(temp.Path, "011_multiline_brackets.sql" + SqlExecutionContextExtractor.SidecarSuffix, """
+            {
+              "schemaVersion": "sql-execution-context/v1",
+              "steps": [
+                { "statementOrdinal": 3, "engineFamily": "postgresql", "serverRole": "source", "databaseRole": "source-data" }
+              ]
+            }
+            """);
+
+        var manifest = CreateManifest();
+        var inventory = FileInventory.Collect(temp.Path);
+        var statements = SqlExecutionContextExtractor.SplitStatements(File.ReadAllText(Path.Combine(temp.Path, "011_multiline_brackets.sql")));
+        var context = SqlExecutionContextExtractor.Extract(temp.Path, manifest, inventory);
+        var schema = PostgresSchemaMigrationExtractor.Extract(temp.Path, manifest, inventory);
+
+        Assert.Equal(3, statements.Count);
+        Assert.Equal([1, 2, 3], statements.Select(s => s.Ordinal).ToArray());
+        Assert.Equal([1, 4, 7], statements.Select(s => s.StartLine).ToArray());
+        Assert.Equal([3, 6, 7], statements.Select(s => s.EndLine).ToArray());
+        Assert.All(statements, s => Assert.False(s.BatchSeparator));
+
+        var candidates = context.Where(fact => fact.FactType == FactTypes.SqlExecutionContextCandidate).ToArray();
+        Assert.Equal(3, candidates.Length);
+        Assert.DoesNotContain(candidates, fact => fact.Properties.GetValueOrDefault("dialectMarkers")?.Contains("go-batch-separator", StringComparison.Ordinal) == true);
+        Assert.DoesNotContain(context, fact => fact.Properties.GetValueOrDefault("gapKind") is "ambiguous-context-sidecar-ordinal" or "unattached-context-sidecar-step");
+
+        // Sidecar ordinal 3 stays cleanly bound to CREATE TABLE after_brackets.
+        Assert.Single(schema, fact => fact.FactType == FactTypes.PostgresSchemaTableDeclared && fact.TargetSymbol == "after_brackets");
+    }
+
+    [Fact]
+    public void Nested_block_comments_never_split_on_go_or_activate_inner_directives()
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "012_nested_comments.sql", """
+            SELECT 1 /* outer /* inner */
+            -- tracemap-sql-context: engine=postgresql server=admin database=admin
+            GO
+            still outer */;
+            /* outer /* inner */
+            -- PostgreSQL database dump
+            still outer */
+            CREATE TABLE after_nested (id int);
+            /* c1 /* c2 */ */ GO -- valid separator after closed nested comment
+            CREATE TABLE after_closed_nested_go (id int);
+            """);
+
+        var manifest = CreateManifest();
+        var inventory = FileInventory.Collect(temp.Path);
+        var statements = SqlExecutionContextExtractor.SplitStatements(File.ReadAllText(Path.Combine(temp.Path, "012_nested_comments.sql")));
+        var context = SqlExecutionContextExtractor.Extract(temp.Path, manifest, inventory);
+        var schema = PostgresSchemaMigrationExtractor.Extract(temp.Path, manifest, inventory);
+
+        Assert.Equal(3, statements.Count);
+        Assert.Equal([1, 8, 10], statements.Select(s => s.StartLine).ToArray());
+        Assert.Equal([4, 8, 10], statements.Select(s => s.EndLine).ToArray());
+        Assert.False(statements[0].BatchSeparator);
+        Assert.False(statements[1].BatchSeparator);
+        Assert.True(statements[2].BatchSeparator);
+
+        // Neither the directive nor the dump header inside nested block comments became active.
+        Assert.DoesNotContain(context, fact => fact.FactType == FactTypes.SqlExecutionContextDeclared);
+        Assert.DoesNotContain(schema, fact => fact.FactType == FactTypes.PostgresSchemaSnapshotDeclared);
+        Assert.DoesNotContain(schema, fact => fact.FactType.StartsWith("Postgres", StringComparison.Ordinal));
+        Assert.Equal(
+            ["after_closed_nested_go", "after_nested"],
+            schema.Where(fact => fact.FactType == FactTypes.SqlSchemaTableDeclared)
+                .Select(fact => fact.TargetSymbol ?? string.Empty)
+                .Order(StringComparer.Ordinal)
+                .ToArray());
+    }
+
+    [Fact]
+    public void Postgres_nested_array_subscripts_do_not_trap_bracket_identifier_state()
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "013_nested_subscripts.sql", """
+            SELECT matrix[idx[1]] FROM grids;
+            CREATE TABLE after_matrix (id int, tags text[]);
+            GO
+            SELECT [col
+            GO
+            name] FROM [dbo].[t]
+            GO
+            """);
+
+        var statements = SqlExecutionContextExtractor.SplitStatements(File.ReadAllText(Path.Combine(temp.Path, "013_nested_subscripts.sql")));
+        Assert.Equal(3, statements.Count);
+        Assert.Equal([1, 2, 4], statements.Select(s => s.StartLine).ToArray());
+        Assert.Equal([1, 2, 6], statements.Select(s => s.EndLine).ToArray());
+        Assert.False(statements[0].BatchSeparator);
+        Assert.False(statements[1].BatchSeparator);
+        Assert.True(statements[2].BatchSeparator);
+        Assert.Contains("CREATE TABLE after_matrix", statements[1].StructuralText, StringComparison.Ordinal);
+    }
+
     private static void WriteSql(string directory, string name, string text)
     {
         Directory.CreateDirectory(directory);
