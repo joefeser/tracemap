@@ -998,8 +998,7 @@ public static class PackageDecisionCorrelationReporter
 
     internal static bool IsBuildOutputPackage(CombinedFactRow fact) =>
         fact.FactType == FactTypes.PackageReferenced &&
-        (fact.Properties.GetValueOrDefault("evidenceSource") == "build-output"
-            || fact.Properties.GetValueOrDefault("manifestKind") == "deps.json");
+        PackageDeltaIdentity.IsBuildOutput(fact.Properties);
 
     private static CombinedFactRow? ProjectSwiftLockfileEvidence(CombinedFactRow fact)
     {

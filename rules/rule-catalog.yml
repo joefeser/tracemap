@@ -5938,6 +5938,7 @@ rules:
       - Project-file PackageReference rows require project-file/0.5.0 with operation Include and declarationEligibility declared. Unqualified historical rows require rescanning and reduce NuGet evidence coverage. A displayed version override is descriptive only and conveys no edit authority.
       - Findings describe deterministic static evidence, not runtime reachability, traffic, or business impact.
       - Endpoint, package, SQL, schema, and dependency-surface matches are limited to indexed static facts.
+      - Unkeyed analysis gaps cannot identify a package. Build-output package rows are excluded from declaration matches and reported as unknown freshness per selected source with up to ten supporting fact IDs.
       - Algorithm 2.1 applies package.upgrade.impact.v1 report 1.2 identity rules to package and package-config references. Unresolved identities and manifest gaps prevent a clean absence claim. Generic symbol comparisons are unchanged.
       - Generic, high fan-out, name-only, and syntax/text matches are review-sensitive.
       - NoEvidence and NoImpactEvidence classifications are coverage-relative and depend on scan identity, commit SHA, build status, and known gaps.

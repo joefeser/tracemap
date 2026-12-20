@@ -12,6 +12,76 @@ namespace TraceMap.Tests;
 public sealed class PackageUpgradeImpactTests
 {
     [Theory]
+    [InlineData("evidenceSource", "build-output")]
+    [InlineData("manifestKind", "deps.json")]
+    public async Task Contract_package_changes_exclude_build_output_with_unknown_freshness(string key, string value)
+    {
+        using var temp = new TempDirectory();
+        var manifest = Manifest("api", "historic/1");
+        var index = Path.Combine(temp.Path, "index.sqlite");
+        var contract = Path.Combine(temp.Path, "contract.json");
+        var fact = PackageFact(manifest, "A.B", "nuget", "bin/App.deps.json", "direct", "1");
+        var properties = new Dictionary<string, string>(fact.Properties) { [key] = value };
+        SqliteIndexWriter.Write(index, manifest, [fact with { Properties = properties }]);
+        await File.WriteAllTextAsync(contract, """
+            {"version":"contract-delta-v2","contract":"test","changes":[
+              {"id":"p","kind":"package","changeType":"removed","reference":{"ecosystem":"nuget","packageName":"a.b"}},
+              {"id":"s","kind":"dependency-surface","changeType":"removed","reference":{"surfaceKind":"package-config","ecosystem":"nuget","surfaceName":"a.b"}}
+            ]}
+            """);
+        var result = await ContractDeltaReducer.ReduceAsync(new ReduceOptions(index, contract, temp.Path));
+        Assert.Equal(2, result.Report.Findings.Count);
+        Assert.All(result.Report.Findings, finding =>
+        {
+            Assert.Equal("UnknownAnalysisGap", finding.Classification);
+            Assert.Equal(FactTypes.RepoScanned, Assert.Single(finding.Evidence).FactType);
+        });
+        var gap = Assert.Single(result.Report.Gaps);
+        Assert.Equal("BuildOutputFreshnessUnknown", gap.GapKind);
+        Assert.Equal(fact.FactId, Assert.Single(gap.SupportingFactIds));
+    }
+
+    [Theory]
+    [InlineData("nuget-declaration-modification", "Unrelated")]
+    [InlineData("partial", "AB")]
+    public async Task Unkeyed_gaps_cannot_match_package_identity(string gapKind, string name)
+    {
+        using var temp = new TempDirectory();
+        var manifest = Manifest("api", "historic/1", knownGaps: [gapKind]);
+        var index = Path.Combine(temp.Path, "index.sqlite");
+        var contract = Path.Combine(temp.Path, "contract.json");
+        var declaration = PackageFact(manifest, "A.B", "nuget", "Api.csproj", "direct", "1");
+        var gap = declaration with
+        {
+            FactId = "unkeyed", FactType = FactTypes.AnalysisGap, EvidenceTier = EvidenceTiers.Tier4Unknown,
+            Properties = new Dictionary<string, string> { ["gapKind"] = gapKind }
+        };
+        var keyed = gap with
+        {
+            FactId = "keyed", Properties = new Dictionary<string, string> { ["packageName"] = "A.B", ["ecosystem"] = "nuget" }
+        };
+        SqliteIndexWriter.Write(index, manifest, [gap, keyed, declaration]);
+        await File.WriteAllTextAsync(contract, $$"""
+            {"version":"contract-delta-v2","contract":"test","changes":[
+              {"id":"p","kind":"package","changeType":"removed","reference":{"ecosystem":"nuget","packageName":"{{name}}"} },
+              {"id":"s","kind":"dependency-surface","changeType":"removed","reference":{"surfaceKind":"package-config","ecosystem":"nuget","surfaceName":"{{name}}"} },
+              {"id":"exact","kind":"package","changeType":"removed","reference":{"ecosystem":"nuget","packageName":"a.b"} }
+            ]}
+            """);
+        var result = await ContractDeltaReducer.ReduceAsync(new ReduceOptions(index, contract, temp.Path));
+        Assert.Equal(3, result.Report.Findings.Count);
+        foreach (var finding in result.Report.Findings)
+        {
+            Assert.Equal("UnknownAnalysisGap", finding.Classification);
+            Assert.DoesNotContain(finding.Evidence, row => row.FactId == "unkeyed");
+            if (finding.ChangeId == "exact")
+                Assert.Contains(finding.Evidence, row => row.FactId == "keyed");
+            else
+                Assert.Equal(FactTypes.RepoScanned, Assert.Single(finding.Evidence).FactType);
+        }
+    }
+
+    [Theory]
     [InlineData("nuget", "A.B", "a.b", "AB", "A-B", "A_B")]
     [InlineData("python", "foo__bar", "Foo.Bar", "foobar", "foo__bars", "foo")]
     [InlineData("python", "foo__bar", "foo-bar", "fooBar", "foo.bar.ext", "bar")]

@@ -445,6 +445,18 @@ public static class ContractDeltaReducer
                 gaps.Add(new ContractDeltaImpactGap($"gap:nuget-declarations:{Hash(label, 16)}", "UnqualifiedDeclaration",
                     null, label, RuleIds.ContractDeltaImpact, EvidenceTiers.Tier4Unknown, ImpactClassifications.UnknownAnalysisGap,
                     "Unqualified NuGet project references excluded. Rescan to establish declaration operations.", []));
+            var buildOutputs = index.Facts
+                .Where(fact => fact.FactType == FactTypes.PackageReferenced && PackageDeltaIdentity.IsBuildOutput(fact.Properties))
+                .GroupBy(fact => fact.SourceLabel ?? "default", StringComparer.Ordinal);
+            foreach (var group in buildOutputs)
+            {
+                index = index with { HasKnownGaps = true };
+                gaps.Add(new ContractDeltaImpactGap(
+                    $"gap:build-output:{Hash(group.Key, 16)}", "BuildOutputFreshnessUnknown", null, group.Key,
+                    RuleIds.ContractDeltaImpact, EvidenceTiers.Tier4Unknown, ImpactClassifications.UnknownAnalysisGap,
+                    "Build-output package evidence has unknown freshness and is excluded from current declarations. Up to ten supporting IDs are shown.",
+                    group.Select(fact => fact.FactId).Order(StringComparer.Ordinal).Take(10).ToArray()));
+            }
         }
         gaps.AddRange(ignoredSelectors.Select((message, indexValue) => new ContractDeltaImpactGap(
             $"gap:selector:{Hash($"{indexValue}:{message}", 16)}",
@@ -1402,8 +1414,12 @@ public static class ContractDeltaReducer
 
     private static EvidenceMatch MatchAnalysisGap(NormalizedChange change, IndexedFact fact)
     {
-        if (IsPackageChange(change) && Value(fact.Properties, "packageName", "package") is { } package)
+        if (IsPackageChange(change))
         {
+            // Unkeyed gaps affect coverage, never the identity of a specific package.
+            if (Value(fact.Properties, "packageName", "package") is not { } package)
+                return EvidenceMatch.None;
+
             var comparison = PackageDeltaIdentity.Compare(PackageDeltaIdentity.Ecosystem(change.Reference), PackageName(change),
                 PackageDeltaIdentity.Ecosystem(fact.Properties), package);
             return comparison == PackageComparison.Equal ? new EvidenceMatch(MatchStrength.Textual, true, "analysis-gap")
@@ -1495,7 +1511,7 @@ public static class ContractDeltaReducer
 
     private static EvidenceMatch MatchPackage(NormalizedChange change, IndexedFact fact)
     {
-        if (fact.FactType != FactTypes.PackageReferenced)
+        if (fact.FactType != FactTypes.PackageReferenced || PackageDeltaIdentity.IsBuildOutput(fact.Properties))
             return EvidenceMatch.None;
 
         var comparison = PackageDeltaIdentity.Compare(PackageDeltaIdentity.Ecosystem(change.Reference), PackageName(change),

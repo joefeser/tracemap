@@ -17,6 +17,10 @@ public static partial class PackageDeltaIdentity
     public static string? SafeExtractorVersion(string? value) =>
         value is { Length: <= 128 } && ExtractorVersionPattern().IsMatch(value) ? value : null;
 
+    public static bool IsBuildOutput(IReadOnlyDictionary<string, string> properties) =>
+        properties.GetValueOrDefault("evidenceSource") == "build-output"
+        || properties.GetValueOrDefault("manifestKind") == "deps.json";
+
     public static string? Ecosystem(IReadOnlyDictionary<string, string> properties)
     {
         var ecosystem = properties.GetValueOrDefault("ecosystem");
