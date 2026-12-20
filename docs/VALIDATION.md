@@ -1004,9 +1004,14 @@ Confirm in `facts.ndjson`, `index.sqlite`, the JSON export and `report.md`:
   each SQL fact are the same values the previous adapter version produced; only
   the family, rule ID and new `engineEvidence` differ. Never read the previous
   version's SQLite labels on SQL resources as provider proof.
-- Two `swift-storage-dynamic-sql` gaps keep the engine basis of their site, an
-  empty resource emits `swift-storage-sql-resource-empty`, and an unreadable
-  one emits `swift-storage-sql-resource-unreadable`; neither yields an SQL fact.
+- Four `swift-storage-dynamic-sql` gaps keep the engine basis of their site: the
+  two interpolated sites (one `unknown`, one `sqlite` with
+  `engineEvidence=identified-api-site`) and two hits of the unchanged
+  indirect-argument pass on the `sql: String` parameter declarations (both
+  `unknown`).
+- `Resources/empty.sql` emits `swift-storage-sql-resource-empty` and no SQL fact.
+  An unreadable resource cannot be checked in; the self-test covers it with
+  invalid UTF-8 (`swift-storage-sql-resource-unreadable`, no SQL fact).
 - Two scans of the fixture produce byte-identical `facts.ndjson`.
 
 ## Microsoft Access Adapter Smoke

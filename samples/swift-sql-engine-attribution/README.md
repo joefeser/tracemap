@@ -13,9 +13,13 @@ or resolve its imports.
 
 Both `.sql` files keep their text hash, shape hash, `operationName`, `tableName`,
 `sqlSourceKind=sql-file`, span and Tier 2. The `FileInventoried` facts for the
-`.sql` files use `swift.storage.sql.v1`. Two `swift-storage-dynamic-sql` gaps
-cover the interpolated sites: one `frameworkFamily=unknown`, one `sqlite`.
+`.sql` files use `swift.storage.sql.v1`. Four `swift-storage-dynamic-sql` gaps
+cover `Sources/App/Database.swift`: the two interpolated sites (one
+`frameworkFamily=unknown`, one `sqlite` with `engineEvidence=identified-api-site`)
+and two hits of the unchanged indirect-argument pass on the `sql: String`
+parameter declarations (both `unknown`).
 `Resources/empty.sql` produces `swift-storage-sql-resource-empty` and no SQL fact.
+An unreadable resource is covered by the self-test, which writes invalid UTF-8.
 No fact carries `frameworkFamily=sqlite` without
 `engineEvidence=identified-api-site`.
 
