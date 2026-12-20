@@ -46,6 +46,15 @@ public sealed class CombinedDependencyDiffTests
         await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotDiffReporter.BuildReportAsync(
             new(pyV2, pyV1, temp.Path, Scope: "graph")));
         await CombinedDependencyDiffer.BuildReportAsync(new(pyV1, pyV2, temp.Path, Scope: "sources"));
+
+        var tsV1 = await Combined("tracemap-typescript/0.1.0");
+        var tsV2 = await Combined("tracemap-typescript/0.2.0");
+        var tsError = await Assert.ThrowsAsync<InvalidDataException>(() => CombinedDependencyDiffer.BuildReportAsync(
+            new(tsV1, tsV2, temp.Path, Scope: "edges", AllowIdentityMismatch: true)));
+        Assert.Contains("TypeScript symbol identity", tsError.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotDiffReporter.BuildReportAsync(
+            new(tsV2, tsV1, temp.Path, Scope: "graph")));
+        await CombinedDependencyDiffer.BuildReportAsync(new(tsV1, tsV2, temp.Path, Scope: "sources"));
     }
 
     [Fact]

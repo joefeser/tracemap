@@ -292,6 +292,13 @@ public static class CombinedDependencyDiffer
             return ("Python symbol", pyMajor > 0 || pyMinor >= 3 ? 2 : 1);
         }
 
+        const string tsPrefix = "tracemap-typescript/";
+        if (version.StartsWith(tsPrefix, StringComparison.Ordinal)
+            && TryParseMajorMinor(version.AsSpan(tsPrefix.Length), out var tsMajor, out var tsMinor))
+        {
+            return ("TypeScript symbol", tsMajor > 0 || tsMinor >= 2 ? 2 : 1);
+        }
+
         return null;
     }
 
