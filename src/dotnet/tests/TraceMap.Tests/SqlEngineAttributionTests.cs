@@ -286,6 +286,9 @@ public sealed class SqlEngineAttributionTests
         { "DECLARE @buffer NVARCHAR;", "tsql-type-token" },
         { "CREATE PROCEDURE dbo.p @a NVARCHAR(200) OUTPUT AS SELECT 1;", "tsql-type-token" },
         { "SELECT CONVERT(NVARCHAR(50), x) FROM t;", "tsql-type-token" },
+        { "SELECT CONVERT (NVARCHAR(50), x) FROM t;", "tsql-type-token" },
+        { "CREATE FUNCTION dbo.label() RETURNS NVARCHAR(50) AS BEGIN RETURN NULL END;", "tsql-type-token" },
+        { "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT);", "auto-increment" },
         { "SELECT CAST(x AS NVARCHAR(50)) FROM t;", "tsql-type-token" },
         { "SELECT CAST(x AS uniqueidentifier) FROM t;", "tsql-type-token" },
         { "SELECT TRY_CAST(f(a, b) AS datetime2) FROM t;", "tsql-type-token" },
@@ -333,6 +336,9 @@ public sealed class SqlEngineAttributionTests
     {
         // The statement, and the marker its plain PostgreSQL names would otherwise resemble.
         { "CREATE TABLE public.orders (id int, rowversion bigint);", "tsql-type-token" },
+        { "CREATE TABLE public.orders (id int, auto_increment bigint);", "auto-increment" },
+        { "CREATE TABLE public.orders (autoincrement bigint);", "auto-increment" },
+        { "SELECT auto_increment FROM t;", "auto-increment" },
         { "SELECT rowversion FROM public.orders;", "tsql-type-token" },
         { "SELECT id rowversion FROM public.orders;", "tsql-type-token" },
         { "CREATE VIEW v AS SELECT id nvarchar FROM public.orders;", "tsql-type-token" },

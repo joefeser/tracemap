@@ -143,6 +143,29 @@ public sealed class PostgresArchiveLinkExtractorTests
         Assert.Equal(!edge, facts.Any(fact => fact.Properties.GetValueOrDefault("gapKind") == "reduced-evidence:foreign-server-declaration"));
     }
 
+    [Theory]
+    [InlineData("a.sql", "z.sql")]
+    [InlineData("z.sql", "a.sql")]
+    public void Attributed_server_wins_over_unknown_duplicate_in_either_order(string unknown, string declared)
+    {
+        using var temp = new TempDirectory();
+        const string server = " server=source database=source-data schema=application\nCREATE SERVER fixture_remote FOREIGN DATA WRAPPER postgres_fdw;\n";
+        WriteSql(temp.Path, unknown, "-- tracemap-sql-context: engine=unknown" + server);
+        WriteSql(temp.Path, declared, "-- tracemap-sql-context: engine=postgresql" + server);
+        WriteSql(temp.Path, "import.sql", """
+            -- tracemap-sql-context: engine=postgresql server=archive-target database=archive-data schema=archive
+            IMPORT FOREIGN SCHEMA public FROM SERVER fixture_remote INTO archive;
+            """);
+        var facts = Extract(temp.Path);
+        var support = Assert.Single(facts, f => f.FactType == FactTypes.DatabaseLinkSurfaceDeclared
+            && f.Evidence.FilePath == declared);
+        var candidate = Assert.Single(facts, f => f.FactType == FactTypes.DatabasePrerequisiteCandidate
+            && f.Properties.GetValueOrDefault("prerequisiteCode") == "foreign-server-declaration");
+        Assert.Equal(support.FactId, candidate.Properties["supportingFactIds"]);
+        Assert.Equal("established-static-evidence", candidate.Properties["satisfaction"]);
+        Assert.Contains(facts, f => f.FactType == FactTypes.DatabaseLinkEdgeCandidate);
+    }
+
     [Fact]
     public void Extract_does_not_use_an_unrelated_link_as_prerequisite_evidence()
     {

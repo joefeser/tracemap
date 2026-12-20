@@ -137,7 +137,7 @@ internal static partial class SqlEngineEvidence
         Add(markers, structural, IdentityColumn(), "identity-column");
         Add(markers, structural, TopClause(), "top-clause");
         Add(markers, structural, TableHint(), "table-hint");
-        Add(markers, structural, AutoIncrement(), "auto-increment");
+        Add(markers, structural, AutoIncrement(), "auto-increment", InAutoIncrementPosition);
         Add(markers, structural, EngineTableOption(), "engine-table-option");
         Add(markers, structural, WithoutRowid(), "without-rowid");
         Add(markers, structural, PragmaCall(), "pragma-call");
@@ -221,7 +221,8 @@ internal static partial class SqlEngineEvidence
         var previous = structural[end];
         if (previous == '(')
         {
-            return structural.AsSpan(0, end).EndsWith("CONVERT", StringComparison.OrdinalIgnoreCase);
+            var call = PrecedingTokenEnd(end, structural);
+            return call >= 0 && PrecedingWord(call, structural) is "CONVERT" or "TRY_CONVERT";
         }
 
         if (previous is ']' or '?') return DeclaresTypeBefore(structural, match.Index) && FollowsTypeEnd(match, structural);
@@ -236,8 +237,20 @@ internal static partial class SqlEngineEvidence
         }
 
         return DeclaresTypeBefore(structural, match.Index)
-            && !OperandIntroducingKeywords.Contains(word)
+            && (word == "RETURNS" || !OperandIntroducingKeywords.Contains(word))
             && FollowsTypeEnd(match, structural);
+    }
+
+    private static bool InAutoIncrementPosition(Match match, string structural)
+    {
+        // A column option follows its type or another option, never the opening
+        // parenthesis or comma introducing a column named auto_increment.
+        var end = PrecedingTokenEnd(match.Index, structural);
+        if (end < 0 || !DeclaresTypeBefore(structural, match.Index)) return false;
+        if (structural[end] == ')') return true;
+        if (!IsIdentifierCharacter(structural[end])) return false;
+        var word = PrecedingWord(end, structural);
+        return word == "NULL" || !OperandIntroducingKeywords.Contains(word);
     }
 
     /// <summary>

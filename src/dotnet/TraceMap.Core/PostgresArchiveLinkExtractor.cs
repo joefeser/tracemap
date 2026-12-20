@@ -128,7 +128,11 @@ public static partial class PostgresArchiveLinkExtractor
                     Mechanism: fact.Properties.GetValueOrDefault("mechanism") ?? string.Empty,
                     SurfaceKind: fact.Properties.GetValueOrDefault("surfaceKind") ?? string.Empty,
                     LinkIdentity: fact.Properties.GetValueOrDefault("linkIdentity") ?? string.Empty))
-            .ToDictionary(group => group.Key, group => group.First());
+            .ToDictionary(group => group.Key, group => group.FirstOrDefault(IsCompleteSupport) ?? group.First());
+
+        static bool IsCompleteSupport(CodeFact fact) =>
+            fact.Properties.GetValueOrDefault("coverage") == "complete"
+            && SqlEngineEvidence.IsAttributedToPostgreSql(fact);
 
         foreach (var surface in surfaces)
         {
@@ -155,8 +159,7 @@ public static partial class PostgresArchiveLinkExtractor
                 // A supporting statement that is merely inferred or engine-unknown is reduced
                 // evidence, and it never borrows the engine basis of the surface it supports.
                 var supportingComplete = supporting is not null
-                    && supporting.Properties.GetValueOrDefault("coverage") == "complete"
-                    && SqlEngineEvidence.IsAttributedToPostgreSql(supporting)
+                    && IsCompleteSupport(supporting)
                     && SqlEngineEvidence.IsAttributedToPostgreSql(surface);
                 var satisfaction = supporting is null
                     ? "missing-evidence"
