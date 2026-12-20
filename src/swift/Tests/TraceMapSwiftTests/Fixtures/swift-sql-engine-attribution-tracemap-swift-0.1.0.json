@@ -415,7 +415,9 @@
   ],
   "schema": "tracemap-swift.sql-legacy-round-trip.v1",
   "source": {
+    "boundedInputSha256": "3011e26f233a0f0c9404e828e86d619d3f4761d9e2d7ff1749688fe91d1fad50",
     "extractor": "swift.scaffold 0.1.0",
+    "generatorSha256": "12689b88eeb31fd0877cc10c63c927ecb1ccfc98643792945d5e22e719f9c293",
     "producer": "unmodified adapter built from dev 2a43954cf4f6c95a3c69ca5bc093d5a042659ba7",
     "projection": "Every SQL row the 0.1.0 adapter emitted for the sample, with factId, scanId, repo, commitSha and supportingFactIds removed. All other fields are the 0.1.0 values. No raw SQL is stored.",
     "sample": "samples/swift-sql-engine-attribution",

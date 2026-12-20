@@ -1024,8 +1024,11 @@ Confirm in `facts.ndjson`, `index.sqlite`, the JSON export and `report.md`:
   are preserved, the zero-byte resource is a gap instead of a fact, and no row
   names SQLite unless it is an inline literal at an identified API site. Fact,
   scan and commit IDs are not compared; they change with every scanner version.
-  When the sample's SQL changes, regenerate the fixture with the adapter built
-  from the last commit that produced `tracemap-swift/0.1.0`.
+  To verify the frozen baseline, build the adapter at `2a43954cf4f6c95a3c69ca5bc093d5a042659ba7`
+  in a separate checkout and scan the current public sample with that binary.
+  Run `python3 scripts/swift_sql_legacy_fixture.py "$SCAN_DIR" | cmp - src/swift/Tests/TraceMapSwiftTests/Fixtures/swift-sql-engine-attribution-tracemap-swift-0.1.0.json`.
+  The generator hashes its own bytes and only the sorted, compact JSON projection
+  of the public rows. Changes to that projection require explicit fixture review.
 - The export of a `0.1.0` index and of a `0.2.0` index of this sample differ
   only in the SQL rule split: `factsByRule` shows 16 facts under
   `swift.storage.sqlite.sql.v1` for `0.1.0`, and 13 under `swift.storage.sql.v1`
