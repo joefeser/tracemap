@@ -5,6 +5,50 @@ namespace TraceMap.Core;
 public static partial class PostgresSchemaMigrationExtractor
 {
     private const string Limitation = "Bounded static PostgreSQL DDL evidence only; dialect validity, execution order, applied migrations, live schema, data, permissions, compatibility, rollback, and production state are not proven.";
+    private const string NeutralLimitation = "Bounded static DDL evidence with no explicit database-engine evidence; recognizing SQL syntax does not establish the engine, dialect validity, execution order, applied migrations, live schema, data, permissions, compatibility, rollback, or production state.";
+
+    // Recognizing the bounded grammar never proves the engine. The same projection is emitted
+    // through the PostgreSQL surface only when a scoped declaration or a dump/snapshot format
+    // control attributes the statement; otherwise it stays engine-unknown under neutral types.
+    private readonly record struct Projection(
+        string RuleId,
+        string GapRuleId,
+        string OperationFactType,
+        string TableFactType,
+        string ColumnFactType,
+        string ConstraintFactType,
+        string IndexFactType,
+        string EnumFactType,
+        string RoutineFactType,
+        string FileFactType,
+        string Limitation)
+    {
+        public static readonly Projection PostgreSQL = new(
+            RuleIds.DatabasePostgresSchemaMigration,
+            RuleIds.DatabasePostgresSchemaMigrationGap,
+            FactTypes.PostgresMigrationOperation,
+            FactTypes.PostgresSchemaTableDeclared,
+            FactTypes.PostgresSchemaColumnDeclared,
+            FactTypes.PostgresSchemaConstraintDeclared,
+            FactTypes.PostgresSchemaIndexDeclared,
+            FactTypes.PostgresSchemaEnumDeclared,
+            FactTypes.PostgresSchemaRoutineDeclared,
+            FactTypes.PostgresMigrationFileDeclared,
+            PostgresSchemaMigrationExtractor.Limitation);
+
+        public static readonly Projection Neutral = new(
+            RuleIds.DatabaseSqlSchemaMigration,
+            RuleIds.DatabaseSqlSchemaMigrationGap,
+            FactTypes.SqlMigrationOperation,
+            FactTypes.SqlSchemaTableDeclared,
+            FactTypes.SqlSchemaColumnDeclared,
+            FactTypes.SqlSchemaConstraintDeclared,
+            FactTypes.SqlSchemaIndexDeclared,
+            FactTypes.SqlSchemaEnumDeclared,
+            FactTypes.SqlSchemaRoutineDeclared,
+            FactTypes.SqlMigrationFileDeclared,
+            NeutralLimitation);
+    }
 
     public static IReadOnlyList<CodeFact> Extract(string repoPath, ScanManifest manifest, IEnumerable<FileInventoryItem> inventory)
     {
@@ -15,14 +59,16 @@ public static partial class PostgresSchemaMigrationExtractor
             try { text = File.ReadAllText(Path.Combine(repoPath, file.RelativePath)); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                facts.Add(Gap(manifest, file.RelativePath, 1, 1, 0, "SqlFileUnavailable"));
+                facts.Add(Gap(manifest, Projection.Neutral.GapRuleId, file.RelativePath, 1, 1, 0, "SqlFileUnavailable"));
                 continue;
             }
-            var snapshotFormat = SnapshotFormat(text);
+            var snapshotFormat = FileFormat(text);
             if (snapshotFormat is null && !MightContainSupportedFamily(text)) continue;
 
+            IReadOnlyDictionary<int, SqlEngineEvidence.ExplicitEngine>? explicitEngines = null;
             var fileFacts = new List<CodeFact>();
             var recognizedStatementHashes = new List<string>();
+            var recognizedEngines = new List<SqlEngineEvidence.Assessment>();
             var unsupportedSnapshotDdlFamilies = new List<string>();
             foreach (var statement in SqlExecutionContextExtractor.SplitStatements(text))
             {
@@ -34,11 +80,29 @@ public static partial class PostgresSchemaMigrationExtractor
                     continue;
                 }
                 var statementHash = FactFactory.Hash(structural, 32);
+                // Engine evidence precedes recognition: a declaration cannot rescue a failed
+                // parse, and a recognized statement without evidence is not PostgreSQL.
+                explicitEngines ??= SqlExecutionContextExtractor.ResolveExplicitEngines(repoPath, file.RelativePath, text, manifest);
+                explicitEngines.TryGetValue(statement.Ordinal, out var explicitEngine);
+                var engine = SqlEngineEvidence.Assess(
+                    explicitEngine,
+                    snapshotFormat,
+                    SqlEngineEvidence.Markers(structural, statement.DollarQuoted, statement.BatchSeparator));
+                var projection = engine.IsAttributed ? Projection.PostgreSQL : Projection.Neutral;
                 if (!statement.LexicallyComplete || !HasBalancedParentheses(structural))
                 {
-                    fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "IncompleteDdlStatement", statementHash));
+                    fileFacts.Add(Gap(manifest, projection.GapRuleId, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "IncompleteDdlStatement", statementHash, engine));
                     AddUnsupportedSnapshotDdlFamily(snapshotFormat, structural, unsupportedSnapshotDdlFamilies);
                     continue;
+                }
+
+                // PostgreSQL evidence and syntax PostgreSQL rejects disagree; keep the
+                // disagreement visible instead of letting either side pass silently. A declared
+                // wildcard engine names nothing, so it cannot disagree with any syntax.
+                if (engine.ConflictMarkers.Count > 0
+                    && (engine.DeclaredEngineNeedsReview || engine.Evidence == SqlEngineEvidence.Conflicting))
+                {
+                    fileFacts.Add(Gap(manifest, projection.GapRuleId, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "EngineSyntaxConflict", statementHash, engine));
                 }
 
                 // StructuralText already masks quoted identifiers and literals.
@@ -53,103 +117,103 @@ public static partial class PostgresSchemaMigrationExtractor
 
                 if (TryCreateTable(structural, out var schema, out var table, out var columns, out var constraints, out var hasUnsupportedClauses))
                 {
-                    fileFacts.Add(Surface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, table, null, "create-table", "migration-operation"));
-                    fileFacts.Add(Surface(manifest, FactTypes.PostgresSchemaTableDeclared, file.RelativePath, statement, schema, table, null, "create-table", "table"));
+                    fileFacts.Add(Surface(manifest, projection, projection.OperationFactType, file.RelativePath, statement, schema, table, null, "create-table", "migration-operation", engine));
+                    fileFacts.Add(Surface(manifest, projection, projection.TableFactType, file.RelativePath, statement, schema, table, null, "create-table", "table", engine));
                     foreach (var declaredColumn in columns)
-                        fileFacts.Add(Surface(manifest, FactTypes.PostgresSchemaColumnDeclared, file.RelativePath, statement, schema, table, declaredColumn, "create-table", "column"));
+                        fileFacts.Add(Surface(manifest, projection, projection.ColumnFactType, file.RelativePath, statement, schema, table, declaredColumn, "create-table", "column", engine));
                     foreach (var tableConstraint in constraints)
-                        fileFacts.Add(ConstraintSurface(manifest, FactTypes.PostgresSchemaConstraintDeclared, file.RelativePath, statement, schema, table, tableConstraint, "create-table-constraint", "constraint"));
+                        fileFacts.Add(ConstraintSurface(manifest, projection, projection.ConstraintFactType, file.RelativePath, statement, schema, table, tableConstraint, "create-table-constraint", "constraint", engine));
                     if (hasUnsupportedClauses)
-                        fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "CreateTableClauseUnsupported", statementHash));
+                        fileFacts.Add(Gap(manifest, projection.GapRuleId, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "CreateTableClauseUnsupported", statementHash, engine));
                     else if (columns.Count == 0)
-                        fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "CreateTableColumnsUnavailable", statementHash));
-                    recognizedStatementHashes.Add(statementHash);
+                        fileFacts.Add(Gap(manifest, projection.GapRuleId, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "CreateTableColumnsUnavailable", statementHash, engine));
+                    Recognized(recognizedStatementHashes, recognizedEngines, statementHash, engine);
                     continue;
                 }
 
                 if (AlterTablePrefix().IsMatch(structural) && HasTopLevelComma(structural))
                 {
-                    fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "AlterTableMultipleSubcommandsUnsupported", statementHash));
+                    fileFacts.Add(Gap(manifest, projection.GapRuleId, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "AlterTableMultipleSubcommandsUnsupported", statementHash, engine));
                     AddUnsupportedSnapshotDdlFamily(snapshotFormat, structural, unsupportedSnapshotDdlFamilies);
                     continue;
                 }
 
                 if (TryAlterAddColumn(structural, out schema, out table, out var column))
                 {
-                    fileFacts.Add(Surface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, table, column, "add-column", "migration-operation"));
-                    fileFacts.Add(Surface(manifest, FactTypes.PostgresSchemaColumnDeclared, file.RelativePath, statement, schema, table, column, "add-column", "column"));
-                    recognizedStatementHashes.Add(statementHash);
+                    fileFacts.Add(Surface(manifest, projection, projection.OperationFactType, file.RelativePath, statement, schema, table, column, "add-column", "migration-operation", engine));
+                    fileFacts.Add(Surface(manifest, projection, projection.ColumnFactType, file.RelativePath, statement, schema, table, column, "add-column", "column", engine));
+                    Recognized(recognizedStatementHashes, recognizedEngines, statementHash, engine);
                     continue;
                 }
 
                 if (TryAlterAddConstraint(structural, out schema, out table, out var alterConstraint))
                 {
-                    fileFacts.Add(ConstraintSurface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, table, alterConstraint, "add-constraint", "migration-operation"));
-                    fileFacts.Add(ConstraintSurface(manifest, FactTypes.PostgresSchemaConstraintDeclared, file.RelativePath, statement, schema, table, alterConstraint, "add-constraint", "constraint"));
-                    recognizedStatementHashes.Add(statementHash);
+                    fileFacts.Add(ConstraintSurface(manifest, projection, projection.OperationFactType, file.RelativePath, statement, schema, table, alterConstraint, "add-constraint", "migration-operation", engine));
+                    fileFacts.Add(ConstraintSurface(manifest, projection, projection.ConstraintFactType, file.RelativePath, statement, schema, table, alterConstraint, "add-constraint", "constraint", engine));
+                    Recognized(recognizedStatementHashes, recognizedEngines, statementHash, engine);
                     continue;
                 }
 
                 if (TryAlterDropColumn(structural, out schema, out table, out column, out var dropBehavior))
                 {
-                    fileFacts.Add(ChangeSurface(manifest, file.RelativePath, statement, schema, table, column, null, "drop-column", dropBehavior));
-                    recognizedStatementHashes.Add(statementHash);
+                    fileFacts.Add(ChangeSurface(manifest, projection, file.RelativePath, statement, schema, table, column, null, "drop-column", engine, dropBehavior));
+                    Recognized(recognizedStatementHashes, recognizedEngines, statementHash, engine);
                     continue;
                 }
 
                 if (TryAlterRenameColumn(structural, out schema, out table, out column, out var newColumn))
                 {
-                    fileFacts.Add(ChangeSurface(manifest, file.RelativePath, statement, schema, table, column, newColumn, "rename-column"));
-                    recognizedStatementHashes.Add(statementHash);
+                    fileFacts.Add(ChangeSurface(manifest, projection, file.RelativePath, statement, schema, table, column, newColumn, "rename-column", engine));
+                    Recognized(recognizedStatementHashes, recognizedEngines, statementHash, engine);
                     continue;
                 }
 
                 if (TryAlterRenameTable(structural, out schema, out table, out var newTable))
                 {
-                    fileFacts.Add(ChangeSurface(manifest, file.RelativePath, statement, schema, table, null, newTable, "rename-table"));
-                    recognizedStatementHashes.Add(statementHash);
+                    fileFacts.Add(ChangeSurface(manifest, projection, file.RelativePath, statement, schema, table, null, newTable, "rename-table", engine));
+                    Recognized(recognizedStatementHashes, recognizedEngines, statementHash, engine);
                     continue;
                 }
 
                 if (TryDropTable(structural, out schema, out table, out dropBehavior))
                 {
-                    fileFacts.Add(ChangeSurface(manifest, file.RelativePath, statement, schema, table, null, null, "drop-table", dropBehavior));
-                    recognizedStatementHashes.Add(statementHash);
+                    fileFacts.Add(ChangeSurface(manifest, projection, file.RelativePath, statement, schema, table, null, null, "drop-table", engine, dropBehavior));
+                    Recognized(recognizedStatementHashes, recognizedEngines, statementHash, engine);
                     continue;
                 }
 
                 if (TryCreateIndex(structural, out schema, out table, out var index))
                 {
-                    fileFacts.Add(IndexSurface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, table, index, "migration-operation"));
-                    fileFacts.Add(IndexSurface(manifest, FactTypes.PostgresSchemaIndexDeclared, file.RelativePath, statement, schema, table, index, "index"));
-                    recognizedStatementHashes.Add(statementHash);
+                    fileFacts.Add(IndexSurface(manifest, projection, projection.OperationFactType, file.RelativePath, statement, schema, table, index, "migration-operation", engine));
+                    fileFacts.Add(IndexSurface(manifest, projection, projection.IndexFactType, file.RelativePath, statement, schema, table, index, "index", engine));
+                    Recognized(recognizedStatementHashes, recognizedEngines, statementHash, engine);
                     continue;
                 }
 
                 if (TryCreateEnum(structural, out schema, out var enumName))
                 {
-                    fileFacts.Add(EnumSurface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, enumName, "migration-operation"));
-                    fileFacts.Add(EnumSurface(manifest, FactTypes.PostgresSchemaEnumDeclared, file.RelativePath, statement, schema, enumName, "enum"));
-                    recognizedStatementHashes.Add(statementHash);
+                    fileFacts.Add(EnumSurface(manifest, projection, projection.OperationFactType, file.RelativePath, statement, schema, enumName, "migration-operation", engine));
+                    fileFacts.Add(EnumSurface(manifest, projection, projection.EnumFactType, file.RelativePath, statement, schema, enumName, "enum", engine));
+                    Recognized(recognizedStatementHashes, recognizedEngines, statementHash, engine);
                     continue;
                 }
 
                 if (CreateRoutinePrefix().IsMatch(structural) && !HasCompleteRoutineBody(structural))
                 {
-                    fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "IncompleteDdlStatement", statementHash));
+                    fileFacts.Add(Gap(manifest, projection.GapRuleId, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "IncompleteDdlStatement", statementHash, engine));
                     AddUnsupportedSnapshotDdlFamily(snapshotFormat, structural, unsupportedSnapshotDdlFamilies);
                     continue;
                 }
 
                 if (TryCreateRoutine(structural, out schema, out var routineName, out var routineKind))
                 {
-                    fileFacts.Add(RoutineSurface(manifest, FactTypes.PostgresMigrationOperation, file.RelativePath, statement, schema, routineName, routineKind, "migration-operation"));
-                    fileFacts.Add(RoutineSurface(manifest, FactTypes.PostgresSchemaRoutineDeclared, file.RelativePath, statement, schema, routineName, routineKind, "routine"));
-                    recognizedStatementHashes.Add(statementHash);
+                    fileFacts.Add(RoutineSurface(manifest, projection, projection.OperationFactType, file.RelativePath, statement, schema, routineName, routineKind, "migration-operation", engine));
+                    fileFacts.Add(RoutineSurface(manifest, projection, projection.RoutineFactType, file.RelativePath, statement, schema, routineName, routineKind, "routine", engine));
+                    Recognized(recognizedStatementHashes, recognizedEngines, statementHash, engine);
                     continue;
                 }
 
-                fileFacts.Add(Gap(manifest, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "UnsupportedSchemaDdlShape", statementHash));
+                fileFacts.Add(Gap(manifest, projection.GapRuleId, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "UnsupportedSchemaDdlShape", statementHash, engine));
                 AddUnsupportedSnapshotDdlFamily(snapshotFormat, structural, unsupportedSnapshotDdlFamilies);
             }
 
@@ -170,11 +234,23 @@ public static partial class PostgresSchemaMigrationExtractor
             }
 
             if (recognizedStatementHashes.Count > 0)
-                facts.Add(FactFactory.Create(manifest, FactTypes.PostgresMigrationFileDeclared, RuleIds.DatabasePostgresSchemaMigration,
+            {
+                // The file is a PostgreSQL migration file only when every recognized
+                // statement is attributed; one engine-unknown statement keeps it neutral.
+                var (engineFamily, engineEvidence) = SqlEngineEvidence.Aggregate(recognizedEngines);
+                var fileProjection = recognizedEngines.All(item => item.IsAttributed)
+                    ? Projection.PostgreSQL
+                    : Projection.Neutral;
+                facts.Add(FactFactory.Create(manifest, fileProjection.FileFactType, fileProjection.RuleId,
                     EvidenceTiers.Tier2Structural,
                     new EvidenceSpan(file.RelativePath, 1, CountLines(text), FactFactory.Hash(string.Join(";", recognizedStatementHashes), 32), nameof(PostgresSchemaMigrationExtractor), ScannerVersions.PostgresSchemaMigrationExtractor),
                     targetSymbol: Path.GetFileName(file.RelativePath),
-                    properties: Properties(("objectKind", "migration-file"), ("coverageLabel", "bounded-static-evidence"), ("limitations", Limitation))));
+                    properties: WithEngine(
+                        Properties(("objectKind", "migration-file"), ("coverageLabel", "bounded-static-evidence"), ("limitations", fileProjection.Limitation)),
+                        engineFamily,
+                        engineEvidence,
+                        [])));
+            }
             if (snapshotFormat is not null)
                 facts.Add(SnapshotSurface(
                     manifest,
@@ -183,13 +259,22 @@ public static partial class PostgresSchemaMigrationExtractor
                     snapshotFormat,
                     recognizedStatementHashes,
                     unsupportedSnapshotDdlFamilies,
-                    fileFacts.Any(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap)));
+                    fileFacts.Any(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap
+                        || fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap)));
             facts.AddRange(fileFacts);
         }
         return facts;
+
+        static void Recognized(ICollection<string> hashes, ICollection<SqlEngineEvidence.Assessment> engines, string statementHash, SqlEngineEvidence.Assessment engine)
+        {
+            hashes.Add(statementHash);
+            engines.Add(engine);
+        }
     }
 
-    private static string? SnapshotFormat(string text)
+    /// <summary>A dump or snapshot format control. It is file-level PostgreSQL format evidence,
+    /// so a filename such as <c>schema.sql</c> is not enough.</summary>
+    internal static string? FileFormat(string text)
     {
         var traceMapDirectiveObserved = false;
         foreach (var (_, comment) in SqlExecutionContextExtractor.EnumerateActiveLineComments(text))
@@ -515,23 +600,24 @@ public static partial class PostgresSchemaMigrationExtractor
         return parts;
     }
 
-    private static CodeFact Surface(ScanManifest manifest, string factType, string path, SqlExecutionContextExtractor.SqlStatement statement,
-        string schema, string table, string? column, string operation, string objectKind)
+    private static CodeFact Surface(ScanManifest manifest, Projection projection, string factType, string path, SqlExecutionContextExtractor.SqlStatement statement,
+        string schema, string table, string? column, string operation, string objectKind, SqlEngineEvidence.Assessment engine)
     {
         var target = string.IsNullOrEmpty(schema) ? table : $"{schema}.{table}";
         if (!string.IsNullOrEmpty(column)) target += $".{column}";
         var properties = Properties(
             ("objectKind", objectKind), ("operationKind", operation), ("tableName", table),
-            ("statementOrdinal", statement.Ordinal.ToString()), ("coverageLabel", "bounded-static-evidence"), ("limitations", Limitation));
+            ("statementOrdinal", statement.Ordinal.ToString()), ("coverageLabel", "bounded-static-evidence"), ("limitations", projection.Limitation));
         if (!string.IsNullOrEmpty(schema)) properties["schemaName"] = schema;
         if (!string.IsNullOrEmpty(column)) properties["columnName"] = column;
-        return FactFactory.Create(manifest, factType, RuleIds.DatabasePostgresSchemaMigration, EvidenceTiers.Tier2Structural,
+        return FactFactory.Create(manifest, factType, projection.RuleId, EvidenceTiers.Tier2Structural,
             new EvidenceSpan(path, statement.StartLine, statement.EndLine, FactFactory.Hash(statement.StructuralText, 32), nameof(PostgresSchemaMigrationExtractor), ScannerVersions.PostgresSchemaMigrationExtractor),
-            targetSymbol: target, contractElement: target, properties: properties);
+            targetSymbol: target, contractElement: target, properties: WithEngine(properties, engine));
     }
 
     private static CodeFact ConstraintSurface(
         ScanManifest manifest,
+        Projection projection,
         string factType,
         string path,
         SqlExecutionContextExtractor.SqlStatement statement,
@@ -539,7 +625,8 @@ public static partial class PostgresSchemaMigrationExtractor
         string table,
         ConstraintProjection constraint,
         string operation,
-        string objectKind)
+        string objectKind,
+        SqlEngineEvidence.Assessment engine)
     {
         var target = string.IsNullOrEmpty(schema) ? table : $"{schema}.{table}";
         target += $".{constraint.Name}";
@@ -552,7 +639,7 @@ public static partial class PostgresSchemaMigrationExtractor
             ("columnNames", string.Join(',', constraint.Columns)),
             ("statementOrdinal", statement.Ordinal.ToString()),
             ("coverageLabel", "bounded-static-evidence"),
-            ("limitations", Limitation));
+            ("limitations", projection.Limitation));
         if (!string.IsNullOrEmpty(schema)) properties["schemaName"] = schema;
         if (!string.IsNullOrEmpty(constraint.ReferencedTable))
         {
@@ -561,20 +648,22 @@ public static partial class PostgresSchemaMigrationExtractor
         }
         if (!string.IsNullOrEmpty(constraint.ReferencedSchema))
             properties["referencedSchemaName"] = constraint.ReferencedSchema;
-        return FactFactory.Create(manifest, factType, RuleIds.DatabasePostgresSchemaMigration, EvidenceTiers.Tier2Structural,
+        return FactFactory.Create(manifest, factType, projection.RuleId, EvidenceTiers.Tier2Structural,
             new EvidenceSpan(path, statement.StartLine, statement.EndLine, FactFactory.Hash(statement.StructuralText, 32), nameof(PostgresSchemaMigrationExtractor), ScannerVersions.PostgresSchemaMigrationExtractor),
-            targetSymbol: target, contractElement: target, properties: properties);
+            targetSymbol: target, contractElement: target, properties: WithEngine(properties, engine));
     }
 
     private static CodeFact IndexSurface(
         ScanManifest manifest,
+        Projection projection,
         string factType,
         string path,
         SqlExecutionContextExtractor.SqlStatement statement,
         string schema,
         string table,
         IndexProjection index,
-        string objectKind)
+        string objectKind,
+        SqlEngineEvidence.Assessment engine)
     {
         var target = string.IsNullOrEmpty(schema) ? table : $"{schema}.{table}";
         target += $".{index.Name}";
@@ -588,15 +677,16 @@ public static partial class PostgresSchemaMigrationExtractor
             ("columnNames", string.Join(',', index.Columns)),
             ("statementOrdinal", statement.Ordinal.ToString()),
             ("coverageLabel", "bounded-static-evidence"),
-            ("limitations", Limitation));
+            ("limitations", projection.Limitation));
         if (!string.IsNullOrEmpty(schema)) properties["schemaName"] = schema;
-        return FactFactory.Create(manifest, factType, RuleIds.DatabasePostgresSchemaMigration, EvidenceTiers.Tier2Structural,
+        return FactFactory.Create(manifest, factType, projection.RuleId, EvidenceTiers.Tier2Structural,
             new EvidenceSpan(path, statement.StartLine, statement.EndLine, FactFactory.Hash(statement.StructuralText, 32), nameof(PostgresSchemaMigrationExtractor), ScannerVersions.PostgresSchemaMigrationExtractor),
-            targetSymbol: target, contractElement: target, properties: properties);
+            targetSymbol: target, contractElement: target, properties: WithEngine(properties, engine));
     }
 
     private static CodeFact ChangeSurface(
         ScanManifest manifest,
+        Projection projection,
         string path,
         SqlExecutionContextExtractor.SqlStatement statement,
         string schema,
@@ -604,6 +694,7 @@ public static partial class PostgresSchemaMigrationExtractor
         string? column,
         string? newName,
         string operation,
+        SqlEngineEvidence.Assessment engine,
         string? dropBehavior = null)
     {
         var target = string.IsNullOrEmpty(schema) ? table : $"{schema}.{table}";
@@ -614,17 +705,19 @@ public static partial class PostgresSchemaMigrationExtractor
             ("tableName", table),
             ("statementOrdinal", statement.Ordinal.ToString()),
             ("coverageLabel", "bounded-static-evidence"),
-            ("limitations", Limitation));
+            ("limitations", projection.Limitation));
         if (!string.IsNullOrEmpty(schema)) properties["schemaName"] = schema;
         if (!string.IsNullOrEmpty(column)) properties["columnName"] = column;
         if (!string.IsNullOrEmpty(newName))
             properties[operation == "rename-column" ? "newColumnName" : "newTableName"] = newName;
         if (!string.IsNullOrEmpty(dropBehavior)) properties["dropBehavior"] = dropBehavior;
-        return FactFactory.Create(manifest, FactTypes.PostgresMigrationOperation, RuleIds.DatabasePostgresSchemaMigration, EvidenceTiers.Tier2Structural,
+        return FactFactory.Create(manifest, projection.OperationFactType, projection.RuleId, EvidenceTiers.Tier2Structural,
             new EvidenceSpan(path, statement.StartLine, statement.EndLine, FactFactory.Hash(statement.StructuralText, 32), nameof(PostgresSchemaMigrationExtractor), ScannerVersions.PostgresSchemaMigrationExtractor),
-            targetSymbol: target, contractElement: target, properties: properties);
+            targetSymbol: target, contractElement: target, properties: WithEngine(properties, engine));
     }
 
+    // A snapshot fact exists only under a dump or snapshot format control, which is
+    // itself the PostgreSQL format evidence for the file.
     private static CodeFact SnapshotSurface(
         ScanManifest manifest,
         string path,
@@ -647,17 +740,19 @@ public static partial class PostgresSchemaMigrationExtractor
             32);
         return FactFactory.Create(manifest, FactTypes.PostgresSchemaSnapshotDeclared, RuleIds.DatabasePostgresSchemaMigration, EvidenceTiers.Tier2Structural,
             new EvidenceSpan(path, 1, lineCount, evidenceHash, nameof(PostgresSchemaMigrationExtractor), ScannerVersions.PostgresSchemaMigrationExtractor),
-            targetSymbol: Path.GetFileName(path), properties: properties);
+            targetSymbol: Path.GetFileName(path), properties: WithEngine(properties, SqlEngineEvidence.PostgreSQL, SqlEngineEvidence.FormatControl, []));
     }
 
     private static CodeFact EnumSurface(
         ScanManifest manifest,
+        Projection projection,
         string factType,
         string path,
         SqlExecutionContextExtractor.SqlStatement statement,
         string schema,
         string enumName,
-        string objectKind)
+        string objectKind,
+        SqlEngineEvidence.Assessment engine)
     {
         var target = string.IsNullOrEmpty(schema) ? enumName : $"{schema}.{enumName}";
         var properties = Properties(
@@ -667,22 +762,24 @@ public static partial class PostgresSchemaMigrationExtractor
             ("enumLabelsOmitted", "true"),
             ("statementOrdinal", statement.Ordinal.ToString()),
             ("coverageLabel", "bounded-static-evidence"),
-            ("limitations", Limitation));
+            ("limitations", projection.Limitation));
         if (!string.IsNullOrEmpty(schema)) properties["schemaName"] = schema;
-        return FactFactory.Create(manifest, factType, RuleIds.DatabasePostgresSchemaMigration, EvidenceTiers.Tier2Structural,
+        return FactFactory.Create(manifest, factType, projection.RuleId, EvidenceTiers.Tier2Structural,
             new EvidenceSpan(path, statement.StartLine, statement.EndLine, FactFactory.Hash(statement.StructuralText, 32), nameof(PostgresSchemaMigrationExtractor), ScannerVersions.PostgresSchemaMigrationExtractor),
-            targetSymbol: target, contractElement: target, properties: properties);
+            targetSymbol: target, contractElement: target, properties: WithEngine(properties, engine));
     }
 
     private static CodeFact RoutineSurface(
         ScanManifest manifest,
+        Projection projection,
         string factType,
         string path,
         SqlExecutionContextExtractor.SqlStatement statement,
         string schema,
         string routineName,
         string routineKind,
-        string objectKind)
+        string objectKind,
+        SqlEngineEvidence.Assessment engine)
     {
         var target = string.IsNullOrEmpty(schema) ? routineName : $"{schema}.{routineName}";
         var properties = Properties(
@@ -694,17 +791,36 @@ public static partial class PostgresSchemaMigrationExtractor
             ("routineBodyOmitted", "true"),
             ("statementOrdinal", statement.Ordinal.ToString()),
             ("coverageLabel", "bounded-static-evidence"),
-            ("limitations", Limitation));
+            ("limitations", projection.Limitation));
         if (!string.IsNullOrEmpty(schema)) properties["schemaName"] = schema;
-        return FactFactory.Create(manifest, factType, RuleIds.DatabasePostgresSchemaMigration, EvidenceTiers.Tier2Structural,
+        return FactFactory.Create(manifest, factType, projection.RuleId, EvidenceTiers.Tier2Structural,
             new EvidenceSpan(path, statement.StartLine, statement.EndLine, FactFactory.Hash(statement.StructuralText, 32), nameof(PostgresSchemaMigrationExtractor), ScannerVersions.PostgresSchemaMigrationExtractor),
-            targetSymbol: target, contractElement: target, properties: properties);
+            targetSymbol: target, contractElement: target, properties: WithEngine(properties, engine));
     }
 
-    private static CodeFact Gap(ScanManifest manifest, string path, int start, int end, int ordinal, string classification, string? snippetHash = null) =>
-        FactFactory.Create(manifest, FactTypes.AnalysisGap, RuleIds.DatabasePostgresSchemaMigrationGap, EvidenceTiers.Tier4Unknown,
+    private static CodeFact Gap(
+        ScanManifest manifest,
+        string gapRuleId,
+        string path,
+        int start,
+        int end,
+        int ordinal,
+        string classification,
+        string? snippetHash = null,
+        SqlEngineEvidence.Assessment? engine = null)
+    {
+        var properties = Properties(
+            ("classification", classification),
+            ("statementOrdinal", ordinal.ToString()),
+            ("coverageLabel", "reduced-static-evidence"),
+            // The limitation names the surface the gap belongs to, also when no engine was assessed.
+            ("limitations", gapRuleId == RuleIds.DatabaseSqlSchemaMigrationGap ? NeutralLimitation : Limitation));
+        return FactFactory.Create(manifest, FactTypes.AnalysisGap, gapRuleId, EvidenceTiers.Tier4Unknown,
             new EvidenceSpan(path, start, end, snippetHash, nameof(PostgresSchemaMigrationExtractor), ScannerVersions.PostgresSchemaMigrationExtractor),
-            properties: Properties(("classification", classification), ("statementOrdinal", ordinal.ToString()), ("coverageLabel", "reduced-static-evidence"), ("limitations", Limitation)));
+            properties: engine is null
+                ? properties
+                : WithEngine(properties, engine));
+    }
 
     private static CodeFact SnapshotGap(
         ScanManifest manifest,
@@ -730,6 +846,21 @@ public static partial class PostgresSchemaMigrationExtractor
                 nameof(PostgresSchemaMigrationExtractor),
                 ScannerVersions.PostgresSchemaMigrationExtractor),
             properties: properties);
+    }
+
+    private static SortedDictionary<string, string> WithEngine(SortedDictionary<string, string> properties, SqlEngineEvidence.Assessment engine) =>
+        WithEngine(properties, engine.EngineFamily, engine.Evidence, engine.Markers);
+
+    private static SortedDictionary<string, string> WithEngine(
+        SortedDictionary<string, string> properties,
+        string engineFamily,
+        string engineEvidence,
+        IReadOnlyList<string> markers)
+    {
+        properties["engineFamily"] = engineFamily;
+        properties["engineEvidence"] = engineEvidence;
+        if (markers.Count > 0) properties["dialectMarkers"] = string.Join(',', markers);
+        return properties;
     }
 
     private static SortedDictionary<string, string> Properties(params (string Key, string Value)[] values) =>

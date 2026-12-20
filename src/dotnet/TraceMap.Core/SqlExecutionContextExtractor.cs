@@ -123,19 +123,37 @@ public static partial class SqlExecutionContextExtractor
             }
 
             var statements = SplitStatements(text);
-            if (statements.Count == 0)
-            {
-                continue;
-            }
-
             var fileFactStart = facts.Count;
+            // Declarations are read whether or not the file holds a statement, so an invalid
+            // or unused one is reported the same way in a file that holds none.
             var (sidecarDeclarations, sidecarGaps) = LoadSidecar(repoPath, file.RelativePath, manifest);
             facts.AddRange(sidecarGaps);
             var directives = ParseDirectives(text, file.RelativePath, manifest, facts);
+            var attachedDirectiveLines = new HashSet<int>();
+            if (statements.Count == 0)
+            {
+                AddUnattachedDirectiveGaps(manifest, file.RelativePath, directives, attachedDirectiveLines, facts);
+                continue;
+            }
+
+            // A dump or snapshot format control is file-level engine evidence for every statement.
+            var fileFormat = PostgresSchemaMigrationExtractor.FileFormat(text);
 
             var previousEndLine = 0;
             foreach (var statement in statements)
             {
+                // Statement-scoped context gaps carry the engine evidence that applied to the step.
+                CodeFact StepGap(string gapKind, string coverage, ContextDeclaration engine) =>
+                    CreateGap(
+                        manifest,
+                        file.RelativePath,
+                        statement.StartLine,
+                        statement.EndLine,
+                        statement.Ordinal,
+                        gapKind,
+                        coverage,
+                        engine);
+
                 var rawStatement = statement.Slice(text);
                 var secretAssessment = SqlSecretSafetyExtractor.Analyze(
                     rawStatement,
@@ -149,40 +167,24 @@ public static partial class SqlExecutionContextExtractor
                         statement,
                         secretAssessment));
                 }
-                var inferred = Classify(statement.StructuralText);
-                var matchingDirectives = directives
-                    .Where(item => item.Line > previousEndLine && item.Line == statement.StartLine - 1)
-                    .OrderBy(item => item.Line)
-                    .ToArray();
+                // The recognized shape never proves the engine; engine evidence is resolved
+                // from explicit declarations, the file format control and observed syntax.
+                var markers = SqlEngineEvidence.Markers(statement.StructuralText, statement.DollarQuoted, statement.BatchSeparator);
+                var inferred = Classify(
+                    statement.StructuralText,
+                    SqlEngineEvidence.Assess(explicitEngine: null, fileFormat, markers));
+                var matchingDirective = MatchingDirective(directives, statement, previousEndLine);
                 previousEndLine = statement.EndLine;
-
-                ContextDirective? matchingDirective = matchingDirectives.LastOrDefault();
-                ContextDeclaration? directive = matchingDirective?.Declaration;
-                if (matchingDirectives.Length > 1)
+                if (matchingDirective is not null)
                 {
-                    facts.Add(CreateGap(
-                        manifest,
-                        file.RelativePath,
-                        matchingDirectives[0].Line,
-                        matchingDirectives[^1].Line,
-                        statement.Ordinal,
-                        "multiple-context-directives",
-                        "reduced"));
-                    matchingDirective = null;
-                    directive = null;
+                    attachedDirectiveLines.Add(matchingDirective.Line);
                 }
 
+                ContextDeclaration? directive = matchingDirective?.Declaration;
                 sidecarDeclarations.TryGetValue(statement.Ordinal, out var sidecar);
                 if (sidecar is not null && directive is not null && DeclarationLayersConflict(sidecar, directive))
                 {
-                    facts.Add(CreateGap(
-                        manifest,
-                        file.RelativePath,
-                        statement.StartLine,
-                        statement.EndLine,
-                        statement.Ordinal,
-                        "conflicting-declarations",
-                        "reduced"));
+                    facts.Add(StepGap("conflicting-declarations", "reduced", inferred));
                 }
 
                 facts.Add(CreateContextFact(
@@ -197,14 +199,23 @@ public static partial class SqlExecutionContextExtractor
                     inferred.IsRecognized ? "inferred" : "unknown",
                     protectedMaterial: secretAssessment is not null));
 
-                var explicitDeclaration = sidecar ?? directive;
-                var declaration = explicitDeclaration is null
+                var explicitEngine = ExplicitEngine(matchingDirective, sidecar);
+                var declaration = (sidecar ?? directive) is null
                     ? null
                     : MergeDeclarations(MergeDeclarations(inferred, directive), sidecar);
                 var declarationConflictsSyntax = (directive is not null && ExplicitFieldsConflict(directive, inferred))
                     || (sidecar is not null && ExplicitFieldsConflict(sidecar, inferred));
                 if (declaration is not null)
                 {
+                    // A valid scoped declaration decides the engine; weaker hints never
+                    // override it. A declaration without an engine keeps the inferred one.
+                    var engine = SqlEngineEvidence.Assess(explicitEngine, fileFormat, markers);
+                    declaration = declaration with
+                    {
+                        EngineFamily = engine.EngineFamily,
+                        EngineEvidence = engine.Evidence,
+                        DialectMarkers = markers
+                    };
                     facts.Add(CreateContextFact(
                         manifest,
                         FactTypes.SqlExecutionContextDeclared,
@@ -223,44 +234,32 @@ public static partial class SqlExecutionContextExtractor
 
                     if (declarationConflictsSyntax)
                     {
-                        facts.Add(CreateGap(
-                            manifest,
-                            file.RelativePath,
-                            statement.StartLine,
-                            statement.EndLine,
-                            statement.Ordinal,
-                            "declared-syntax-context-conflict",
-                            "reduced"));
+                        facts.Add(StepGap("declared-syntax-context-conflict", "reduced", declaration));
+                    }
+
+                    // The declaration still wins over weaker syntax hints, but the
+                    // disagreement needs review instead of passing silently.
+                    if (engine.DeclaredEngineNeedsReview)
+                    {
+                        facts.Add(StepGap("declared-engine-syntax-conflict", "reduced", declaration));
                     }
                 }
 
                 var effective = declaration ?? inferred;
                 if (!inferred.IsRecognized)
                 {
-                    facts.Add(CreateGap(
-                        manifest,
-                        file.RelativePath,
-                        statement.StartLine,
-                        statement.EndLine,
-                        statement.Ordinal,
-                        "unknown-sql-step",
-                        "reduced"));
+                    facts.Add(StepGap("unknown-sql-step", "reduced", effective));
                 }
 
                 if (effective.EngineFamily == "unknown"
                     || (RequiresConcreteContext(effective.StepKind)
                         && (effective.ServerRole == "unknown" || effective.DatabaseRole == "unknown")))
                 {
-                    facts.Add(CreateGap(
-                        manifest,
-                        file.RelativePath,
-                        statement.StartLine,
-                        statement.EndLine,
-                        statement.Ordinal,
-                        "missing-context-evidence",
-                        "reduced"));
+                    facts.Add(StepGap("missing-context-evidence", "reduced", effective));
                 }
             }
+
+            AddUnattachedDirectiveGaps(manifest, file.RelativePath, directives, attachedDirectiveLines, facts);
 
             facts.AddRange(PostgresArchiveLinkExtractor.ExtractFileSurfaces(
                 manifest,
@@ -313,6 +312,7 @@ public static partial class SqlExecutionContextExtractor
             ["databaseRole"] = context.DatabaseRole,
             ["declarationSource"] = declarationSource,
             ["engineFamily"] = context.EngineFamily,
+            ["engineEvidence"] = context.EngineEvidence,
             ["executionMode"] = context.ExecutionMode,
             ["limitation"] = StaticLimitation,
             ["schemaRole"] = context.SchemaRole,
@@ -320,6 +320,10 @@ public static partial class SqlExecutionContextExtractor
             ["statementOrdinal"] = statement.Ordinal.ToString(),
             ["stepKind"] = context.StepKind
         };
+        if (context.DialectMarkers.Count > 0)
+        {
+            properties["dialectMarkers"] = string.Join(',', context.DialectMarkers);
+        }
         if (protectedMaterial)
         {
             properties["identityPrecision"] = "span-only";
@@ -357,8 +361,27 @@ public static partial class SqlExecutionContextExtractor
         int endLine,
         int statementOrdinal,
         string gapKind,
-        string coverage)
+        string coverage,
+        ContextDeclaration? engine = null)
     {
+        var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["contextClassification"] = gapKind.Contains("conflict", StringComparison.Ordinal) ? "conflicting" : "missing-evidence",
+            ["coverage"] = coverage,
+            ["gapKind"] = gapKind,
+            ["limitation"] = GapLimitation,
+            ["statementOrdinal"] = statementOrdinal.ToString()
+        };
+        if (engine is not null)
+        {
+            properties["engineFamily"] = engine.EngineFamily;
+            properties["engineEvidence"] = engine.EngineEvidence;
+            if (engine.DialectMarkers.Count > 0)
+            {
+                properties["dialectMarkers"] = string.Join(',', engine.DialectMarkers);
+            }
+        }
+
         return FactFactory.Create(
             manifest,
             FactTypes.AnalysisGap,
@@ -372,14 +395,7 @@ public static partial class SqlExecutionContextExtractor
                 nameof(SqlExecutionContextExtractor),
                 ScannerVersions.SqlExecutionContextExtractor),
             targetSymbol: statementOrdinal > 0 ? $"sql-step-{statementOrdinal:D4}" : null,
-            properties: new SortedDictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["contextClassification"] = gapKind.Contains("conflict", StringComparison.Ordinal) ? "conflicting" : "missing-evidence",
-                ["coverage"] = coverage,
-                ["gapKind"] = gapKind,
-                ["limitation"] = GapLimitation,
-                ["statementOrdinal"] = statementOrdinal.ToString()
-            });
+            properties: properties);
     }
 
     private static (IReadOnlyDictionary<int, ContextDeclaration> Declarations, IReadOnlyList<CodeFact> Gaps) LoadSidecar(
@@ -468,7 +484,7 @@ public static partial class SqlExecutionContextExtractor
             .Select(property => property.Name)
             .Where(name => name != "statementOrdinal")
             .ToHashSet(StringComparer.Ordinal);
-        declaration = new ContextDeclaration(engine, server, database, schema, mode, stepKind, capabilities, stops, true, declaredFields);
+        declaration = new ContextDeclaration(engine, server, database, schema, mode, stepKind, capabilities, stops, true, declaredFields, SqlEngineEvidence.Declared, []);
         return true;
     }
 
@@ -536,36 +552,120 @@ public static partial class SqlExecutionContextExtractor
         var declaredFields = values.Keys
             .Select(CanonicalDirectiveField)
             .ToHashSet(StringComparer.Ordinal);
-        declaration = new ContextDeclaration(engine, server, database, schema, mode, stepKind, capabilities, stops, true, declaredFields);
+        declaration = new ContextDeclaration(engine, server, database, schema, mode, stepKind, capabilities, stops, true, declaredFields, SqlEngineEvidence.Declared, []);
         return true;
     }
 
-    private static ContextDeclaration Classify(string structuralText)
+    /// <summary>
+    /// Statement-scoped explicit engine declarations for one SQL file, resolved by the same
+    /// directive and sidecar rules <see cref="Extract"/> applies. Statement ordinals come from
+    /// the shared splitter, so producers that re-split the file address the same statements.
+    /// </summary>
+    internal static IReadOnlyDictionary<int, SqlEngineEvidence.ExplicitEngine> ResolveExplicitEngines(
+        string repoPath,
+        string relativePath,
+        string text,
+        ScanManifest manifest)
+    {
+        var (sidecarDeclarations, _) = LoadSidecar(repoPath, relativePath, manifest);
+        var directives = ParseDirectives(text, relativePath, manifest, facts: []);
+        var result = new Dictionary<int, SqlEngineEvidence.ExplicitEngine>();
+        var previousEndLine = 0;
+        foreach (var statement in SplitStatements(text))
+        {
+            sidecarDeclarations.TryGetValue(statement.Ordinal, out var sidecar);
+            var explicitEngine = ExplicitEngine(MatchingDirective(directives, statement, previousEndLine), sidecar);
+            previousEndLine = statement.EndLine;
+            if (explicitEngine is not null)
+            {
+                result[statement.Ordinal] = explicitEngine;
+            }
+        }
+
+        return result;
+    }
+
+    // The one directive a statement can have. Directive lines are unique, so at most the line
+    // between the previous statement and this statement's first token can match: a directive
+    // written after another statement's text does not reach the statement that follows it.
+    private static ContextDirective? MatchingDirective(
+        IReadOnlyList<ContextDirective> directives,
+        SqlStatement statement,
+        int previousEndLine) =>
+        directives.FirstOrDefault(item => item.Line > previousEndLine && item.Line == statement.StartLine - 1);
+
+    /// <summary>
+    /// A directive scopes exactly one statement: the first that starts on the next line, and
+    /// only when no earlier statement ends on the directive's own line. Any other directive,
+    /// including the upper lines of a stack, declares intent that was not applied.
+    /// </summary>
+    private static void AddUnattachedDirectiveGaps(
+        ScanManifest manifest,
+        string relativePath,
+        IReadOnlyList<ContextDirective> directives,
+        IReadOnlySet<int> attachedDirectiveLines,
+        ICollection<CodeFact> facts)
+    {
+        foreach (var directive in directives.Where(item => !attachedDirectiveLines.Contains(item.Line)))
+        {
+            facts.Add(CreateGap(
+                manifest,
+                relativePath,
+                directive.Line,
+                directive.Line,
+                0,
+                "unattached-context-directive",
+                "reduced"));
+        }
+    }
+
+    // The explicit engine of one statement: the sidecar's when it declares one, else the
+    // directive's. Contradicting layers are not a valid declaration and stay unresolved.
+    private static SqlEngineEvidence.ExplicitEngine? ExplicitEngine(ContextDirective? directive, ContextDeclaration? sidecar)
+    {
+        var directiveEngine = directive is not null && directive.Declaration.DeclaredFields.Contains("engineFamily")
+            ? directive.Declaration.EngineFamily
+            : null;
+        var sidecarEngine = sidecar is not null && sidecar.DeclaredFields.Contains("engineFamily")
+            ? sidecar.EngineFamily
+            : null;
+        if (directiveEngine is null && sidecarEngine is null)
+        {
+            return null;
+        }
+
+        var valid = directiveEngine is null
+            || sidecarEngine is null
+            || !FieldConflicts(directive!.Declaration, sidecar!, "engineFamily", directiveEngine, sidecarEngine);
+        return new SqlEngineEvidence.ExplicitEngine(sidecarEngine ?? directiveEngine!, valid);
+    }
+
+    private static ContextDeclaration Classify(string structuralText, SqlEngineEvidence.Assessment engine)
     {
         var normalized = structuralText.ToUpperInvariant();
         if (normalized.StartsWith("CREATE EXTENSION ", StringComparison.Ordinal))
         {
-            return Context("admin", "admin", "extension", "manual", "extension-setup", ["create-extension"]);
+            return Context(engine, "admin", "admin", "extension", "manual", "extension-setup", ["create-extension"]);
         }
 
         if (normalized.StartsWith("CREATE SERVER ", StringComparison.Ordinal))
         {
-            return Context("unknown", "unknown", "unspecified", "manual", "fdw-server-setup", ["create-server"]);
+            return Context(engine, "unknown", "unknown", "unspecified", "manual", "fdw-server-setup", ["create-server"]);
         }
 
         if (normalized.StartsWith("CREATE USER MAPPING ", StringComparison.Ordinal))
         {
-            return Context("unknown", "unknown", "unspecified", "manual", "user-mapping", ["create-user-mapping"], ["secret-owner-review"]);
+            return Context(engine, "unknown", "unknown", "unspecified", "manual", "user-mapping", ["create-user-mapping"], ["secret-owner-review"]);
         }
 
         if (normalized.StartsWith("IMPORT FOREIGN SCHEMA ", StringComparison.Ordinal))
         {
-            return Context("unknown", "unknown", "archive", "manual", "schema-import", ["import-schema"]);
+            return Context(engine, "unknown", "unknown", "archive", "manual", "schema-import", ["import-schema"]);
         }
 
         if (normalized.StartsWith("CREATE FOREIGN TABLE ", StringComparison.Ordinal))
         {
-            return Context("unknown", "unknown", "archive", "manual", "foreign-table-setup", ["create-foreign-table"]);
+            return Context(engine, "unknown", "unknown", "archive", "manual", "foreign-table-setup", ["create-foreign-table"]);
         }
 
         if (normalized.StartsWith("GRANT ", StringComparison.Ordinal)
@@ -573,44 +673,47 @@ public static partial class SqlExecutionContextExtractor
             || normalized.StartsWith("ALTER DEFAULT PRIVILEGES ", StringComparison.Ordinal)
             || normalized.StartsWith("ALTER ROLE ", StringComparison.Ordinal))
         {
-            return Context("unknown", "unknown", "unspecified", "manual", "grant-permission", ["grant-permission"]);
+            return Context(engine, "unknown", "unknown", "unspecified", "manual", "grant-permission", ["grant-permission"]);
         }
 
         if (normalized.StartsWith("CREATE PUBLICATION ", StringComparison.Ordinal))
         {
-            return Context("source", "source-data", "application", "manual", "publication-setup", ["create-publication"]);
+            return Context(engine, "source", "source-data", "application", "manual", "publication-setup", ["create-publication"]);
         }
 
         if (normalized.StartsWith("CREATE SUBSCRIPTION ", StringComparison.Ordinal))
         {
-            return Context("archive-target", "archive-data", "archive", "manual", "subscription-setup", ["create-subscription"], ["secret-owner-review"]);
+            return Context(engine, "archive-target", "archive-data", "archive", "manual", "subscription-setup", ["create-subscription"], ["secret-owner-review"]);
         }
 
         if (normalized.StartsWith("SELECT CRON.SCHEDULE", StringComparison.Ordinal)
             || normalized.StartsWith("SELECT CRON.SCHEDULE_IN_DATABASE", StringComparison.Ordinal)
             || normalized.StartsWith("SELECT CRON.UNSCHEDULE", StringComparison.Ordinal))
         {
-            return Context("unknown", "unknown", "unspecified", "scheduled", "scheduled-job", ["schedule-job"]);
+            return Context(engine, "unknown", "unknown", "unspecified", "scheduled", "scheduled-job", ["schedule-job"]);
         }
 
         if (normalized.StartsWith("SELECT ", StringComparison.Ordinal)
             || normalized.StartsWith("SHOW ", StringComparison.Ordinal)
             || normalized.StartsWith("EXPLAIN ", StringComparison.Ordinal))
         {
-            return Context("unknown", "unknown", "unspecified", "validation-only", "validation-query", ["validate-state"]);
+            return Context(engine, "unknown", "unknown", "unspecified", "validation-only", "validation-query", ["validate-state"]);
         }
 
         if (normalized.StartsWith("DROP ", StringComparison.Ordinal)
             || normalized.StartsWith("TRUNCATE ", StringComparison.Ordinal)
             || normalized.StartsWith("DELETE ", StringComparison.Ordinal))
         {
-            return Context("unknown", "unknown", "unspecified", "manual", "destructive-operation", ["destructive-operation-review"], ["owner-review"]);
+            return Context(engine, "unknown", "unknown", "unspecified", "manual", "destructive-operation", ["destructive-operation-review"], ["owner-review"]);
         }
 
-        return new ContextDeclaration("unknown", "unknown", "unknown", "unspecified", "unknown", "unknown-sql-step", [], ["owner-review"], false, AllContextFields());
+        // The step kind is unknown, but observed syntax is still engine evidence: an
+        // unrecognized PostgreSQL-distinctive statement keeps its inferred engine.
+        return new ContextDeclaration(engine.EngineFamily, "unknown", "unknown", "unspecified", "unknown", "unknown-sql-step", [], ["owner-review"], false, AllContextFields(), engine.Evidence, engine.Markers);
     }
 
     private static ContextDeclaration Context(
+        SqlEngineEvidence.Assessment engine,
         string server,
         string database,
         string schema,
@@ -633,7 +736,7 @@ public static partial class SqlExecutionContextExtractor
         }
 
         return new ContextDeclaration(
-            "postgresql",
+            engine.EngineFamily,
             server,
             database,
             schema,
@@ -642,7 +745,9 @@ public static partial class SqlExecutionContextExtractor
             capabilities,
             stopConditions.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
             true,
-            AllContextFields());
+            AllContextFields(),
+            engine.Evidence,
+            engine.Markers);
     }
 
     internal static IReadOnlyList<SqlStatement> SplitStatements(string text)
@@ -762,7 +867,7 @@ public static partial class SqlExecutionContextExtractor
         bool lexicallyComplete)
     {
         var raw = text.Substring(rawStart, rawLength);
-        var structural = StructuralText(raw);
+        var structural = StructuralText(raw, out var dollarQuoted);
         if (string.IsNullOrWhiteSpace(structural))
         {
             return;
@@ -776,7 +881,9 @@ public static partial class SqlExecutionContextExtractor
             CollapseWhitespace(structural),
             rawStart,
             rawLength,
-            lexicallyComplete));
+            lexicallyComplete,
+            dollarQuoted,
+            SqlEngineEvidence.IsBatchSeparator(structural)));
     }
 
     private static int FindFirstSqlTokenLine(string text, int segmentStartLine)
@@ -821,11 +928,12 @@ public static partial class SqlExecutionContextExtractor
         return line;
     }
 
-    private static string StructuralText(string text)
+    private static string StructuralText(string text, out bool dollarQuoted)
     {
         var builder = new StringBuilder(text.Length);
         var state = LexState.Normal;
         string? dollarTag = null;
+        dollarQuoted = false;
         for (var index = 0; index < text.Length; index++)
         {
             var current = text[index];
@@ -901,6 +1009,7 @@ public static partial class SqlExecutionContextExtractor
             {
                 state = LexState.DollarQuote;
                 dollarTag = tag;
+                dollarQuoted = true;
                 builder.Append(" ? ");
                 index += tag.Length - 1;
             }
@@ -1002,6 +1111,8 @@ public static partial class SqlExecutionContextExtractor
             overlay.DeclaredFields.Contains("stopConditions") ? overlay.StopConditions : source.StopConditions,
             source.IsRecognized || overlay.IsRecognized,
             source.DeclaredFields.Concat(overlay.DeclaredFields).ToHashSet(StringComparer.Ordinal),
+            overlay.DeclaredFields.Contains("engineFamily") ? SqlEngineEvidence.Declared : source.EngineEvidence,
+            overlay.DialectMarkers.Count > 0 ? overlay.DialectMarkers : source.DialectMarkers,
             overlay.EvidencePath ?? source.EvidencePath,
             overlay.EvidenceStartLine ?? source.EvidenceStartLine,
             overlay.EvidenceEndLine ?? source.EvidenceEndLine);
@@ -1229,7 +1340,9 @@ public static partial class SqlExecutionContextExtractor
         string StructuralText,
         int RawStart,
         int RawLength,
-        bool LexicallyComplete)
+        bool LexicallyComplete,
+        bool DollarQuoted,
+        bool BatchSeparator)
     {
         internal string Slice(string text) => text.Substring(RawStart, RawLength);
     }
@@ -1245,6 +1358,8 @@ public static partial class SqlExecutionContextExtractor
         IReadOnlyList<string> StopConditions,
         bool IsRecognized,
         IReadOnlySet<string> DeclaredFields,
+        string EngineEvidence,
+        IReadOnlyList<string> DialectMarkers,
         string? EvidencePath = null,
         int? EvidenceStartLine = null,
         int? EvidenceEndLine = null);

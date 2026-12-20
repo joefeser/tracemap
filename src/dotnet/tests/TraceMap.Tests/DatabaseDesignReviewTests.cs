@@ -219,6 +219,37 @@ public sealed class DatabaseDesignReviewTests
     }
 
     [Fact]
+    public async Task Packet_reports_a_skipped_engine_unknown_schema_fact_under_a_neutral_gap_kind()
+    {
+        using var temp = new TempDirectory();
+        var index = Path.Combine(temp.Path, "server.sqlite");
+        var combined = Path.Combine(temp.Path, "combined.sqlite");
+        var manifest = Manifest("server");
+        CodeFact Incompatible(string factType, string ruleId, string table) => FactFactory.Create(
+            manifest,
+            factType,
+            ruleId,
+            EvidenceTiers.Tier2Structural,
+            new EvidenceSpan($"db/{table}.sql", 1, 1, null, "unknown", "unknown"),
+            properties: Properties(("objectKind", "table"), ("schemaName", "public"), ("tableName", table)));
+
+        SqliteIndexWriter.Write(index, manifest,
+        [
+            Incompatible(FactTypes.SqlSchemaTableDeclared, RuleIds.DatabaseSqlSchemaMigration, "orders"),
+            Incompatible(FactTypes.PostgresSchemaTableDeclared, RuleIds.DatabasePostgresSchemaMigration, "invoices")
+        ]);
+        await CombinedIndexBuilder.CombineAsync(new CombineOptions([index], combined, ["server"]));
+
+        var report = await DatabaseDesignReviewReporter.BuildReportAsync(
+            new DatabaseDesignReviewOptions(combined, Path.Combine(temp.Path, "out")));
+
+        // The gap kind follows the rule's surface: engine-unknown evidence is not reported
+        // under a PostgreSQL-named gap.
+        Assert.Equal("db/orders.sql", Assert.Single(report.Gaps, gap => gap.GapKind == "SqlEvidenceProvenanceUnavailable").FilePath);
+        Assert.Equal("db/invoices.sql", Assert.Single(report.Gaps, gap => gap.GapKind == "PostgresEvidenceProvenanceUnavailable").FilePath);
+    }
+
+    [Fact]
     public async Task Packet_labels_matching_query_without_existing_route_as_an_explicit_gap()
     {
         using var temp = new TempDirectory();

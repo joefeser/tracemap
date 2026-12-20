@@ -24,9 +24,9 @@ public sealed class PostgresSchemaMigrationExtractorTests
         File.WriteAllText(Path.Combine(temp.Path, "add.sql"), $"ALTER TABLE t ADD {clause};");
 
         var facts = Extract(temp.Path);
-        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.PostgresMigrationOperation
-            or FactTypes.PostgresSchemaColumnDeclared or FactTypes.PostgresSchemaConstraintDeclared);
-        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap);
+        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.SqlMigrationOperation
+            or FactTypes.SqlSchemaColumnDeclared or FactTypes.SqlSchemaConstraintDeclared);
+        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap);
         Assert.Equal("UnsupportedSchemaDdlShape", gap.Properties["classification"]);
         Assert.DoesNotContain("MixedCase", JsonSerializer.Serialize(facts), StringComparison.OrdinalIgnoreCase);
     }
@@ -41,8 +41,8 @@ public sealed class PostgresSchemaMigrationExtractorTests
         File.WriteAllText(Path.Combine(temp.Path, "add.sql"), sql + ";");
 
         var facts = Extract(temp.Path);
-        Assert.Equal(target, Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresSchemaColumnDeclared).TargetSymbol);
-        Assert.Equal(target, Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresMigrationOperation).TargetSymbol);
+        Assert.Equal(target, Assert.Single(facts, fact => fact.FactType == FactTypes.SqlSchemaColumnDeclared).TargetSymbol);
+        Assert.Equal(target, Assert.Single(facts, fact => fact.FactType == FactTypes.SqlMigrationOperation).TargetSymbol);
         Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.AnalysisGap);
     }
 
@@ -64,9 +64,9 @@ public sealed class PostgresSchemaMigrationExtractorTests
             """);
 
         var facts = Extract(temp.Path);
-        Assert.Equal(["app.orders.id", "app.orders.userid"], facts.Where(f => f.FactType == FactTypes.PostgresSchemaColumnDeclared)
+        Assert.Equal(["app.orders.id", "app.orders.userid"], facts.Where(f => f.FactType == FactTypes.SqlSchemaColumnDeclared)
             .Select(f => f.TargetSymbol!).ToArray());
-        var foreign = Assert.Single(facts, f => f.FactType == FactTypes.PostgresSchemaConstraintDeclared && f.TargetSymbol == "app.orders.user_fk");
+        var foreign = Assert.Single(facts, f => f.FactType == FactTypes.SqlSchemaConstraintDeclared && f.TargetSymbol == "app.orders.user_fk");
         Assert.Equal("auth", foreign.Properties["referencedSchemaName"]);
         Assert.Equal("users", foreign.Properties["referencedTableName"]);
         Assert.Equal("id", foreign.Properties["referencedColumnNames"]);
@@ -77,7 +77,7 @@ public sealed class PostgresSchemaMigrationExtractorTests
         Assert.Contains(facts, f => f.TargetSymbol == "app.purchases");
         Assert.Contains(facts, f => f.TargetSymbol == "app.state");
         Assert.Contains(facts, f => f.TargetSymbol == "app.dowork");
-        Assert.Single(facts, f => f.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap);
+        Assert.Single(facts, f => f.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap);
         Assert.DoesNotContain("MixedCase", JsonSerializer.Serialize(facts), StringComparison.OrdinalIgnoreCase);
     }
 
@@ -101,21 +101,31 @@ public sealed class PostgresSchemaMigrationExtractorTests
     }
 
     [Theory]
-    [InlineData("CREATE TABLE t (id INTEGER PRIMARY KEY) WITHOUT ROWID;")]
-    [InlineData("CREATE TABLE [dbo].[Orders] ([Id] int);")]
-    [InlineData("CREATE TABLE t (id int")]
-    public void Gap_only_ddl_does_not_establish_migration_file_evidence(string sql)
+    [InlineData("CREATE TABLE t;", "UnsupportedSchemaDdlShape", null)]
+    [InlineData("CREATE TABLE t (id INTEGER PRIMARY KEY) WITHOUT ROWID;", "UnsupportedSchemaDdlShape", "without-rowid")]
+    [InlineData("CREATE TABLE [dbo].[Orders] ([Id] int);", "UnsupportedSchemaDdlShape", "bracket-identifier")]
+    [InlineData("CREATE TABLE t (id int", "IncompleteDdlStatement", null)]
+    public void Gap_only_ddl_does_not_establish_migration_file_evidence(string sql, string classification, string? dialectMarkers)
     {
         using var temp = new TempDirectory();
         File.WriteAllText(Path.Combine(temp.Path, "gap.sql"), sql);
         var facts = Extract(temp.Path);
-        Assert.Equal(RuleIds.DatabasePostgresSchemaMigrationGap, Assert.Single(facts).RuleId);
+        var gap = Assert.Single(facts);
+        Assert.Equal(FactTypes.AnalysisGap, gap.FactType);
+        // A file with no recognized statement has no engine evidence to attribute either.
+        Assert.Equal(RuleIds.DatabaseSqlSchemaMigrationGap, gap.RuleId);
+        Assert.Equal(classification, gap.Properties["classification"]);
+        Assert.Equal("unknown", gap.Properties["engineFamily"]);
+        Assert.Equal("unknown", gap.Properties["engineEvidence"]);
+        // Syntax PostgreSQL rejects is recorded; it never becomes an engine claim.
+        Assert.Equal(dialectMarkers, gap.Properties.GetValueOrDefault("dialectMarkers"));
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("-- PostgreSQL database dump\n")]
-    public void Migration_hash_covers_only_projected_statements_in_source_order(string prefix)
+    [InlineData("", FactTypes.SqlMigrationFileDeclared, FactTypes.SqlMigrationOperation, RuleIds.DatabaseSqlSchemaMigrationGap, "unknown")]
+    [InlineData("-- PostgreSQL database dump\n", FactTypes.PostgresMigrationFileDeclared, FactTypes.PostgresMigrationOperation, RuleIds.DatabasePostgresSchemaMigrationGap, "postgresql")]
+    public void Migration_hash_covers_only_projected_statements_in_source_order(
+        string prefix, string fileFactType, string operationFactType, string gapRuleId, string engineFamily)
     {
         using var temp = new TempDirectory();
         File.WriteAllText(Path.Combine(temp.Path, "mixed.sql"), prefix + """
@@ -126,12 +136,16 @@ public sealed class PostgresSchemaMigrationExtractorTests
             """);
 
         var facts = Extract(temp.Path);
-        var hashes = facts.Where(f => f.FactType == FactTypes.PostgresMigrationOperation)
+        var hashes = facts.Where(f => f.FactType == operationFactType)
             .Select(f => f.Evidence.SnippetHash).ToArray();
         Assert.Equal(2, hashes.Length);
-        var file = Assert.Single(facts, f => f.FactType == FactTypes.PostgresMigrationFileDeclared);
+        // Exactly one file fact exists, on the surface the engine evidence selects, and it
+        // counts and hashes only the successful statements.
+        var file = Assert.Single(facts, f => f.FactType is FactTypes.PostgresMigrationFileDeclared or FactTypes.SqlMigrationFileDeclared);
+        Assert.Equal(fileFactType, file.FactType);
         Assert.Equal(FactFactory.Hash(string.Join(";", hashes), 32), file.Evidence.SnippetHash);
-        Assert.Equal(2, facts.Count(f => f.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap && f.Properties["statementOrdinal"] != "0"));
+        Assert.Equal(2, facts.Count(f => f.RuleId == gapRuleId && f.Properties["statementOrdinal"] != "0"));
+        Assert.Equal(engineFamily, file.Properties["engineFamily"]);
     }
 
     [Fact]
@@ -150,19 +164,19 @@ public sealed class PostgresSchemaMigrationExtractorTests
 
         var facts = Extract(temp.Path);
 
-        Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresMigrationFileDeclared);
-        var table = Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresSchemaTableDeclared);
+        Assert.Single(facts, fact => fact.FactType == FactTypes.SqlMigrationFileDeclared);
+        var table = Assert.Single(facts, fact => fact.FactType == FactTypes.SqlSchemaTableDeclared);
         Assert.Equal("archive", table.Properties["schemaName"]);
         Assert.Equal("records", table.Properties["tableName"]);
         Assert.Equal(1, table.Evidence.StartLine);
         Assert.Equal(6, table.Evidence.EndLine);
         Assert.Equal(["archived_at", "created_at", "id", "status"], facts
-            .Where(fact => fact.FactType == FactTypes.PostgresSchemaColumnDeclared)
+            .Where(fact => fact.FactType == FactTypes.SqlSchemaColumnDeclared)
             .Select(fact => fact.Properties["columnName"]).Order(StringComparer.Ordinal).ToArray());
-        Assert.Equal(2, facts.Count(fact => fact.FactType == FactTypes.PostgresMigrationOperation));
-        Assert.All(facts, fact => Assert.True(fact.RuleId is RuleIds.DatabasePostgresSchemaMigration or RuleIds.DatabasePostgresSchemaMigrationGap));
-        Assert.All(facts.Where(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigration), fact => Assert.Equal(EvidenceTiers.Tier2Structural, fact.EvidenceTier));
-        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap);
+        Assert.Equal(2, facts.Count(fact => fact.FactType == FactTypes.SqlMigrationOperation));
+        Assert.All(facts, fact => Assert.True(fact.RuleId is RuleIds.DatabaseSqlSchemaMigration or RuleIds.DatabaseSqlSchemaMigrationGap));
+        Assert.All(facts.Where(fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigration), fact => Assert.Equal(EvidenceTiers.Tier2Structural, fact.EvidenceTier));
+        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap);
         Assert.Equal("CreateTableClauseUnsupported", gap.Properties["classification"]);
         Assert.DoesNotContain(facts, fact => fact.Properties.Values.Any(value => value.Contains("CHECK", StringComparison.Ordinal)));
     }
@@ -180,13 +194,13 @@ public sealed class PostgresSchemaMigrationExtractorTests
         var facts = Extract(temp.Path);
         var json = JsonSerializer.Serialize(facts);
 
-        Assert.Equal(3, facts.Count(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap));
-        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.PostgresSchemaTableDeclared or FactTypes.PostgresSchemaColumnDeclared);
+        Assert.Equal(3, facts.Count(fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap));
+        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.SqlSchemaTableDeclared or FactTypes.SqlSchemaColumnDeclared);
         Assert.DoesNotContain("private_schema", json, StringComparison.Ordinal);
         Assert.DoesNotContain("private_table", json, StringComparison.Ordinal);
         Assert.DoesNotContain("secret_column", json, StringComparison.Ordinal);
         Assert.Contains(facts, fact => fact.Properties.GetValueOrDefault("classification") == "IncompleteDdlStatement");
-        Assert.All(facts.Where(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap), fact => Assert.NotNull(fact.Evidence.SnippetHash));
+        Assert.All(facts.Where(fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap), fact => Assert.NotNull(fact.Evidence.SnippetHash));
     }
 
     [Fact]
@@ -198,8 +212,8 @@ public sealed class PostgresSchemaMigrationExtractorTests
 
         var facts = Extract(temp.Path);
 
-        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.PostgresMigrationOperation or FactTypes.PostgresSchemaColumnDeclared);
-        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap);
+        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.SqlMigrationOperation or FactTypes.SqlSchemaColumnDeclared);
+        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap);
         Assert.Equal("AlterTableMultipleSubcommandsUnsupported", gap.Properties["classification"]);
         Assert.NotNull(gap.Evidence.SnippetHash);
     }
@@ -221,7 +235,7 @@ public sealed class PostgresSchemaMigrationExtractorTests
             """);
 
         var facts = Extract(temp.Path);
-        var constraints = facts.Where(fact => fact.FactType == FactTypes.PostgresSchemaConstraintDeclared)
+        var constraints = facts.Where(fact => fact.FactType == FactTypes.SqlSchemaConstraintDeclared)
             .OrderBy(fact => fact.Properties["constraintName"], StringComparer.Ordinal).ToArray();
 
         Assert.Equal(4, constraints.Length);
@@ -232,7 +246,7 @@ public sealed class PostgresSchemaMigrationExtractorTests
         Assert.Equal("archive", foreignKey.Properties["referencedSchemaName"]);
         Assert.Equal("tenants", foreignKey.Properties["referencedTableName"]);
         Assert.Equal("id", foreignKey.Properties["referencedColumnNames"]);
-        Assert.Equal(2, facts.Count(fact => fact.FactType == FactTypes.PostgresMigrationOperation));
+        Assert.Equal(2, facts.Count(fact => fact.FactType == FactTypes.SqlMigrationOperation));
         Assert.DoesNotContain("REFERENCES", JsonSerializer.Serialize(facts), StringComparison.Ordinal);
     }
 
@@ -247,7 +261,7 @@ public sealed class PostgresSchemaMigrationExtractorTests
             """);
 
         var facts = Extract(temp.Path);
-        var indexes = facts.Where(fact => fact.FactType == FactTypes.PostgresSchemaIndexDeclared)
+        var indexes = facts.Where(fact => fact.FactType == FactTypes.SqlSchemaIndexDeclared)
             .OrderBy(fact => fact.Properties["indexName"], StringComparer.Ordinal).ToArray();
 
         Assert.Equal(2, indexes.Length);
@@ -262,7 +276,7 @@ public sealed class PostgresSchemaMigrationExtractorTests
             Assert.Equal("btree", fact.Properties["accessMethod"]);
             Assert.Equal(EvidenceTiers.Tier2Structural, fact.EvidenceTier);
         });
-        Assert.Equal(2, facts.Count(fact => fact.FactType == FactTypes.PostgresMigrationOperation));
+        Assert.Equal(2, facts.Count(fact => fact.FactType == FactTypes.SqlMigrationOperation));
     }
 
     [Fact]
@@ -288,12 +302,12 @@ public sealed class PostgresSchemaMigrationExtractorTests
         var facts = Extract(temp.Path);
         var json = JsonSerializer.Serialize(facts);
 
-        var enumFact = Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresSchemaEnumDeclared);
+        var enumFact = Assert.Single(facts, fact => fact.FactType == FactTypes.SqlSchemaEnumDeclared);
         Assert.Equal("archive", enumFact.Properties["schemaName"]);
         Assert.Equal("retention_state", enumFact.Properties["enumName"]);
         Assert.Equal("true", enumFact.Properties["enumLabelsOmitted"]);
 
-        var routines = facts.Where(fact => fact.FactType == FactTypes.PostgresSchemaRoutineDeclared)
+        var routines = facts.Where(fact => fact.FactType == FactTypes.SqlSchemaRoutineDeclared)
             .OrderBy(fact => fact.Properties["routineName"], StringComparer.Ordinal).ToArray();
         Assert.Equal(["move_batch", "refresh_archive"], routines.Select(fact => fact.Properties["routineName"]).ToArray());
         Assert.Equal(["function", "procedure"], routines.Select(fact => fact.Properties["routineKind"]).ToArray());
@@ -301,11 +315,11 @@ public sealed class PostgresSchemaMigrationExtractorTests
         {
             Assert.Equal("true", fact.Properties["routineSignatureOmitted"]);
             Assert.Equal("true", fact.Properties["routineBodyOmitted"]);
-            Assert.Equal(RuleIds.DatabasePostgresSchemaMigration, fact.RuleId);
+            Assert.Equal(RuleIds.DatabaseSqlSchemaMigration, fact.RuleId);
             Assert.Equal(EvidenceTiers.Tier2Structural, fact.EvidenceTier);
             Assert.Equal(ScannerVersions.PostgresSchemaMigrationExtractor, fact.Evidence.ExtractorVersion);
         });
-        Assert.Equal(3, facts.Count(fact => fact.FactType == FactTypes.PostgresMigrationOperation));
+        Assert.Equal(3, facts.Count(fact => fact.FactType == FactTypes.SqlMigrationOperation));
         Assert.DoesNotContain("sentinel-private", json, StringComparison.Ordinal);
         Assert.DoesNotContain("private_limit", json, StringComparison.Ordinal);
         Assert.DoesNotContain("private_token", json, StringComparison.Ordinal);
@@ -325,8 +339,8 @@ public sealed class PostgresSchemaMigrationExtractorTests
         var facts = Extract(temp.Path);
         var json = JsonSerializer.Serialize(facts);
 
-        Assert.Equal(2, facts.Count(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap));
-        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.PostgresSchemaEnumDeclared or FactTypes.PostgresSchemaRoutineDeclared);
+        Assert.Equal(2, facts.Count(fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap));
+        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.SqlSchemaEnumDeclared or FactTypes.SqlSchemaRoutineDeclared);
         Assert.DoesNotContain("private_enum", json, StringComparison.Ordinal);
         Assert.DoesNotContain("private_function", json, StringComparison.Ordinal);
         Assert.DoesNotContain("sentinel-private", json, StringComparison.Ordinal);
@@ -346,7 +360,7 @@ public sealed class PostgresSchemaMigrationExtractorTests
 
         var facts = Extract(temp.Path);
 
-        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.PostgresMigrationOperation or FactTypes.PostgresSchemaRoutineDeclared);
+        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.SqlMigrationOperation or FactTypes.SqlSchemaRoutineDeclared);
         var gap = Assert.Single(facts, fact => fact.Properties.GetValueOrDefault("classification") == "IncompleteDdlStatement");
         Assert.Equal(1, gap.Evidence.StartLine);
         Assert.NotNull(gap.Evidence.SnippetHash);
@@ -364,7 +378,7 @@ public sealed class PostgresSchemaMigrationExtractorTests
             """);
 
         var facts = Extract(temp.Path);
-        var operations = facts.Where(fact => fact.FactType == FactTypes.PostgresMigrationOperation)
+        var operations = facts.Where(fact => fact.FactType == FactTypes.SqlMigrationOperation)
             .OrderBy(fact => fact.Properties["statementOrdinal"], StringComparer.Ordinal).ToArray();
 
         Assert.Equal(4, operations.Length);
@@ -385,7 +399,7 @@ public sealed class PostgresSchemaMigrationExtractorTests
             Assert.Equal("migration-operation", fact.Properties["objectKind"]);
             Assert.Equal("archive", fact.Properties["schemaName"]);
             Assert.Equal("bounded-static-evidence", fact.Properties["coverageLabel"]);
-            Assert.Equal(RuleIds.DatabasePostgresSchemaMigration, fact.RuleId);
+            Assert.Equal(RuleIds.DatabaseSqlSchemaMigration, fact.RuleId);
             Assert.Equal(EvidenceTiers.Tier2Structural, fact.EvidenceTier);
             Assert.Equal(ScannerVersions.PostgresSchemaMigrationExtractor, fact.Evidence.ExtractorVersion);
             Assert.Equal("destructive.sql", fact.Evidence.FilePath);
@@ -408,8 +422,8 @@ public sealed class PostgresSchemaMigrationExtractorTests
         var facts = Extract(temp.Path);
         var json = JsonSerializer.Serialize(facts);
 
-        Assert.Equal(4, facts.Count(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap));
-        Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.PostgresMigrationOperation);
+        Assert.Equal(4, facts.Count(fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap));
+        Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.SqlMigrationOperation);
         Assert.DoesNotContain("private_one", json, StringComparison.Ordinal);
         Assert.DoesNotContain("private_two", json, StringComparison.Ordinal);
         Assert.DoesNotContain("private_schema", json, StringComparison.Ordinal);
@@ -432,9 +446,9 @@ public sealed class PostgresSchemaMigrationExtractorTests
         var facts = Extract(temp.Path);
         var json = JsonSerializer.Serialize(facts);
 
-        Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.PostgresMigrationFileDeclared);
-        Assert.Equal(3, facts.Count(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap));
-        Assert.All(facts.Where(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap), fact =>
+        Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.SqlMigrationFileDeclared);
+        Assert.Equal(3, facts.Count(fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap));
+        Assert.All(facts.Where(fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap), fact =>
             Assert.Equal("UnsupportedSchemaDdlShape", fact.Properties["classification"]));
         Assert.DoesNotContain("private_index", json, StringComparison.Ordinal);
         Assert.DoesNotContain("private_type", json, StringComparison.Ordinal);
@@ -570,7 +584,7 @@ public sealed class PostgresSchemaMigrationExtractorTests
         var facts = Extract(temp.Path);
 
         Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.PostgresSchemaSnapshotDeclared);
-        Assert.Contains(facts, fact => fact.FactType == FactTypes.PostgresSchemaTableDeclared);
+        Assert.Contains(facts, fact => fact.FactType == FactTypes.SqlSchemaTableDeclared);
     }
 
     [Fact]
@@ -608,8 +622,8 @@ public sealed class PostgresSchemaMigrationExtractorTests
         var facts = Extract(temp.Path);
         var json = JsonSerializer.Serialize(facts);
 
-        Assert.Equal(3, facts.Count(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap));
-        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.PostgresSchemaConstraintDeclared or FactTypes.PostgresSchemaIndexDeclared);
+        Assert.Equal(3, facts.Count(fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap));
+        Assert.DoesNotContain(facts, fact => fact.FactType is FactTypes.SqlSchemaConstraintDeclared or FactTypes.SqlSchemaIndexDeclared);
         Assert.DoesNotContain("private_index", json, StringComparison.Ordinal);
         Assert.DoesNotContain("partial_index", json, StringComparison.Ordinal);
         Assert.DoesNotContain("private_tenant", json, StringComparison.Ordinal);
@@ -626,11 +640,11 @@ public sealed class PostgresSchemaMigrationExtractorTests
         File.WriteAllText(Path.Combine(temp.Path, "mixed.sql"), $"CREATE TABLE T (Id int, {unsupported} int);");
 
         var facts = Extract(temp.Path);
-        Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresMigrationFileDeclared);
-        Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresMigrationOperation);
-        Assert.Equal("t", Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresSchemaTableDeclared).TargetSymbol);
-        Assert.Equal("t.id", Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresSchemaColumnDeclared).TargetSymbol);
-        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap);
+        Assert.Single(facts, fact => fact.FactType == FactTypes.SqlMigrationFileDeclared);
+        Assert.Single(facts, fact => fact.FactType == FactTypes.SqlMigrationOperation);
+        Assert.Equal("t", Assert.Single(facts, fact => fact.FactType == FactTypes.SqlSchemaTableDeclared).TargetSymbol);
+        Assert.Equal("t.id", Assert.Single(facts, fact => fact.FactType == FactTypes.SqlSchemaColumnDeclared).TargetSymbol);
+        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap);
         Assert.Equal("CreateTableClauseUnsupported", gap.Properties["classification"]);
     }
 
@@ -642,9 +656,9 @@ public sealed class PostgresSchemaMigrationExtractorTests
             "CREATE TABLE archive.records (visible_column text, \"private_column\" text);\n");
 
         var facts = Extract(temp.Path);
-        var column = Assert.Single(facts, fact => fact.FactType == FactTypes.PostgresSchemaColumnDeclared);
+        var column = Assert.Single(facts, fact => fact.FactType == FactTypes.SqlSchemaColumnDeclared);
         Assert.Equal("visible_column", column.Properties["columnName"]);
-        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap);
+        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap);
         Assert.Equal("CreateTableClauseUnsupported", gap.Properties["classification"]);
         Assert.Equal("reduced-static-evidence", gap.Properties["coverageLabel"]);
         Assert.DoesNotContain("private_column", JsonSerializer.Serialize(facts), StringComparison.Ordinal);
@@ -660,10 +674,10 @@ public sealed class PostgresSchemaMigrationExtractorTests
         var facts = Extract(temp.Path);
 
         Assert.Equal(["id", "parent_id"], facts
-            .Where(fact => fact.FactType == FactTypes.PostgresSchemaColumnDeclared)
+            .Where(fact => fact.FactType == FactTypes.SqlSchemaColumnDeclared)
             .Select(fact => fact.Properties["columnName"]).Order(StringComparer.Ordinal).ToArray());
-        Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.PostgresSchemaConstraintDeclared);
-        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigrationGap);
+        Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.SqlSchemaConstraintDeclared);
+        var gap = Assert.Single(facts, fact => fact.RuleId == RuleIds.DatabaseSqlSchemaMigrationGap);
         Assert.Equal("CreateTableClauseUnsupported", gap.Properties["classification"]);
     }
 

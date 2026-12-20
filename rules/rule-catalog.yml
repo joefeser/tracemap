@@ -5621,7 +5621,7 @@ rules:
 
   - id: database.postgres.schema-migration.v1
     name: PostgreSQL schema and migration surface
-    description: Extracts bounded schema-snapshot, table, column, named constraint, simple index, enum, routine, destructive-change, migration-operation, and migration-file evidence from explicit checked-in PostgreSQL DDL.
+    description: Extracts bounded schema-snapshot, table, column, named constraint, simple index, enum, routine, destructive-change, migration-operation, and migration-file evidence from checked-in DDL that explicit engine evidence attributes to PostgreSQL, a scoped context declaration or a dump/snapshot format control.
     evidenceTier: Tier2Structural
     emits:
       - PostgresMigrationFileDeclared
@@ -5634,6 +5634,10 @@ rules:
       - PostgresSchemaRoutineDeclared
       - PostgresMigrationOperation
     limitations:
+      - Recognizing SQL grammar does not prove the database engine. These facts exist only where a scoped context declaration (engineFamily in a directive or sidecar) or a dump/snapshot format control attributes the statement; the same grammar without that evidence is emitted under database.sql.schema-migration.v1 with an unknown engine.
+      - A valid scoped declaration wins over conflicting syntax and emits an EngineSyntaxConflict gap and a declared-engine-syntax-conflict gap for review. Under a format control, a statement carrying syntax PostgreSQL rejects stays engine-unknown with an EngineSyntaxConflict gap. A declaration of the wildcard engineFamily unknown names no engine and cannot conflict with any syntax, so it emits neither gap.
+      - A migration file is a PostgreSQL migration file only when every recognized statement is attributed; one engine-unknown statement keeps the file under database.sql.schema-migration.v1.
+      - The engineFamily vocabulary of declarations stays closed to postgresql and unknown. Accepting another declared value would be a vocabulary extension and would not add parser support for that dialect.
       - Current bounded coverage recognizes unquoted identifiers in CREATE TABLE, single-subcommand ALTER TABLE ADD/DROP/RENAME COLUMN and RENAME TABLE, single-object DROP TABLE, named PRIMARY KEY/UNIQUE/FOREIGN KEY constraints, simple CREATE INDEX, CREATE TYPE AS ENUM, and CREATE FUNCTION/PROCEDURE statements; quoted identifiers and broader dialect shapes remain deferred.
       - Supported unquoted ASCII identities fold to lowercase. Quoted names remain masked. Server truncation and search paths are unresolved.
       - Schema-delta matches on PostgreSQL structural table and column facts retain underscores and dollar signs, require supplied schema qualifiers, and remain review-tier.
@@ -5650,13 +5654,48 @@ rules:
 
   - id: database.postgres.schema-migration.gap.v1
     name: PostgreSQL schema and migration gap
-    description: Records unreadable, incomplete, or unsupported shapes within the bounded PostgreSQL schema DDL families.
+    description: Records unreadable, incomplete, unsupported, or engine-conflicting shapes within bounded DDL that explicit engine evidence attributes to PostgreSQL.
     evidenceTier: Tier4Unknown
     emits:
       - AnalysisGap
     limitations:
       - A gap reports reduced static coverage for one checked-in surface; it does not establish that a live object or migration is absent, invalid, unapplied, or unsafe.
-      - Gap properties contain categorical classifications and statement ordinals only; raw SQL and unsafe identifiers are omitted.
+      - Gap properties contain categorical classifications, statement ordinals, engine evidence, and dialect marker codes only; raw SQL and unsafe identifiers are omitted.
+      - EngineSyntaxConflict records that explicit PostgreSQL evidence met syntax PostgreSQL rejects. It does not decide which side is wrong and does not identify another engine.
+
+  - id: database.sql.schema-migration.v1
+    name: SQL schema and migration surface (engine unknown)
+    description: Projects the bounded DDL grammar through engine-unknown fact types when no scoped context declaration or dump/snapshot format control attributes the statement to PostgreSQL.
+    evidenceTier: Tier2Structural
+    emits:
+      - SqlMigrationFileDeclared
+      - SqlMigrationOperation
+      - SqlSchemaTableDeclared
+      - SqlSchemaColumnDeclared
+      - SqlSchemaConstraintDeclared
+      - SqlSchemaIndexDeclared
+      - SqlSchemaEnumDeclared
+      - SqlSchemaRoutineDeclared
+    limitations:
+      - Recognizing SQL grammar does not prove the database engine. These facts carry the same identities, operation kinds, spans, statement hashes and coverage as database.postgres.schema-migration.v1 and add engineFamily plus engineEvidence; they do not name an engine.
+      - engineFamily is postgresql with engineEvidence inferred-distinctive-syntax when the statement uses syntax only the PostgreSQL family accepts, such as dollar quoting, the :: cast, CREATE TYPE AS ENUM, extension or foreign-data statements, publications, subscriptions, pg_cron, dblink or ILIKE. That is an inference, never an attribution, and it does not promote the fact to a PostgreSQL surface.
+      - Common type tokens such as int, varchar, text, timestamp or bigint are never engine evidence. dialectMarkers lists categorical codes for observed PostgreSQL-distinctive syntax and for syntax PostgreSQL rejects, including bracketed identifiers, IDENTITY(seed,increment), TOP, table hints, GO separators, AUTO_INCREMENT, backticks, WITHOUT ROWID, PRAGMA calls and exclusive type tokens. A conflict marker never comes from an identifier alone. A type token counts only in a type position (the declaration part of a CREATE, ALTER or DECLARE statement before its first SELECT, ending where a type ends, or inside CONVERT( or the AS of a CAST( or PARSE( call), a bracket is a delimited identifier only where an array subscript cannot stand (after an operand keyword, an operator, a quoted name or a numeric literal), TOP needs a count, a variable or a parenthesis, ENGINE= must follow a table element list or an ALTER TABLE name, and PRAGMA must start its statement. Documented limits of these positions are a type declaration that follows a subquery, an Oracle parameter typed after IN, SYSDATE used as a value, a PRAGMA inside a routine body, a bracketed alias that directly follows a closing parenthesis or bracket, a PostgreSQL function called top and written with whitespace before its parenthesis, and a user-defined type or domain named like an exclusive token; each is either not read as a marker or read as one. Markers do not identify another engine and their absence proves nothing.
+      - Dependency hints such as a provider package reference do not attribute a SQL file. TraceMap does not establish which project owns a SQL file, so package adjacency never changes engineFamily.
+      - Unquoted ASCII identities fold to lowercase by the bounded grammar's convention. That is an identity normalization of the recognized grammar, not an engine-specific identifier claim, and it may not match the target engine's identifier semantics.
+      - Recognizer coverage is identical to database.postgres.schema-migration.v1: quoted identifiers, column types, defaults, generated expressions, inline column constraints, check and exclusion expressions, expression, partial and include indexes, enum labels, routine signatures and bodies remain unsupported.
+      - Static DDL evidence does not prove migration execution, execution order, live schema existence, database state, data correctness, permissions, rollback, production use, or release safety.
+      - Raw SQL, source snippets, literals, connection material, local paths, and unsupported identifiers are not stored in fact properties.
+
+  - id: database.sql.schema-migration.gap.v1
+    name: SQL schema and migration gap (engine unknown)
+    description: Records unreadable, incomplete, unsupported, or engine-conflicting shapes within bounded DDL that no explicit engine evidence attributes to PostgreSQL.
+    evidenceTier: Tier4Unknown
+    emits:
+      - AnalysisGap
+    limitations:
+      - A gap reports reduced static coverage for one checked-in surface; it does not establish that a live object or migration is absent, invalid, unapplied, or unsafe.
+      - Gap properties contain categorical classifications, statement ordinals, engine evidence, and dialect marker codes only; raw SQL and unsafe identifiers are omitted.
+      - EngineSyntaxConflict records that a dump or snapshot format control or PostgreSQL-distinctive syntax met syntax PostgreSQL rejects. The statement stays engine-unknown; the gap does not decide which side is wrong and does not identify another engine.
 
   - id: database.sql-project.refactor-intent.v1
     name: SQL project refactor intent
@@ -5737,6 +5776,9 @@ rules:
     limitations:
       - A gap means the analyzed checked-in evidence did not establish context; it does not prove a live database context is absent or incorrect.
       - Gap properties use closed reason codes and safe spans only; parser exception text, sidecar values, directive bodies, SQL text, local paths, infrastructure names, and credential material are not rendered.
+      - A directive scopes a statement only when it stands on its own line between the previous statement and that statement's first line (the first statement, when several share that line); one written after another statement's text, detached, stacked above another directive, or in a file without statements scopes no statement and is recorded as an unattached-context-directive gap rather than ignored.
+      - Sidecars and directives are validated whether or not the SQL file holds a statement.
+      - Statement-scoped gaps carry the engine evidence that applied to their statement, and a GO batch separator is recognized only outside comments and literals.
       - Partial context analysis remains useful but is labeled reduced or failed and must not be interpreted as a clean script.
 
   - id: database.sql.secret-bearing-step.v1
@@ -5785,6 +5827,7 @@ rules:
       - Surface identity is span-derived; exact prerequisite matching may use a one-way key from a non-secret SQL object identifier while raw server/publication, database, role, host, connection, subscription, job, and remote-query values remain omitted.
       - Non-protected statements retain a structural snippet hash after comments and quoted/dollar-quoted contents are removed; protected-material statements deliberately remain span-only and hash-free.
       - Direction is emitted only when compatible explicit context declarations establish source and archive-target roles; otherwise it remains unknown with a gap.
+      - Surfaces and edges carry the engineFamily, engineEvidence, and dialectMarkers of their statement. Recognizing a PostgreSQL-mechanism statement does not attribute it: without a scoped declaration or format control the engine is inferred-distinctive-syntax at best, and the rule does not name a live engine.
 
   - id: database.postgres.archive-link.prerequisite.v1
     name: PostgreSQL archive-link prerequisite candidate
@@ -5795,7 +5838,8 @@ rules:
     limitations:
       - A prerequisite row describes evidence in the analyzed script set, not a live PostgreSQL or RDS capability check.
       - Missing-evidence does not mean an extension, server, mapping, grant, publication, subscription, or scheduler capability is absent at runtime.
-      - Reduced supporting surfaces produce reduced-static-evidence and no dependency edge; they are not promoted to complete prerequisite satisfaction.
+      - A prerequisite is established only when explicit engine evidence (a scoped declaration or a format control) attributes both the surface and its supporting statement to PostgreSQL and the supporting statement has complete context coverage. A supporting statement or a surface that is merely inferred-distinctive-syntax or engine-unknown produces reduced-static-evidence and no dependency edge, and is never promoted to complete prerequisite satisfaction.
+      - Each row carries the engineFamily and engineEvidence of the surface it reduces, plus supportingEngineFamily and supportingEngineEvidence of the supporting statement it names, so a supporting statement never borrows the engine basis of the surface. An inferred or unknown engine is never presented as a declared one.
 
   - id: database.postgres.archive-link.gap.v1
     name: PostgreSQL archive-link analysis gap
@@ -5806,14 +5850,16 @@ rules:
     limitations:
       - Archive-link gaps label partial static analysis and never establish runtime failure or absence of a live link.
       - Gap properties contain closed codes, mechanism, ordinal, and safe spans only; raw SQL, connection data, infrastructure identities, scheduled commands, and parser exception text are omitted.
+      - Gaps carry the engineFamily and engineEvidence of their statement so an unresolved engine stays visible.
 
   - id: database.postgres.permission.statement.v1
     name: PostgreSQL permission statement evidence
-    description: Classifies supported grants, revokes, ownership changes, default privileges, and role membership into safe categorical evidence.
+    description: Classifies supported grants, revokes, ownership changes, default privileges, and role membership into safe categorical evidence for statements that explicit engine evidence attributes to PostgreSQL.
     evidenceTier: Tier2Structural
     emits:
       - DatabasePermissionDeclared
     limitations:
+      - GRANT, REVOKE, and ownership statements are shared SQL grammar. This rule applies only when a scoped context declaration or a dump/snapshot format control attributes the statement to PostgreSQL; otherwise the same statement is emitted under database.sql.permission.statement.v1 with an unknown engine.
       - Static statement evidence does not prove effective privilege, role inheritance, object existence, execution order, transaction outcome, or runtime authorization.
       - Raw role, server, database, schema, table, routine, wrapper, and infrastructure names are omitted; only one-way non-secret identity keys may be retained for exact linking.
       - Unsupported clauses, quoted/dynamic identity, and malformed syntax produce reduced-coverage gaps rather than inferred permission state.
@@ -5827,6 +5873,7 @@ rules:
     limitations:
       - Registry mappings are deterministic review guidance, not authoritative PostgreSQL, provider, or version-specific authorization rules.
       - RDS-specific roles or capabilities are never inferred from generic SQL and require explicit owner validation.
+      - Each candidate carries the engineFamily, engineEvidence, and dialectMarkers of its operation. The registry is PostgreSQL guidance, so a candidate is complete only when explicit engine evidence (a scoped declaration or a format control) attributes the operation to PostgreSQL; an unknown or merely inferred engine does not become PostgreSQL evidence by being registered.
 
   - id: database.postgres.permission.coverage.v1
     name: PostgreSQL permission prerequisite coverage
@@ -5838,6 +5885,7 @@ rules:
       - Present-in-scripts means compatible static evidence exists; it does not mean a permission is active, effective, sufficient, or granted to the runtime role.
       - Complete support requires compatible opaque object and principal identities when the operation exposes them; missing or reduced operation identity produces unknown rather than arbitrary support.
       - Cross-file order, permission-after-operation, reduced inputs, and administrative capabilities cap results at unknown or needs-owner-review.
+      - Coverage rows and their gaps carry the engineFamily and engineEvidence of the operation. Only explicit engine evidence (a scoped declaration or a format control) establishes PostgreSQL evidence. An operation that no explicit evidence attributes to PostgreSQL, whether its engine is unknown or only inferred-distinctive-syntax, is reduced-operation-evidence with unknown status, and a supporting grant that no explicit evidence attributes to PostgreSQL has an unknown permission context that caps the result at needs-owner-review; neither can reach present-in-scripts.
       - The reducer does not simulate transactions, conditional/procedural execution, default privilege expansion, role inheritance, RLS/policies, catalog state, or cloud IAM.
 
   - id: database.postgres.permission.gap.v1
@@ -5848,6 +5896,29 @@ rules:
       - AnalysisGap
     limitations:
       - Gaps describe partial checked-in evidence and never establish a live denial, missing grant, or failed operation.
+      - Gap output contains closed reason codes and safe relative spans only; SQL, names, credentials, connection data, parser exceptions, and local paths are omitted.
+
+  - id: database.sql.permission.statement.v1
+    name: SQL permission statement evidence (engine unknown)
+    description: Classifies supported grants, revokes, ownership changes, default privileges, and role membership into safe categorical evidence when no scoped context declaration or dump/snapshot format control attributes the statement to PostgreSQL.
+    evidenceTier: Tier2Structural
+    emits:
+      - DatabasePermissionDeclared
+    limitations:
+      - Recognizing a permission statement does not prove the database engine. The fact carries the same action, capability, object kind and opaque identities as database.postgres.permission.statement.v1 and adds the engineFamily, engineEvidence and any dialectMarkers of its statement; it does not name an engine.
+      - A grant that no explicit evidence attributes to PostgreSQL, engine-unknown or only inferred-distinctive-syntax, has an unknown permission context, so prerequisite coverage caps at needs-owner-review instead of present-in-scripts.
+      - Static statement evidence does not prove effective privilege, role inheritance, object existence, execution order, transaction outcome, or runtime authorization.
+      - Raw role, server, database, schema, table, routine, wrapper, and infrastructure names are omitted; only one-way non-secret identity keys may be retained for exact linking.
+      - Unsupported clauses, quoted/dynamic identity, and malformed syntax produce reduced-coverage gaps rather than inferred permission state.
+
+  - id: database.sql.permission.gap.v1
+    name: SQL permission evidence gap (engine unknown)
+    description: Records dynamic, malformed, unsupported, or unestablished permission statements that no explicit engine evidence attributes to PostgreSQL.
+    evidenceTier: Tier4Unknown
+    emits:
+      - AnalysisGap
+    limitations:
+      - A gap describes partial checked-in evidence and does not establish a live denial, missing grant, or failed operation.
       - Gap output contains closed reason codes and safe relative spans only; SQL, names, credentials, connection data, parser exceptions, and local paths are omitted.
 
   - id: database.sql.operator-runbook-packet.v1

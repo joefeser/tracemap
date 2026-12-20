@@ -2191,7 +2191,14 @@ dotnet run --project src/dotnet/TraceMap.Cli -- scan --repo samples/sql-executio
 Inspect `facts.ndjson`, `index.sqlite`, `report.md`, and
 `logs/analyzer.log`. Expected facts include
 `SqlExecutionContextDeclared`, `SqlExecutionContextCandidate`, and cataloged
-`AnalysisGap` rows. Output must retain rule IDs, tiers, repo-relative spans,
+`AnalysisGap` rows. Context facts and statement-scoped context gaps carry
+`engineFamily` and `engineEvidence`: the sidecar's explicit steps are
+`declared`, PostgreSQL-distinctive syntax alone is
+`inferred-distinctive-syntax`, and portable shapes such as `SELECT`,
+`DROP TABLE` or `GRANT` stay `unknown` with a `missing-context-evidence` gap.
+A declaration that disagrees with the statement's syntax keeps the declared
+engine and emits `declared-engine-syntax-conflict`. Output must retain rule
+IDs, tiers, repo-relative spans,
 commit SHA, extractor version, coverage, and limitations while omitting raw SQL,
 directive/sidecar bodies, connection data, credentials, infrastructure names,
 scheduled command bodies, and local absolute paths. The report must describe
@@ -2227,11 +2234,21 @@ dotnet run --project src/dotnet/TraceMap.Cli -- scan --repo samples/postgres-arc
 
 Expected output includes `DatabaseLinkSurfaceDeclared`,
 `DatabasePrerequisiteCandidate`, `DatabaseLinkEdgeCandidate`, and cataloged
-archive-link gaps. Inspect NDJSON, SQLite, Markdown, and logs for rule IDs,
-tiers, commit SHA, extractor version, coverage, limitations, supporting fact
-IDs, and category-only context/direction. Connection inputs, user-mapping
-values, subscription data, scheduled bodies, infrastructure identifiers, and
-local paths must not appear. The report must not claim connectivity, applied
+archive-link gaps. Surfaces, prerequisite candidates, edges and gaps carry the
+`engineFamily` and `engineEvidence` of their statement: `declared` under a
+scoped context declaration, otherwise `inferred-distinctive-syntax` at best,
+never an attribution from the mechanism syntax alone. A prerequisite is
+`established-static-evidence` with an edge only when explicit engine evidence
+attributes both the surface and its supporting statement to PostgreSQL and the
+supporting statement has complete context coverage. In this fixture that holds
+for the declared `fdw.sql` and `logical.sql` chains; `cron.sql` and `dblink.sql`
+declare no engine, so their extension prerequisite is `reduced-static-evidence`
+with no edge. A candidate that names a supporting statement also carries
+`supportingEngineFamily` and `supportingEngineEvidence`. Inspect NDJSON, SQLite,
+Markdown, and logs for rule IDs, tiers, commit SHA, extractor version,
+coverage, limitations, supporting fact IDs, and category-only
+context/direction. Connection inputs, user-mapping values, subscription data,
+scheduled bodies, infrastructure identifiers, and local paths must not appear. The report must not claim connectivity, applied
 state, permissions, replication health, scheduling success, or archive
 correctness.
 
@@ -2247,9 +2264,17 @@ dotnet run --project src/dotnet/TraceMap.Cli -- scan --repo samples/postgres-per
 
 Expected output includes `DatabasePermissionDeclared`, permission-owned
 `DatabasePrerequisiteCandidate`, `DatabasePrerequisiteEvidence`, and cataloged
-permission gaps. Inspect NDJSON, SQLite, Markdown, and logs for the registry
-version, closed capability/status/reason codes, supporting or contradicting fact
-IDs, safe spans, rule/tier, coverage, and limitations. Raw SQL, role/object/
+permission gaps. The grants under a scoped `engine=postgresql` declaration use
+`database.postgres.permission.statement.v1`; the undeclared `ALTER ... OWNER
+TO`, `ALTER DEFAULT PRIVILEGES` and role-membership statements use
+`database.sql.permission.statement.v1` with `engineFamily=unknown`. Prerequisite
+candidates, coverage rows and gaps carry the engine evidence of their operation.
+The report section is `PostgreSQL Permission Prerequisite Evidence` because the
+declared grants are attributed, and each row states its own
+`engineFamily` / `engineEvidence` in the Engine column.
+Inspect NDJSON, SQLite, Markdown, and logs for the registry version, closed
+capability/status/reason codes, supporting or contradicting fact IDs, safe
+spans, rule/tier, coverage, and limitations. Raw SQL, role/object/
 infrastructure names, credentials, connection data, and local paths must be
 absent. `present-in-scripts` must be described as checked-in evidence only and
 must never claim effective or sufficient runtime access.
@@ -2264,16 +2289,70 @@ dotnet test src/dotnet/TraceMap.sln --filter FullyQualifiedName~PostgresSchemaMi
 dotnet run --project src/dotnet/TraceMap.Cli -- scan --repo samples/postgres-schema-migration --out /tmp/tracemap-postgres-schema-smoke
 ```
 
-Expected output may include `PostgresMigrationFileDeclared`,
+Recognizing SQL grammar does not prove the database engine. In
+`samples/postgres-schema-migration`, only `004_schema_snapshot.sql` carries a
+format control: it yields `PostgresMigrationFileDeclared`,
 `PostgresMigrationOperation`, `PostgresSchemaTableDeclared`,
-`PostgresSchemaColumnDeclared`, `PostgresSchemaConstraintDeclared`,
-`PostgresSchemaIndexDeclared`, and cataloged gaps. Inspect generated output for
-rule IDs, tiers, repository-relative spans, commit SHA, extractor version,
-coverage, and limitations. Raw SQL, expressions, predicates, literals, quoted
-or unsupported identifiers, connection material, and local paths must not
-appear. Static facts must not claim migration execution, live objects, index
-selection, uniqueness, referential integrity, compatibility, rollback, or
-release safety.
+`PostgresSchemaColumnDeclared`, `PostgresSchemaIndexDeclared` and
+`PostgresSchemaSnapshotDeclared`. `001`–`003` declare no engine, so the same
+statements yield the engine-unknown `SqlMigrationFileDeclared`,
+`SqlMigrationOperation` and `SqlSchema*` fact types under
+`database.sql.schema-migration.v1` with `engineFamily=unknown` (the enum and
+dollar-quoted routine in `002` infer `postgresql` with
+`engineEvidence=inferred-distinctive-syntax`). No file may produce a
+`Postgres*` fact without a scoped context declaration or a format control.
+Inspect generated output for rule IDs, tiers, repository-relative spans,
+commit SHA, extractor version, engine evidence, coverage, and limitations. Raw
+SQL, expressions, predicates, literals, quoted or unsupported identifiers,
+connection material, and local paths must not appear. Static facts must not
+claim migration execution, live objects, index selection, uniqueness,
+referential integrity, compatibility, rollback, or release safety.
+
+## SQL Engine Attribution Smoke
+
+Engine attribution changes should run the focused tests and scan the
+public-safe attribution fixture:
+
+```bash
+dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj \
+  --filter FullyQualifiedName~SqlEngineAttributionTests
+dotnet run --project src/dotnet/TraceMap.Cli -- scan \
+  --repo samples/sql-engine-attribution --out /tmp/tracemap-sql-engine-attribution-smoke
+dotnet run --project src/dotnet/TraceMap.Cli -- database-design-review \
+  --index /tmp/tracemap-sql-engine-attribution-smoke/index.sqlite \
+  --out /tmp/tracemap-sql-engine-attribution-design-review
+```
+
+The fixture README lists the expected surface for each file. Confirm:
+
+- Only scoped `engine=postgresql` declarations, an active dump header and the
+  snapshot directive attribute statements. A provider package reference,
+  PostgreSQL-distinctive syntax alone, a marker inside a string literal, and a
+  directive value outside `postgresql|unknown` never do.
+- A declared engine wins over conflicting syntax and emits
+  `EngineSyntaxConflict` and `declared-engine-syntax-conflict` gaps. Under a
+  format control, conflicting syntax leaves the statement engine-unknown.
+- A declared `engine=unknown` names no engine, so it emits neither conflict gap
+  whatever the syntax.
+- A conflict marker never comes from an identifier alone. Under a dump header,
+  a snapshot directive or a declaration, a column named `rowversion`, `engine`,
+  `top` or `pragma`, an array subscript with whitespace (`nums [idx]`) and a
+  bare `SELECT top FROM jobs` stay attributed with no `dialectMarkers`, while
+  `SELECT TOP 10 [Id]`, `ENGINE=InnoDB` after a table element list, a
+  statement-initial `PRAGMA` and a type in a declaration position keep theirs.
+- Portable `SELECT`, `DROP`, `GRANT`, `DELETE`, `SHOW` and `TRUNCATE` keep
+  their step kinds, stop conditions, capability requirements, query hashes and
+  permission identities with `engineFamily=unknown` and a
+  `missing-context-evidence` gap.
+- `CREATE TABLE t;`, `WITHOUT ROWID` and bracketed T-SQL each produce one gap
+  with any evidenced `dialectMarkers`, and no migration-file fact. Mixed
+  supported and malformed input counts and hashes only the successes.
+- The design-review packet lists engine-unknown items with
+  `engineFamily=unknown` beside attributed items with
+  `engineFamily=postgresql`, without a `CompatiblePostgresEvidenceUnavailable`
+  gap.
+- Two scans of the fixture produce byte-identical `facts.ndjson`,
+  `index.sqlite` rows and reports.
 
 ## SQL Project Refactor Intent Smoke
 
@@ -2405,6 +2484,14 @@ query/table correlation is exact and source-scoped, and route references come
 only from existing bounded path evidence. For the single-index packet, confirm
 route references are zero and `SingleIndexRoutePathUnavailable` labels the
 missing combined graph/path contract without per-query route-absence claims.
+Schema rows carry `engineFamily` and `engineEvidence`: rows from `004` are
+`postgresql`, rows from `001`–`003` are `unknown`, and the packet's
+`CompatiblePostgresEvidenceUnavailable` gap appears only when the index has
+neither surface. A schema fact skipped for incompatible provenance is reported
+as `PostgresEvidenceProvenanceUnavailable` only when its rule is a
+`database.postgres.schema-migration.*` rule, and as
+`SqlEvidenceProvenanceUnavailable` when its rule is a
+`database.sql.schema-migration.*` rule.
 
 The smoke must not require PostgreSQL or network access. Confirm the packet does
 not render raw SQL, snippets or snippet hashes, credentials, connection
@@ -2496,7 +2583,12 @@ dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj \
 
 Use checked-in synthetic SQL containing `CREATE TYPE ... AS ENUM`,
 `CREATE FUNCTION`, and `CREATE PROCEDURE`, including dollar-quoted bodies and
-quoted-identifier negative cases. Confirm facts retain rule ID, Tier 2,
+quoted-identifier negative cases. Distinctive syntax alone infers the engine:
+without a scoped declaration or a format control the facts are
+`SqlSchemaEnumDeclared` and `SqlSchemaRoutineDeclared` with
+`engineEvidence=inferred-distinctive-syntax`, and only explicit engine evidence
+yields `PostgresSchemaEnumDeclared` and `PostgresSchemaRoutineDeclared`.
+Confirm facts retain rule ID, Tier 2,
 repository-relative span, commit SHA, extractor version, coverage label, and
 limitations while omitting enum labels, routine signatures, parameters,
 return declarations, languages, bodies, literals, and raw SQL. Unsupported
@@ -2513,11 +2605,14 @@ dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj \
 
 Use checked-in synthetic SQL containing single-object `DROP TABLE`,
 single-subcommand `ALTER TABLE ... DROP COLUMN`, `RENAME COLUMN`, and
-`RENAME TO`. Confirm facts retain safe source/new identities, categorical drop
-behavior, rule ID, Tier 2, repository-relative span, commit SHA, extractor
-version, coverage label, and limitations. Quoted identifiers, multi-object
-drops, and multi-subcommand alterations must emit Tier 4 categorical gaps
-without raw SQL or unsupported identities.
+`RENAME TO`. These are shared SQL grammar: without explicit engine evidence the
+operations are `SqlMigrationOperation` facts under
+`database.sql.schema-migration.v1` with `engineFamily=unknown`. Confirm facts
+retain safe source/new identities, categorical drop behavior, rule ID, Tier 2,
+repository-relative span, commit SHA, extractor version, coverage label, and
+limitations. Quoted identifiers, multi-object drops, and multi-subcommand
+alterations must emit Tier 4 categorical gaps without raw SQL or unsupported
+identities.
 
 ### PostgreSQL checked-in schema snapshot evidence
 

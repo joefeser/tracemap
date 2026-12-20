@@ -315,6 +315,17 @@ public static class FactTypes
     public const string PostgresSchemaEnumDeclared = nameof(PostgresSchemaEnumDeclared);
     public const string PostgresSchemaRoutineDeclared = nameof(PostgresSchemaRoutineDeclared);
     public const string PostgresMigrationOperation = nameof(PostgresMigrationOperation);
+    // Engine-unknown projections of the same bounded DDL grammar. Recognizing shared
+    // SQL syntax does not prove the database engine; only explicit engine evidence
+    // (declared context or a dump/snapshot format control) produces Postgres* facts.
+    public const string SqlMigrationFileDeclared = nameof(SqlMigrationFileDeclared);
+    public const string SqlMigrationOperation = nameof(SqlMigrationOperation);
+    public const string SqlSchemaTableDeclared = nameof(SqlSchemaTableDeclared);
+    public const string SqlSchemaColumnDeclared = nameof(SqlSchemaColumnDeclared);
+    public const string SqlSchemaConstraintDeclared = nameof(SqlSchemaConstraintDeclared);
+    public const string SqlSchemaIndexDeclared = nameof(SqlSchemaIndexDeclared);
+    public const string SqlSchemaEnumDeclared = nameof(SqlSchemaEnumDeclared);
+    public const string SqlSchemaRoutineDeclared = nameof(SqlSchemaRoutineDeclared);
     public const string SqlProjectRefactorLogDeclared = nameof(SqlProjectRefactorLogDeclared);
     public const string SqlProjectRefactorOperation = nameof(SqlProjectRefactorOperation);
     public const string MsBuildBinlogObserved = nameof(MsBuildBinlogObserved);
@@ -599,6 +610,12 @@ public static class RuleIds
     public const string DatabasePostgresPermissionGap = "database.postgres.permission.gap.v1";
     public const string DatabasePostgresSchemaMigration = "database.postgres.schema-migration.v1";
     public const string DatabasePostgresSchemaMigrationGap = "database.postgres.schema-migration.gap.v1";
+    // Engine-unknown rules: the statement shape was recognized by shared SQL grammar,
+    // but no explicit engine evidence attributes it to PostgreSQL.
+    public const string DatabaseSqlPermissionStatement = "database.sql.permission.statement.v1";
+    public const string DatabaseSqlPermissionGap = "database.sql.permission.gap.v1";
+    public const string DatabaseSqlSchemaMigration = "database.sql.schema-migration.v1";
+    public const string DatabaseSqlSchemaMigrationGap = "database.sql.schema-migration.gap.v1";
     public const string DatabaseSqlProjectRefactorIntent = "database.sql-project.refactor-intent.v1";
     public const string DatabaseSqlProjectRefactorIntentGap = "database.sql-project.refactor-intent.gap.v1";
     public const string BuildMsBuildBinlogObservation = "build.msbuild-binlog.observation.v1";
@@ -776,11 +793,11 @@ public static class ScannerVersions
     public const string ConfigExtractor = "config/0.1.0";
     public const string SqlTextExtractor = "sql-text/0.1.0";
     public const string SqlShapeExtractor = "sql-shape/0.2.0";
-    public const string SqlExecutionContextExtractor = "sql-execution-context/0.1.0";
+    public const string SqlExecutionContextExtractor = "sql-execution-context/0.2.0"; // 0.2.0: engineFamily comes from engine evidence, not the recognized shape; facts gain engineEvidence and dialectMarkers; declared-engine-syntax-conflict gap (#1025)
     public const string SqlSecretSafetyExtractor = "sql-secret-safety/0.1.0";
-    public const string PostgresArchiveLinkExtractor = "postgres-archive-link/0.1.0";
-    public const string PostgresPermissionEvidenceExtractor = "postgres-permission-evidence/0.1.0";
-    public const string PostgresSchemaMigrationExtractor = "postgres-schema-migration/0.6.0";
+    public const string PostgresArchiveLinkExtractor = "postgres-archive-link/0.1.1"; // 0.1.1: surfaces, prerequisites, edges and gaps carry the statement's engineFamily, engineEvidence and dialectMarkers (#1025)
+    public const string PostgresPermissionEvidenceExtractor = "postgres-permission-evidence/0.2.0"; // 0.2.0: portable permission statements use the engine-unknown database.sql.permission.* rules unless engine evidence is explicit; prerequisite candidates, coverage and gaps carry the engine evidence (#1025)
+    public const string PostgresSchemaMigrationExtractor = "postgres-schema-migration/0.7.0"; // 0.7.0: shared DDL grammar emits engine-unknown Sql* facts under database.sql.schema-migration.v1; Postgres* facts require declared or format-control engine evidence (#1025)
     public const string SqlProjectRefactorExtractor = "sql-project-refactor/0.1.0";
     public const string MsBuildBinlogExtractor = "msbuild-binlog/0.1.0";
     public const string LegacyWcfExtractor = "legacy-wcf/0.3.1";

@@ -34,17 +34,21 @@ public static partial class PostgresPermissionEvidenceExtractor
         var facts = new List<CodeFact>();
         foreach (var statement in statements)
         {
+            contexts.TryGetValue(statement.Ordinal, out var contextFact);
+            // Permission statements are shared SQL grammar. They carry the PostgreSQL rules
+            // only when explicit engine evidence attributes the statement to PostgreSQL.
+            var attributed = IsAttributedToPostgreSql(contextFact);
             var permission = Classify(statement.StructuralText);
             if (permission is null)
             {
                 if (PermissionPrefixPattern().IsMatch(statement.StructuralText))
                 {
-                    facts.Add(CreateGap(manifest, relativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "unsupported-or-dynamic-permission-statement"));
+                    facts.Add(CreateGap(manifest, relativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "unsupported-or-dynamic-permission-statement",
+                        Rule(attributed, isGap: true), engine: contextFact));
                 }
                 continue;
             }
 
-            contexts.TryGetValue(statement.Ordinal, out var contextFact);
             var coverage = statement.LexicallyComplete && permission.IdentityEstablished ? "complete" : "reduced";
             var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
             {
@@ -58,6 +62,7 @@ public static partial class PostgresPermissionEvidenceExtractor
                 ["registryVersion"] = RegistryVersion,
                 ["statementOrdinal"] = statement.Ordinal.ToString()
             };
+            SqlEngineEvidence.CopyTo(properties, contextFact);
             if (permission.ObjectIdentity is not null) properties["objectIdentity"] = permission.ObjectIdentity;
             if (permission.RoleIdentity is not null) properties["roleIdentity"] = permission.RoleIdentity;
             if (permission.LinkIdentity is not null) properties["linkIdentity"] = permission.LinkIdentity;
@@ -65,7 +70,7 @@ public static partial class PostgresPermissionEvidenceExtractor
             facts.Add(FactFactory.Create(
                 manifest,
                 FactTypes.DatabasePermissionDeclared,
-                RuleIds.DatabasePostgresPermissionStatement,
+                Rule(attributed, isGap: false),
                 EvidenceTiers.Tier2Structural,
                 new EvidenceSpan(
                     relativePath,
@@ -81,7 +86,8 @@ public static partial class PostgresPermissionEvidenceExtractor
             if (!statement.LexicallyComplete || !permission.IdentityEstablished)
             {
                 facts.Add(CreateGap(manifest, relativePath, statement.StartLine, statement.EndLine, statement.Ordinal,
-                    !statement.LexicallyComplete ? "malformed-permission-statement" : "unknown-permission-identity"));
+                    !statement.LexicallyComplete ? "malformed-permission-statement" : "unknown-permission-identity",
+                    Rule(attributed, isGap: true), engine: contextFact));
             }
         }
 
@@ -93,16 +99,25 @@ public static partial class PostgresPermissionEvidenceExtractor
             foreach (var capability in CandidateCapabilities(stepKind))
             {
                 var identity = OperationIdentity(statement.StructuralText, stepKind, capability, archiveSurface);
+                // The registry is PostgreSQL-specific review guidance. The candidate keeps the
+                // engine basis of its operation visible and is complete only when explicit engine
+                // evidence attributes the operation to PostgreSQL. Distinctive syntax alone is an
+                // inference and does not make a PostgreSQL prerequisite complete.
                 var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["candidateCapability"] = capability,
                     ["contextRole"] = ContextRole(contextFact),
-                    ["coverage"] = contextFact?.Properties.GetValueOrDefault("coverage") == "complete" && statement.LexicallyComplete ? "complete" : "reduced",
+                    ["coverage"] = contextFact?.Properties.GetValueOrDefault("coverage") == "complete"
+                        && statement.LexicallyComplete
+                        && IsAttributedToPostgreSql(contextFact)
+                        ? "complete"
+                        : "reduced",
                     ["limitation"] = PrerequisiteLimitation,
                     ["operationKind"] = stepKind ?? "unknown-sql-step",
                     ["registryVersion"] = RegistryVersion,
                     ["statementOrdinal"] = statement.Ordinal.ToString()
                 };
+                SqlEngineEvidence.CopyTo(properties, contextFact);
                 if (identity.ObjectIdentity is not null) properties["objectIdentity"] = identity.ObjectIdentity;
                 if (identity.RoleIdentity is not null) properties["roleIdentity"] = identity.RoleIdentity;
                 if (identity.LinkIdentity is not null) properties["linkIdentity"] = identity.LinkIdentity;
@@ -175,12 +190,20 @@ public static partial class PostgresPermissionEvidenceExtractor
                 && permission.Evidence.EndLine < declaration.Evidence.StartLine
                 && declaration.Evidence.EndLine < operation.Evidence.StartLine));
             var operationContext = operation.Properties.GetValueOrDefault("contextRole") ?? "unknown";
-            var permissionContextUnknown = grants.Any(permission => permission.Properties.GetValueOrDefault("contextRole") == "unknown");
+            // A grant needs explicit engine evidence to establish a PostgreSQL permission context.
+            // Without it the context is unknown, whatever roles were declared around it, so the
+            // grant can support a candidate only up to owner review. Distinctive syntax is an
+            // inference, not attribution.
+            var permissionContextUnknown = grants.Any(permission => permission.Properties.GetValueOrDefault("contextRole") == "unknown"
+                || !IsAttributedToPostgreSql(permission));
             var incompatibleContext = grants.Any(permission => operationContext != "unknown"
                 && permission.Properties.GetValueOrDefault("contextRole") is { } permissionContext
                 && permissionContext != "unknown"
                 && permissionContext != operationContext);
-            var operationReduced = operation.Properties.GetValueOrDefault("coverage") == "reduced";
+            // The operation's evidence is reduced unless explicit engine evidence attributes it to
+            // PostgreSQL; an inferred or unknown engine cannot reach present-in-scripts.
+            var operationReduced = operation.Properties.GetValueOrDefault("coverage") == "reduced"
+                || !IsAttributedToPostgreSql(operation);
 
             var (status, reason) = OwnerReviewCapabilities.Contains(capability)
                 ? ("needs-owner-review", "capability-requires-owner-validation")
@@ -219,6 +242,7 @@ public static partial class PostgresPermissionEvidenceExtractor
                 ["registryVersion"] = RegistryVersion,
                 ["statementOrdinal"] = ordinal.ToString()
             };
+            SqlEngineEvidence.CopyTo(properties, operation);
             properties["operationFactId"] = operation.FactId;
             if (linkIdentity is not null) properties["linkIdentity"] = linkIdentity;
             if (objectIdentity is not null) properties["objectIdentity"] = objectIdentity;
@@ -244,7 +268,7 @@ public static partial class PostgresPermissionEvidenceExtractor
 
             if (status is not "present-in-scripts")
             {
-                results.Add(CreateGap(manifest, operation.Evidence.FilePath, operation.Evidence.StartLine, operation.Evidence.EndLine, ordinal, $"{status}:{capability}"));
+                results.Add(CreateGap(manifest, operation.Evidence.FilePath, operation.Evidence.StartLine, operation.Evidence.EndLine, ordinal, $"{status}:{capability}", engine: operation));
             }
         }
 
@@ -377,14 +401,29 @@ public static partial class PostgresPermissionEvidenceExtractor
         ? $"Confirm `{capability}` is effective for the runtime role and target context."
         : $"Who owns validation of `{capability}` for the intended execution context?";
 
-    private static CodeFact CreateGap(ScanManifest manifest, string path, int start, int end, int ordinal, string kind) => FactFactory.Create(
-        manifest, FactTypes.AnalysisGap, RuleIds.DatabasePostgresPermissionGap, EvidenceTiers.Tier4Unknown,
-        new EvidenceSpan(path, Math.Max(1, start), Math.Max(Math.Max(1, start), end), null, nameof(PostgresPermissionEvidenceExtractor), ScannerVersions.PostgresPermissionEvidenceExtractor),
-        targetSymbol: ordinal > 0 ? $"sql-step-{ordinal:D4}" : null,
-        properties: new SortedDictionary<string, string>(StringComparer.Ordinal)
+    private static bool IsAttributedToPostgreSql(CodeFact? context) => SqlEngineEvidence.IsAttributedToPostgreSql(context);
+
+    private static string Rule(bool attributed, bool isGap) => (attributed, isGap) switch
+    {
+        (true, false) => RuleIds.DatabasePostgresPermissionStatement,
+        (true, true) => RuleIds.DatabasePostgresPermissionGap,
+        (false, false) => RuleIds.DatabaseSqlPermissionStatement,
+        (false, true) => RuleIds.DatabaseSqlPermissionGap
+    };
+
+    private static CodeFact CreateGap(ScanManifest manifest, string path, int start, int end, int ordinal, string kind, string? ruleId = null, CodeFact? engine = null)
+    {
+        var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
         {
             ["coverage"] = "reduced", ["gapKind"] = kind, ["limitation"] = GapLimitation, ["statementOrdinal"] = ordinal.ToString()
-        });
+        };
+        SqlEngineEvidence.CopyTo(properties, engine);
+        return FactFactory.Create(
+            manifest, FactTypes.AnalysisGap, ruleId ?? RuleIds.DatabasePostgresPermissionGap, EvidenceTiers.Tier4Unknown,
+            new EvidenceSpan(path, Math.Max(1, start), Math.Max(Math.Max(1, start), end), null, nameof(PostgresPermissionEvidenceExtractor), ScannerVersions.PostgresPermissionEvidenceExtractor),
+            targetSymbol: ordinal > 0 ? $"sql-step-{ordinal:D4}" : null,
+            properties: properties);
+    }
 
     [GeneratedRegex(@"^\s*(?<action>GRANT|REVOKE)\s+(?!GRANT\s+OPTION\s+FOR\b)(?<privileges>[A-Za-z_,\s]+?)\s+ON\s+(?<kind>DATABASE|SCHEMA|TABLE|SEQUENCE|FUNCTION|PROCEDURE|FOREIGN\s+SERVER|FOREIGN\s+DATA\s+WRAPPER)\s+(?<object>[A-Za-z_][A-Za-z0-9_$.]*)\s+(?:TO|FROM)\s+(?<role>[A-Za-z_][A-Za-z0-9_$]*)\s*;?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex GrantObjectPattern();
