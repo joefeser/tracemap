@@ -15,9 +15,11 @@ public sealed class NuGetDeclarationTests
     }
 
     [Theory]
-    [InlineData("csproj")]
-    [InlineData("vbproj")]
-    public async Task Legacy_consumer_sees_only_surviving_includes(string extension)
+    [InlineData("csproj", true)]
+    [InlineData("vbproj", true)]
+    [InlineData("csproj", false)]
+    [InlineData("vbproj", false)]
+    public async Task Legacy_consumer_sees_only_surviving_includes(string extension, bool hasGroup)
     {
         using var temp = new TempDirectory();
         File.WriteAllText(Path.Combine(temp.Path, $"App.{extension}"), """
@@ -73,6 +75,7 @@ public sealed class NuGetDeclarationTests
             AnalysisLevel = "Level1SemanticAnalysis", BuildStatus = "Succeeded", KnownGaps = [] };
         var oldProperties = n.Properties.Where(p => p.Key is not ("operation" or "declarationEligibility"))
             .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        if (!hasGroup) oldProperties.Remove("dependencyGroup");
         var old = FactFactory.Create(historical, FactTypes.PackageReferenced, RuleIds.ProjectFile, EvidenceTiers.Tier2Structural,
             n.Evidence with { ExtractorVersion = "project-file/0.4.2" }, targetSymbol: "Npgsql", properties: oldProperties);
         SqliteIndexWriter.Write(legacy, historical, [old]);
@@ -89,6 +92,7 @@ public sealed class NuGetDeclarationTests
             {"id":"b","kind":"dependency-surface","changeType":"changed","reference":{"surfaceKind":"package-config","packageName":"Npgsql","ecosystem":"nuget"}}]}
             """);
         var prior = await ContractDeltaReducer.ReduceAsync(new ReduceOptions(legacy, contract, Path.Combine(temp.Path, "prior")));
+        Assert.Contains(prior.Report.Gaps, g => g.GapKind == "UnqualifiedDeclaration" && g.Message.Contains("Rescan", StringComparison.Ordinal));
         Assert.All(prior.Report.Findings, f => Assert.Equal(ImpactClassifications.NoEvidenceReducedCoverage, f.Classification));
         var reduced = await ContractDeltaReducer.ReduceAsync(new ReduceOptions(combined, contract, Path.Combine(temp.Path, "reduce")));
         Assert.All(reduced.Report.Findings, f => Assert.Equal("current", Assert.Single(f.Evidence, e => e.FactType == FactTypes.PackageReferenced).SourceLabel));
@@ -262,5 +266,15 @@ public sealed class NuGetDeclarationTests
             Assert.False(f.Properties.ContainsKey("versionOverrideHash"));
         });
         Assert.DoesNotContain("synthetic-canary", System.Text.Json.JsonSerializer.Serialize(scan.Facts), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("packages.config")]
+    [InlineData("packages.lock.json")]
+    [InlineData("deps.json")]
+    public void Missing_group_does_not_turn_other_manifests_into_project_declarations(string manifest)
+    {
+        Assert.False(ProjectFileReader.IsUnqualifiedProjectReference(FactTypes.PackageReferenced, RuleIds.ProjectFile,
+            "project-file/0.4.2", new Dictionary<string, string> { ["manifestKind"] = manifest, ["ecosystem"] = "nuget" }));
     }
 }

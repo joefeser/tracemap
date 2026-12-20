@@ -9,7 +9,8 @@ public static partial class ProjectFileReader
     public static bool IsUnqualifiedProjectReference(string factType, string ruleId, string? extractorVersion,
         IReadOnlyDictionary<string, string> properties) =>
         factType == FactTypes.PackageReferenced && ruleId == RuleIds.ProjectFile
-        && properties.GetValueOrDefault("dependencyGroup") == "PackageReference"
+        && (properties.GetValueOrDefault("dependencyGroup") == "PackageReference"
+            || properties.GetValueOrDefault("manifestKind") is "csproj" or "vbproj")
         && (extractorVersion != "project-file/0.5.0"
             || properties.GetValueOrDefault("operation") != "Include"
             || properties.GetValueOrDefault("declarationEligibility") != "declared");
