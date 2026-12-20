@@ -1,7 +1,7 @@
 # SQL Execution Context Evidence
 
 TraceMap extracts deterministic intended execution-context evidence from
-checked-in PostgreSQL `.sql` files. It does not connect to a database, execute
+checked-in `.sql` files. It does not connect to a database, execute
 SQL, inspect the active client tab, certify a script as safe, or replace
 operator/DBA approval.
 
@@ -32,6 +32,13 @@ Unknown fields, versions, values, duplicate ordinals, or malformed JSON produce
 `database.sql.context.gap.v1` evidence and reduced coverage. Values from an
 invalid sidecar are not rendered.
 
+The `engineFamily` vocabulary stays closed to `postgresql` and `unknown`.
+A value outside it, such as `engine=sql-server`, is an invalid directive and
+leaves the engine unknown. Extending the vocabulary would be a declaration-only
+change and would not add parser support for another dialect. An explicit
+`unknown` is a wildcard rather than a contradiction, so a sidecar `unknown`
+takes precedence over a directive's `postgresql` and the engine stays unknown.
+
 ## Bounded Directive
 
 For small scripts, a line immediately before a statement can use the exact
@@ -45,13 +52,43 @@ Keys and values are closed. Comma separates multiple capability or stop codes.
 Ordinary comments are not declarations. A sidecar declaration has precedence;
 conflicting declarations emit a gap.
 
-## Static Inference
+## Statement Inference and Engine Evidence
 
-Recognized PostgreSQL statement shapes include extension setup, FDW/server
-setup, user mapping, schema import, foreign tables, grants/revokes,
-publications, subscriptions, `pg_cron`, validation queries, and destructive
-operations. Unresolved server/database roles remain `unknown` and produce
-missing-context evidence for context-sensitive steps.
+Recognizing a statement shape does not prove the database engine. TraceMap
+classifies recognized shapes, including extension setup, FDW/server setup,
+user mapping, schema import, foreign tables, grants/revokes, publications,
+subscriptions, `pg_cron`, validation queries, and destructive operations, into
+step kinds. It resolves the engine separately from evidence, strongest first:
+
+- `declared`: a scoped directive or sidecar declares `engineFamily`. A valid
+  declaration wins over weaker hints. When the declared engine meets syntax
+  that engine rejects, TraceMap keeps the declaration and emits a
+  `declared-engine-syntax-conflict` gap for review.
+- `format-control`: the file carries an active `-- PostgreSQL database dump`
+  header or a `-- tracemap-postgres-schema-snapshot: v1` directive. A statement
+  whose syntax that engine rejects stays `unknown`.
+- `inferred-distinctive-syntax`: the statement uses syntax only the PostgreSQL
+  family accepts, such as dollar quoting, the `::` cast, `CREATE TYPE … AS
+  ENUM`, extension or foreign-data statements, publications, subscriptions,
+  `pg_cron`, `dblink` or `ILIKE`. This is an inference on the syntax candidate
+  and never an attribution.
+- `unknown`: shared grammar such as `SELECT`, `DROP TABLE`, `GRANT`, `DELETE`,
+  `SHOW` or `TRUNCATE`, or conflicting markers without stronger evidence.
+
+Every context fact carries `engineFamily` and `engineEvidence`, plus
+`dialectMarkers` when categorical marker codes were observed. Markers record
+PostgreSQL-distinctive syntax and syntax PostgreSQL rejects, including bracketed
+identifiers, `IDENTITY(seed,increment)`, `TOP`, table hints, `GO` separators,
+`AUTO_INCREMENT`, backticks, `WITHOUT ROWID`, `PRAGMA` calls and exclusive type
+tokens. Markers never name another engine, and their absence proves nothing.
+Common type tokens such as `int`, `varchar`, `text` or `timestamp` are never
+engine evidence. A provider package reference near a SQL file is a dependency
+hint; TraceMap does not establish which project owns a SQL file, so package
+adjacency never changes `engineFamily`.
+
+Unresolved server/database roles remain `unknown` and produce
+missing-context evidence for context-sensitive steps. An unknown engine produces
+`missing-context-evidence` for its step and reduced coverage.
 
 Context facts store categorical metadata, line spans, rule IDs, evidence tiers,
 commit SHA, extractor version, and a hash of structural tokens after comments

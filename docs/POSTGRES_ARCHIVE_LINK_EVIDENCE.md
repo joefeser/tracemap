@@ -24,8 +24,23 @@ and publications, or emit `missing-evidence`. Missing evidence is not a claim
 that a live PostgreSQL/RDS object or capability is absent.
 
 Direction is emitted only when compatible explicit execution-context
-declarations establish `source` and `archive-target` roles. Inferred, unknown,
+declarations establish `source` and archive-target roles. Inferred, unknown,
 conflicting, dynamic, or malformed evidence remains reduced and produces a
 cataloged gap. Static edges do not prove connectivity, applied state,
 permissions, replication health, job registration/execution, or archive
 correctness, and they do not replace DBA/operator approval.
+
+## Engine evidence
+
+Recognizing a PostgreSQL-mechanism statement does not prove the database
+engine. `postgres-archive-link/0.1.1` keeps the basis of every surface visible:
+surfaces, prerequisite candidates, edges, and gaps carry the `engineFamily`,
+`engineEvidence`, and any `dialectMarkers` of their statement, resolved as
+described in [SQL Execution Context](SQL_EXECUTION_CONTEXT.md). A scoped
+declaration or a dump/snapshot format control yields `declared` or
+`format-control`. Without one, the mechanism syntax alone yields
+`engineFamily=postgresql` with `engineEvidence=inferred-distinctive-syntax`,
+an inference rather than an attribution, and a statement that also carries
+syntax PostgreSQL rejects stays engine-unknown with `engineEvidence=conflicting`.
+The archive-link grammar is unchanged; only the unresolved engine is now
+stated on the facts instead of being implied by the rule name.

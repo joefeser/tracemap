@@ -1,8 +1,32 @@
 # PostgreSQL Permission Prerequisite Evidence
 
-TraceMap indexes supported PostgreSQL permission statements and compares them
+TraceMap indexes supported permission statements and compares them
 with static operation capability candidates. This is script-set evidence, not
 an effective privilege calculator.
+
+Permission statements are shared SQL grammar, so recognizing one does not
+prove the engine. `GRANT`, `REVOKE`, `ALTER ... OWNER TO`,
+`ALTER DEFAULT PRIVILEGES` and role membership carry the PostgreSQL statement
+rule `database.postgres.permission.statement.v1` only when a scoped context
+declaration or a dump/snapshot format control attributes the statement to
+PostgreSQL. Otherwise the same fact is emitted under
+`database.sql.permission.statement.v1` with an unknown engine, and its
+unsupported-statement gaps use `database.sql.permission.gap.v1`. Both rules
+project the same action, capability, object kind and opaque identities and add
+`engineFamily` and `engineEvidence`. An engine-unknown grant has an unknown
+permission context, so prerequisite coverage caps at `needs-owner-review`
+instead of `present-in-scripts`.
+
+The prerequisite registry applies to PostgreSQL-mechanism operations, so its
+candidates stay under `database.postgres.permission.prerequisite.v1` and
+`database.postgres.permission.coverage.v1`. Each candidate, coverage row and
+gap carries the `engineFamily` and `engineEvidence` of its operation. A
+candidate is complete only when the operation's engine family is `postgresql`;
+an operation with an unknown engine has `unknown` coverage with reason
+`reduced-operation-evidence`, and a supporting grant whose engine family is not
+`postgresql` has an unknown permission context
+(`needs-owner-review`, `permission-context-unknown`). Declared roles alone do
+not make either side PostgreSQL evidence.
 
 The versioned `postgres-permission-prerequisites/v1` registry covers extension
 creation, foreign server creation/usage, user mappings, foreign schema import,
