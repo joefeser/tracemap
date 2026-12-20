@@ -245,7 +245,7 @@ public static class ContractDeltaReducer
     private const string SqlSingleReportType = "SqlSchemaChangeImpactSingleV1";
     private const string SqlCombinedReportType = "SqlSchemaChangeImpactCombinedV1";
     private const string Algorithm = "contract-delta-fact-match";
-    private const string AlgorithmVersion = "2.0";
+    private const string AlgorithmVersion = "2.1";
 
     internal static readonly IReadOnlyList<string> DefaultLimitations =
     [
@@ -541,7 +541,7 @@ public static class ContractDeltaReducer
                 limitedGaps.Count,
                 gapsTruncated || findingsArray.Any(finding => finding.Classification == ImpactClassifications.TruncatedByLimit)),
             Gaps = limitedGaps,
-            Limitations = DefaultLimitations
+            Limitations = selectedChanges.Any(IsPackageChange) ? [.. DefaultLimitations, PackageDeltaIdentity.Limitation] : DefaultLimitations
         };
 
         var format = NormalizeFormat(options.Format);
@@ -1080,10 +1080,16 @@ public static class ContractDeltaReducer
         var factsForMatching = isCombined && input.IsSqlSchemaDelta
             ? index.ProjectedCombinedSqlSurfaceFacts.Concat(index.Facts.Where(fact => fact.FactType == FactTypes.AnalysisGap))
             : index.Facts;
+        var unresolvedPackage = IsPackageChange(change)
+            && !PackageDeltaIdentity.IsComplete(PackageDeltaIdentity.Ecosystem(change.Reference), PackageName(change));
         var matchedItems = factsForMatching
             .Where(fact => string.IsNullOrWhiteSpace(options.Source) || string.Equals(fact.SourceLabel, options.Source, StringComparison.Ordinal))
             .Select(fact => (Fact: fact, Match: MatchFact(change, fact)))
-            .Where(item => item.Match.Strength != MatchStrength.None)
+            .Where(item =>
+            {
+                unresolvedPackage |= ReferenceEquals(item.Match, EvidenceMatch.UnresolvedPackage);
+                return item.Match.Strength != MatchStrength.None;
+            })
             .OrderByDescending(item => item.Match.Strength)
             .ThenBy(item => item.Match.ReviewOnly)
             .ThenBy(item => item.Fact.SourceLabel ?? string.Empty, StringComparer.Ordinal)
@@ -1094,9 +1100,12 @@ public static class ContractDeltaReducer
 
         if (matchedItems.Length == 0)
         {
-            var noEvidenceClassification = NoEvidenceClassification(index, isCombined);
+            var noEvidenceClassification = unresolvedPackage || (index.HasKnownGaps && IsPackageChange(change))
+                ? ImpactClassifications.UnknownAnalysisGap : NoEvidenceClassification(index, isCombined);
             var coverageEvidence = BuildNoMatchEvidence(index, change, options, noEvidenceClassification);
-            return BuildFinding(input, change, noEvidenceClassification, BuildReason(noEvidenceClassification, isCombined), [], [coverageEvidence], options, isCombined);
+            return BuildFinding(input, change, noEvidenceClassification,
+                unresolvedPackage ? "Missing or unsupported package ecosystem or incomplete package coordinate requires review."
+                    : BuildReason(noEvidenceClassification, isCombined), [], [coverageEvidence], options, isCombined);
         }
 
         var matchesTruncated = matchedItems.Length > evidenceBudget;
@@ -1380,6 +1389,14 @@ public static class ContractDeltaReducer
 
     private static EvidenceMatch MatchAnalysisGap(NormalizedChange change, IndexedFact fact)
     {
+        if (IsPackageChange(change) && Value(fact.Properties, "packageName", "package") is { } package)
+        {
+            var comparison = PackageDeltaIdentity.Compare(PackageDeltaIdentity.Ecosystem(change.Reference), PackageName(change),
+                PackageDeltaIdentity.Ecosystem(fact.Properties), package);
+            return comparison == PackageComparison.Equal ? new EvidenceMatch(MatchStrength.Textual, true, "analysis-gap")
+                : comparison == PackageComparison.Unresolved ? EvidenceMatch.UnresolvedPackage : EvidenceMatch.None;
+        }
+
         var terms = SearchTerms(change).ToArray();
         if (terms.Length == 0)
         {
@@ -1455,28 +1472,27 @@ public static class ContractDeltaReducer
         return EvidenceMatch.None;
     }
 
+    private static bool IsPackageChange(NormalizedChange change) =>
+        change.Kind == "package" || (change.Kind == "dependency-surface"
+            && string.Equals(NormalizeSurfaceKind(Value(change.Reference, "surfaceKind", "kind")), "package-config", StringComparison.OrdinalIgnoreCase));
+
+    private static string? PackageName(NormalizedChange change) => change.Kind == "package"
+        ? Value(change.Reference, "packageName", "name")
+        : Value(change.Reference, "packageName", "surfaceName", "name", "stableKey");
+
     private static EvidenceMatch MatchPackage(NormalizedChange change, IndexedFact fact)
     {
         if (fact.FactType != FactTypes.PackageReferenced)
-        {
             return EvidenceMatch.None;
-        }
 
-        var expectedName = Value(change.Reference, "packageName", "name");
-        var expectedEcosystem = Value(change.Reference, "ecosystem");
-        var actualName = Value(fact.Properties, "packageName", "name", "targetSymbol", "package");
-        var actualEcosystem = Value(fact.Properties, "ecosystem", "packageManager");
-        if (expectedName is not null && actualName is not null && NamesMatch(expectedName, actualName))
+        var comparison = PackageDeltaIdentity.Compare(PackageDeltaIdentity.Ecosystem(change.Reference), PackageName(change),
+            PackageDeltaIdentity.Ecosystem(fact.Properties), Value(fact.Properties, "packageName", "package", "dependencyName", "moduleName", "name"));
+        return comparison switch
         {
-            var ecosystemMatches = string.IsNullOrWhiteSpace(expectedEcosystem)
-                || string.IsNullOrWhiteSpace(actualEcosystem)
-                || string.Equals(expectedEcosystem, actualEcosystem, StringComparison.OrdinalIgnoreCase);
-            return ecosystemMatches
-                ? new EvidenceMatch(expectedEcosystem is null ? MatchStrength.Member : MatchStrength.TypeAndMember, expectedEcosystem is null || actualEcosystem is null, "package")
-                : EvidenceMatch.None;
-        }
-
-        return EvidenceMatch.None;
+            PackageComparison.Equal => new EvidenceMatch(MatchStrength.TypeAndMember, false, change.Kind),
+            PackageComparison.Unresolved => EvidenceMatch.UnresolvedPackage,
+            _ => EvidenceMatch.None
+        };
     }
 
     private static EvidenceMatch MatchSchema(NormalizedChange change, IndexedFact fact)
@@ -1651,7 +1667,6 @@ public static class ContractDeltaReducer
     private static EvidenceMatch MatchDependencySurface(NormalizedChange change, IndexedFact fact)
     {
         var expectedKind = NormalizeSurfaceKind(Value(change.Reference, "surfaceKind", "kind"));
-        var expectedEcosystem = Value(change.Reference, "ecosystem");
         var actualKind = SurfaceKind(fact);
         if (expectedKind is null)
         {
@@ -1662,6 +1677,11 @@ public static class ContractDeltaReducer
         if (!kindMatches)
         {
             return EvidenceMatch.None;
+        }
+
+        if (string.Equals(expectedKind, "package-config", StringComparison.OrdinalIgnoreCase))
+        {
+            return MatchPackage(change, fact);
         }
 
         if (string.Equals(expectedKind, "sql-persistence", StringComparison.OrdinalIgnoreCase))
@@ -1678,12 +1698,7 @@ public static class ContractDeltaReducer
         var nameMatches = fact.SearchTextCandidates.Any(candidate => NamesMatch(expectedName, candidate))
             || PropertyValues(fact, "surfaceName", "stableKey", "name", "tableName", "packageName", "package", "path", "normalizedPathKey", "routeTemplate")
                 .Any(value => NamesMatch(expectedName, value) || string.Equals(expectedName, value, StringComparison.OrdinalIgnoreCase));
-        var ecosystemMatches = expectedEcosystem is null
-            || !string.Equals(actualKind, "package-config", StringComparison.OrdinalIgnoreCase)
-            || PropertyValues(fact, "ecosystem", "packageEcosystem", "packageManager")
-                .Any(value => string.Equals(expectedEcosystem, value, StringComparison.OrdinalIgnoreCase));
         return nameMatches
-            && ecosystemMatches
             ? new EvidenceMatch(MatchStrength.TypeAndMember, false, "dependency-surface")
             : EvidenceMatch.None;
     }
@@ -1888,7 +1903,7 @@ public static class ContractDeltaReducer
             SourceIndexId = fact.SourceIndexId,
             ScanId = fact.ScanId,
             SourceSymbol = SafeSymbol(fact.SourceSymbol),
-            Metadata = SafeMetadata(fact.Properties, match.EvidenceKind)
+            Metadata = SafeMetadata(fact, match.EvidenceKind)
         };
     }
 
@@ -1964,7 +1979,7 @@ public static class ContractDeltaReducer
                     manifest.BuildStatus,
                     HashOrNull(manifest.RemoteUrl ?? manifest.RepoName))
             ]);
-        return new IndexData(false, manifest, summary, facts, []);
+        return new IndexData(false, manifest, summary, facts, [], manifest.KnownGaps is { Count: > 0 });
     }
 
     private static async Task<IndexData> ReadCombinedIndexAsync(SqliteConnection connection, string? sourceFilter, CancellationToken cancellationToken)
@@ -2021,7 +2036,8 @@ public static class ContractDeltaReducer
             null,
             null,
             sources);
-        return new IndexData(true, sources.Count == 1 ? manifests.Values.FirstOrDefault() : null, summary, facts, projectedCombinedSqlSurfaceFacts);
+        return new IndexData(true, sources.Count == 1 ? manifests.Values.FirstOrDefault() : null, summary, facts, projectedCombinedSqlSurfaceFacts,
+            manifests.Values.Any(manifest => manifest.KnownGaps is { Count: > 0 }));
     }
 
     private static IReadOnlyList<IndexedFact> ProjectCombinedSqlSurfaceFacts(IReadOnlyList<IndexedFact> facts)
@@ -2157,9 +2173,13 @@ public static class ContractDeltaReducer
         var isCombined = await TableExistsAsync(connection, "combined_facts", cancellationToken);
         var facts = new List<IndexedFact>();
         await using var command = connection.CreateCommand();
+        command.CommandText = "select count(*) from pragma_table_info($table) where name = 'extractor_version' collate nocase;";
+        command.Parameters.AddWithValue("$table", isCombined ? "combined_facts" : "facts");
+        var hasVersion = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0;
+        command.Parameters.Clear();
         if (isCombined)
         {
-            command.CommandText = """
+            command.CommandText = $"""
                 select cf.combined_fact_id,
                        cf.original_fact_id,
                        cf.commit_sha,
@@ -2177,7 +2197,8 @@ public static class ContractDeltaReducer
                        s.source_index_id,
                        s.analysis_level,
                        s.build_status,
-                       cf.scan_id
+                       cf.scan_id,
+                       {(hasVersion ? "cf.extractor_version" : "null")}
                 from combined_facts cf
                 join index_sources s on s.source_index_id = cf.source_index_id
                 where $source is null or s.label = $source
@@ -2187,7 +2208,7 @@ public static class ContractDeltaReducer
         }
         else
         {
-            command.CommandText = """
+            command.CommandText = $"""
                 select fact_id,
                        fact_id,
                        commit_sha,
@@ -2205,7 +2226,8 @@ public static class ContractDeltaReducer
                        null,
                        null,
                        null,
-                       null
+                       null,
+                       {(hasVersion ? "extractor_version" : "null")}
                 from facts
                 order by file_path, start_line, fact_type, fact_id;
                 """;
@@ -2232,7 +2254,8 @@ public static class ContractDeltaReducer
                 reader.IsDBNull(14) ? null : reader.GetString(14),
                 reader.IsDBNull(15) ? null : reader.GetString(15),
                 reader.IsDBNull(16) ? null : reader.GetString(16),
-                reader.IsDBNull(17) ? null : reader.GetString(17)));
+                reader.IsDBNull(17) ? null : reader.GetString(17),
+                reader.IsDBNull(18) ? null : reader.GetString(18)));
         }
 
         return facts;
@@ -2571,14 +2594,17 @@ public static class ContractDeltaReducer
         return trimmed;
     }
 
-    private static IReadOnlyDictionary<string, string> SafeMetadata(IReadOnlyDictionary<string, string> properties, string evidenceKind)
+    private static IReadOnlyDictionary<string, string> SafeMetadata(IndexedFact fact, string evidenceKind)
     {
         var safe = new SortedDictionary<string, string>(StringComparer.Ordinal)
         {
             ["evidenceKind"] = evidenceKind
         };
 
-        foreach (var (key, value) in properties.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        if (fact.FactType == FactTypes.PackageReferenced && PackageDeltaIdentity.SafeExtractorVersion(fact.ExtractorVersion) is { } version)
+            safe["extractorVersion"] = version;
+
+        foreach (var (key, value) in fact.Properties.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             if (!IsRenderableMetadataKey(key))
             {
@@ -2818,10 +2844,12 @@ public static class ContractDeltaReducer
         ScanManifest? Manifest,
         ContractDeltaIndexSummary Summary,
         IReadOnlyList<IndexedFact> Facts,
-        IReadOnlyList<IndexedFact> ProjectedCombinedSqlSurfaceFacts);
+        IReadOnlyList<IndexedFact> ProjectedCombinedSqlSurfaceFacts,
+        bool HasKnownGaps);
 
     private sealed record EvidenceMatch(MatchStrength Strength, bool ReviewOnly, string EvidenceKind)
     {
+        public static EvidenceMatch UnresolvedPackage { get; } = new(MatchStrength.None, true, "unresolved-package");
         public static EvidenceMatch None { get; } = new(MatchStrength.None, false, "none");
     }
 
@@ -2870,7 +2898,8 @@ public static class ContractDeltaReducer
         string? SourceIndexId,
         string? SourceAnalysisLevel,
         string? SourceBuildStatus,
-        string? ScanId)
+        string? ScanId,
+        string? ExtractorVersion = null)
     {
         public IEnumerable<string> MemberCandidates
         {

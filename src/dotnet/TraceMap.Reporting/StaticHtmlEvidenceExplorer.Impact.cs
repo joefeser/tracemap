@@ -268,7 +268,7 @@ public static partial class StaticHtmlEvidenceExplorer
             || report.CoverageWarnings is null
             || report.Query is null
             || report.Query.Algorithm != "contract-delta-fact-match"
-            || report.Query.AlgorithmVersion != "2.0"
+            || report.Query.AlgorithmVersion is not ("2.0" or "2.1")
             || report.Index is null
             || report.Index.Sources is null
             || report.Index.SourceCount != report.Index.Sources.Count

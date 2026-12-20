@@ -177,12 +177,14 @@ For every successful `tracemap package-impact --index <index.sqlite> --package-d
 - directory or extensionless output writes `package-impact-report.md` and `package-impact-report.json`.
 - JSON includes version, report coverage, package delta summary, source snapshots, findings, gaps, and limitations without generated timestamps.
 - package-delta input uses `version: package-delta.v1`, optional source provenance, and a non-empty `changes` array with stable change IDs and package names.
-- package matching is exact case-insensitive package-name matching, with optional exact case-insensitive ecosystem matching.
+- package-impact 1.2 and contract-delta-fact-match 2.1 use the same identity rules for package references and package-config selectors. NuGet and npm ignore case and preserve punctuation. Python ignores case and folds each run of dots, underscores and hyphens into one hyphen. Maven and Gradle require exact case-sensitive group and artifact segments. Swift names compare exactly. Type and classifier remain unverified.
+- ecosystem labels compare case-insensitively. Different explicit ecosystems cannot match. A delta may omit the ecosystem, but a missing or unsupported delta ecosystem now yields `UnknownAnalysisGap`. An incomplete coordinate or matching declaration lacking an ecosystem also requires review when no complete match exists. Package manager alone cannot establish ecosystem.
+- verify that collisions attach no declaration even under reduced coverage. Preserve original spelling and the safe extractor version when present. Historical indexes remain read-only.
 - findings carry `package.upgrade.impact.v1`, the original package extractor rule ID, evidence tier, source label, scan ID, commit SHA, file span, fact IDs, and safe package metadata.
 - source provenance and repository remotes are hashed or omitted in package-impact JSON; raw remotes are not serialized through reused report source DTOs.
 - unsafe version strings, raw URLs, local paths, source snippets, config values, connection strings, and secret-looking values are not rendered.
 - no-match package changes under reduced coverage emit `UnknownAnalysisGap`; they are not reported as clean absence.
-- no-match package changes under full coverage emit `NoStaticPackageEvidence`; the absence of package rows alone does not downgrade report coverage.
+- fully specified no-match package changes under full coverage with no unresolved candidates emit `NoStaticPackageEvidence`; the absence of package rows alone does not downgrade report coverage.
 - config-key surfaces must not be matched as package upgrade findings.
 - package impact reports do not claim compatibility, transitive dependency resolution, runtime loading, vulnerabilities, licenses, deployment, release approval, or production usage.
 - caps such as `--max-findings` and `--max-gaps` apply deterministically and mark truncated output.
