@@ -1,9 +1,12 @@
 import Foundation
 
 public enum TraceMapSwiftVersion {
-    public static let scanner = "tracemap-swift/0.1.0"
+    public static let scanner = "tracemap-swift/0.2.0"
     public static let extractorId = "swift.scaffold"
-    public static let extractorVersion = "0.1.0"
+    /// 0.2.0: checked-in SQL resources and generic wrapper calls are engine-unknown under
+    /// `swift.storage.sql.v1`; only an independently identified SQLite API site keeps
+    /// `swift.storage.sqlite.sql.v1`. SQL facts and gaps gain `engineEvidence` (#1024).
+    public static let extractorVersion = "0.2.0"
     public static let scanIdPrefix = "swift-scan/v1"
     public static let defaultMaxFileByteSize = 1_048_576
 }
@@ -582,14 +585,20 @@ struct CoverageGap: Codable, Equatable {
     let filePath: String
     let startLine: Int
     let endLine: Int
+    /// The data-access family this gap belongs to when the gap itself does not name it.
+    let frameworkFamily: String?
+    /// The engine evidence behind that family for SQL gaps, such as an identified API site.
+    let engineEvidence: String?
 
-    init(kind: String, ruleId: String, message: String, filePath: String = "scan-manifest.json", startLine: Int = 1, endLine: Int = 1) {
+    init(kind: String, ruleId: String, message: String, filePath: String = "scan-manifest.json", startLine: Int = 1, endLine: Int = 1, frameworkFamily: String? = nil, engineEvidence: String? = nil) {
         self.kind = kind
         self.ruleId = ruleId
         self.message = message
         self.filePath = filePath
         self.startLine = startLine
         self.endLine = endLine
+        self.frameworkFamily = frameworkFamily
+        self.engineEvidence = engineEvidence
     }
 
     static func defaults(inventory: [InventoryItem]) -> [CoverageGap] {
@@ -785,6 +794,7 @@ enum RuleIds {
     static let swiftStorageCoreData = "swift.storage.coredata.metadata.v1"
     static let swiftStorageUserDefaults = "swift.storage.userdefaults.key.v1"
     static let swiftStorageKeychain = "swift.storage.keychain.access.v1"
+    static let swiftStorageSQL = "swift.storage.sql.v1"
     static let swiftStorageSQLiteSQL = "swift.storage.sqlite.sql.v1"
     static let swiftStorageSQLiteTable = "swift.storage.sqlite.table.v1"
     static let swiftStorageRealmModel = "swift.storage.realm.model.v1"
@@ -1981,25 +1991,38 @@ enum SwiftStorageExtractor {
         return records
     }
 
+    /// Recognizing SQL text does not prove the database engine. A checked-in resource, its file
+    /// name, an adjacent `import SQLite3`, and a wrapper call such as `execute(sql:)` do not
+    /// establish which engine runs the text. Only an independently identified SQLite API site does.
+    private enum SqlEngine {
+        case sqliteAPISite
+        case unknown
+
+        var frameworkFamily: String { self == .sqliteAPISite ? "sqlite" : "unknown" }
+        var evidence: String { self == .sqliteAPISite ? "identified-api-site" : "unknown" }
+        var ruleId: String { self == .sqliteAPISite ? RuleIds.swiftStorageSQLiteSQL : RuleIds.swiftStorageSQL }
+    }
+
     private static func swiftSQLRecords(text: String, searchable: String, item: InventoryItem) -> SwiftStorageExtraction {
-        let patterns: [(String, String)] = [
-            (#"\bexecute\s*\(\s*sql\s*:\s*"([^"]+)""#, "literal-string"),
-            (#"\b(?:fetchAll|fetchOne|fetchCursor)\s*\([^)]*sql\s*:\s*"([^"]+)""#, "literal-string"),
-            (#"\bexecute(?:Query|Update)\s*\(\s*"([^"]+)""#, "literal-string"),
-            (#"\bsqlite3_prepare_v2\s*\([^,]+,\s*"([^"]+)""#, "literal-string")
+        // Detection is unchanged; only the engine basis of each site is recorded.
+        let patterns: [(String, String, SqlEngine)] = [
+            (#"\bexecute\s*\(\s*sql\s*:\s*"([^"]+)""#, "literal-string", .unknown),
+            (#"\b(?:fetchAll|fetchOne|fetchCursor)\s*\([^)]*sql\s*:\s*"([^"]+)""#, "literal-string", .unknown),
+            (#"\bexecute(?:Query|Update)\s*\(\s*"([^"]+)""#, "literal-string", .unknown),
+            (#"\bsqlite3_prepare_v2\s*\([^,]+,\s*"([^"]+)""#, "literal-string", .sqliteAPISite)
         ]
         var records: [SwiftStorageRecord] = []
         var gaps: [CoverageGap] = []
-        for (pattern, sourceKind) in patterns {
+        for (pattern, sourceKind, engine) in patterns {
             for match in regexMatches(pattern, in: text, dotMatchesLineSeparators: true) {
                 guard isCodeRange(match.range, in: searchable),
                       let sql = capture(match, 1, in: text) else { continue }
                 let start = lineNumber(atUTF16Offset: match.range.location, in: text)
                 if sql.contains("\\(") || isFollowedBySwiftConcatenation(match.range(at: 1), in: text) {
-                    gaps.append(gap("swift-storage-dynamic-sql", item, start, start, "Swift SQL text is dynamic or interpolated; complete SqlTextUsed evidence omitted."))
+                    gaps.append(gap("swift-storage-dynamic-sql", item, start, start, "Swift SQL text is dynamic or interpolated; complete SqlTextUsed evidence omitted.", frameworkFamily: engine.frameworkFamily, engineEvidence: engine.evidence))
                     continue
                 }
-                records += sqlRecords(sql: sql, sourceKind: sourceKind, item: item, start: start, end: start, tier: .tier3SyntaxOrTextual, ordinal: match.range.location)
+                records += sqlRecords(sql: sql, sourceKind: sourceKind, item: item, start: start, end: start, tier: .tier3SyntaxOrTextual, ordinal: match.range.location, engine: engine)
             }
         }
         for match in regexMatches(#"\bsql\s*:\s*[A-Za-z_][A-Za-z0-9_]*|\bexecute(?:Query|Update)\s*\(\s*[A-Za-z_][A-Za-z0-9_]*"#, in: searchable) {
@@ -2024,13 +2047,19 @@ enum SwiftStorageExtractor {
         guard let sql = try? String(contentsOf: url, encoding: .utf8) else {
             return SwiftStorageExtraction(records: [], gaps: [gap("swift-storage-sql-resource-unreadable", item, item.startLine, item.endLine, "SQL resource could not be read; SQL evidence omitted.")])
         }
-        return SwiftStorageExtraction(records: sqlRecords(sql: sql, sourceKind: "sql-file", item: item, start: item.startLine, end: item.endLine, tier: .tier2Structural, ordinal: 0), gaps: [])
+        // A resource is text until an identified API site binds it to an engine; nothing in a
+        // resource file, its name, or its neighbors does that.
+        guard !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return SwiftStorageExtraction(records: [], gaps: [gap("swift-storage-sql-resource-empty", item, item.startLine, item.endLine, "SQL resource contains no SQL text; SQL evidence omitted.")])
+        }
+        return SwiftStorageExtraction(records: sqlRecords(sql: sql, sourceKind: "sql-file", item: item, start: item.startLine, end: item.endLine, tier: .tier2Structural, ordinal: 0, engine: .unknown), gaps: [])
     }
 
-    private static func sqlRecords(sql: String, sourceKind: String, item: InventoryItem, start: Int, end: Int, tier: EvidenceTier, ordinal: Int) -> [SwiftStorageRecord] {
+    private static func sqlRecords(sql: String, sourceKind: String, item: InventoryItem, start: Int, end: Int, tier: EvidenceTier, ordinal: Int, engine: SqlEngine) -> [SwiftStorageRecord] {
         let textHash = sha256Hex(sql, length: 32)
         let shape = sqlShape(sql)
-        var base = baseProperties(framework: "sqlite")
+        var base = baseProperties(framework: engine.frameworkFamily)
+        base["engineEvidence"] = engine.evidence
         base["sqlSourceKind"] = sourceKind
         base["textHash"] = textHash
         base["textLength"] = String(sql.count)
@@ -2039,7 +2068,7 @@ enum SwiftStorageExtractor {
         }
         let textFact = record(
             factType: "SqlTextUsed",
-            ruleId: RuleIds.swiftStorageSQLiteSQL,
+            ruleId: engine.ruleId,
             tier: tier,
             item: item,
             start: start,
@@ -2063,7 +2092,7 @@ enum SwiftStorageExtractor {
             }
             records.append(record(
                 factType: "QueryPatternDetected",
-                ruleId: RuleIds.swiftStorageSQLiteSQL,
+                ruleId: engine.ruleId,
                 tier: tier,
                 item: item,
                 start: start,
@@ -2384,22 +2413,34 @@ enum SwiftStorageExtractor {
     private static func gapSortPrecedes(_ lhs: CoverageGap, _ rhs: CoverageGap) -> Bool {
         if lhs.filePath != rhs.filePath { return lhs.filePath < rhs.filePath }
         if lhs.startLine != rhs.startLine { return lhs.startLine < rhs.startLine }
-        return lhs.kind < rhs.kind
+        if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
+        // Two sites that share a line are ordered by the engine basis each one states.
+        let lhsBasis = gapEngineBasis(lhs)
+        let rhsBasis = gapEngineBasis(rhs)
+        return lhsBasis != rhsBasis ? lhsBasis < rhsBasis : lhs.message < rhs.message
+    }
+
+    // The engine basis a gap states once emitted: a SQL gap always names one, other gaps none.
+    private static func gapEngineBasis(_ gap: CoverageGap) -> String {
+        guard gap.kind.contains("sql") else { return "" }
+        return "\(gap.frameworkFamily ?? "unknown")|\(gap.engineEvidence ?? "unknown")"
     }
 
     private static func collapseDuplicateGaps(_ gaps: [CoverageGap]) -> [CoverageGap] {
         var seen: Set<String> = []
         var collapsed: [CoverageGap] = []
         for gap in gaps {
-            let key = [gap.filePath, String(gap.startLine), gap.kind].joined(separator: "|")
+            // A dynamic-SQL wrapper call and an identified SQLite API site can share a line. Each
+            // keeps its own gap, so the identified site's engine basis is never dropped.
+            let key = [gap.filePath, String(gap.startLine), gap.kind, gapEngineBasis(gap)].joined(separator: "|")
             guard seen.insert(key).inserted else { continue }
             collapsed.append(gap)
         }
         return collapsed
     }
 
-    private static func gap(_ kind: String, _ item: InventoryItem, _ startLine: Int, _ endLine: Int, _ message: String) -> CoverageGap {
-        CoverageGap(kind: kind, ruleId: RuleIds.swiftStorageAnalysisGap, message: message, filePath: item.relativePath, startLine: max(1, startLine), endLine: max(max(1, startLine), endLine))
+    private static func gap(_ kind: String, _ item: InventoryItem, _ startLine: Int, _ endLine: Int, _ message: String, frameworkFamily: String? = nil, engineEvidence: String? = nil) -> CoverageGap {
+        CoverageGap(kind: kind, ruleId: RuleIds.swiftStorageAnalysisGap, message: message, filePath: item.relativePath, startLine: max(1, startLine), endLine: max(max(1, startLine), endLine), frameworkFamily: frameworkFamily, engineEvidence: engineEvidence)
     }
 }
 
@@ -3111,13 +3152,7 @@ enum FactFactory {
                 targetSymbol: gap.kind,
                 contractElement: gap.kind,
                 identityDiscriminator: sha256Hex("\(gap.filePath)|\(gap.startLine)|\(gap.endLine)|\(gap.kind)|\(gapOrdinal)|\(gap.message)"),
-                properties: [
-                    "frameworkFamily": storageGapFramework(gap.kind),
-                    "gapKind": gap.kind,
-                    "gapOrdinal": String(gapOrdinal),
-                    "messageHash": sha256Hex(gap.message),
-                    "staticEvidenceOnly": "true"
-                ]
+                properties: storageGapProperties(gap, ordinal: gapOrdinal)
             ))
         }
         facts += syntaxFacts(manifest: manifest, syntax: syntax)
@@ -3341,11 +3376,29 @@ enum FactFactory {
         }
     }
 
-    private static func storageGapFramework(_ kind: String) -> String {
+    private static func storageGapProperties(_ gap: CoverageGap, ordinal: Int) -> [String: String] {
+        var properties = [
+            "frameworkFamily": storageGapFramework(gap),
+            "gapKind": gap.kind,
+            "gapOrdinal": String(ordinal),
+            "messageHash": sha256Hex(gap.message),
+            "staticEvidenceOnly": "true"
+        ]
+        // SQL gaps state the engine basis of their site; an absent one is an explicit unknown.
+        if gap.kind.contains("sql") {
+            properties["engineEvidence"] = gap.engineEvidence ?? "unknown"
+        }
+        return properties
+    }
+
+    private static func storageGapFramework(_ gap: CoverageGap) -> String {
+        if let frameworkFamily = gap.frameworkFamily { return frameworkFamily }
+        let kind = gap.kind
         if kind.contains("coredata") { return "coredata" }
         if kind.contains("userdefaults") { return "userdefaults" }
         if kind.contains("keychain") { return "keychain" }
-        if kind.contains("sql") { return "sqlite" }
+        // SQL gaps belong to a statement whose engine is not established unless the gap says so.
+        if kind.contains("sql") { return "unknown" }
         if kind.contains("realm") { return "realm" }
         return "storage"
     }
@@ -3561,7 +3614,7 @@ enum FactFactory {
         case "carthage-metadata": return RuleIds.carthage
         case "xcode-project", "xcode-workspace", "xcode-project-metadata", "xcode-workspace-metadata": return RuleIds.xcode
         case "coredata-model", "coredata-model-bundle": return RuleIds.swiftStorageCoreData
-        case "sql-resource": return RuleIds.swiftStorageSQLiteSQL
+        case "sql-resource": return RuleIds.swiftStorageSQL
         default: return RuleIds.fileInventory
         }
     }
@@ -3879,6 +3932,219 @@ public enum TraceMapSwiftSelfTests {
         try unreadableSelectedInputStopsPublication()
         try artifactWriteFailurePreservesPriorOutput()
         try outputSafetyAndScanIdentityAreDeterministic()
+        try sqlResourcesStayEngineUnknownWithoutIdentifiedAPISites()
+        try legacySqlRowsRoundTripWithoutProviderPromotion()
+    }
+
+    // The self-tests run from the repository's source tree; the legacy fixture lives beside it.
+    private static let sourceTreeRoot: URL = {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        return root
+    }()
+
+    private struct LegacySqlRow: Decodable {
+        let factType: String
+        let ruleId: String
+        let evidenceTier: EvidenceTier
+        let evidence: EvidenceSpan
+        let targetSymbol: String?
+        let properties: [String: String]
+    }
+
+    private struct LegacySqlFixture: Decodable {
+        struct Source: Decodable { let scannerVersion: String }
+        let source: Source
+        let rows: [LegacySqlRow]
+    }
+
+    /// #1024 round-trips a pre-change fixture. The rows tracemap-swift/0.1.0 produced for the
+    /// checked-in sample are replayed against the current adapter: each row keeps its span, tier,
+    /// target and content properties, and the SQLite label that came from recognizing the text is
+    /// not reproduced as provider proof. Fact, scan and commit identities are not compared; they
+    /// change with every scanner version.
+    private static func legacySqlRowsRoundTripWithoutProviderPromotion() throws {
+        let fixture = sourceTreeRoot.appendingPathComponent("src/swift/Tests/TraceMapSwiftTests/Fixtures/swift-sql-engine-attribution-tracemap-swift-0.1.0.json")
+        let sample = sourceTreeRoot.appendingPathComponent("samples/swift-sql-engine-attribution")
+        try require(FileManager.default.fileExists(atPath: fixture.path), "the 0.1.0 round-trip fixture is missing from the source tree")
+        let legacy = try JSONDecoder().decode(LegacySqlFixture.self, from: Data(contentsOf: fixture))
+        try require(legacy.source.scannerVersion == "tracemap-swift/0.1.0", "the fixture must hold the pre-change adapter's rows")
+        try require(legacy.rows.allSatisfy { $0.ruleId == RuleIds.swiftStorageSQLiteSQL }, "the 0.1.0 adapter labelled every SQL row SQLite")
+        try require(Set(legacy.rows.map(\.factType)) == ["SqlTextUsed", "QueryPatternDetected", "FileInventoried"], "the fixture covers text, shape and inventory rows")
+
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("tracemap-swift-sql-legacy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let facts = try SwiftScanEngine.scan(options: SwiftScanOptions(repoPath: sample, outputPath: temporary)).facts
+        func matches(_ fact: CodeFact, _ row: LegacySqlRow) -> Bool {
+            fact.factType == row.factType && fact.evidence.filePath == row.evidence.filePath
+                && fact.evidence.startLine == row.evidence.startLine && fact.evidence.endLine == row.evidence.endLine
+        }
+
+        var identifiedSites = 0
+        var replayed = 0
+        for row in legacy.rows {
+            // A zero-byte resource was a fact under 0.1.0 and is an explicit gap now.
+            if row.factType == "SqlTextUsed" && row.properties["textLength"] == "0" {
+                try require(!facts.contains { matches($0, row) }, "an empty resource no longer produces a SQL text fact")
+                try require(facts.contains { $0.factType == "AnalysisGap" && $0.properties["gapKind"] == "swift-storage-sql-resource-empty" && $0.evidence.filePath == row.evidence.filePath }, "the empty resource is reported as a gap")
+                continue
+            }
+            let fact = try requireSingle(facts.filter { matches($0, row) }, "a current \(row.factType) row for \(row.evidence.filePath)")
+            try require(fact.evidenceTier == row.evidenceTier && fact.targetSymbol == row.targetSymbol && fact.evidence.extractorId == row.evidence.extractorId, "span, tier and target are preserved for \(row.factType) at \(row.evidence.filePath)")
+            // frameworkFamily is the one property this change is about; everything else is unchanged.
+            for (key, value) in row.properties where key != "frameworkFamily" {
+                try require(fact.properties[key] == value, "property \(key) of the 0.1.0 \(row.factType) row at \(row.evidence.filePath) is preserved")
+            }
+            // An inventory row carries the engine-unknown rule and states no engine of its own.
+            if row.factType == "FileInventoried" {
+                try require(fact.ruleId == RuleIds.swiftStorageSQL && fact.properties["frameworkFamily"] == nil && fact.properties["engineEvidence"] == nil, "the inventory row for \(row.evidence.filePath) uses the engine-unknown rule and no engine property")
+            } else if fact.properties["engineEvidence"] == "identified-api-site" {
+                // An inline literal at an independently identified SQLite API site is the only row
+                // that may name SQLite; a resource file never is one.
+                try require(row.properties["sqlSourceKind"] == "literal-string" && fact.ruleId == RuleIds.swiftStorageSQLiteSQL && fact.properties["frameworkFamily"] == "sqlite", "an identified API site keeps SQLite evidence")
+                identifiedSites += 1
+            } else {
+                try require(fact.ruleId == RuleIds.swiftStorageSQL && fact.properties["frameworkFamily"] == "unknown" && fact.properties["engineEvidence"] == "unknown", "the 0.1.0 SQLite label on \(row.factType) at \(row.evidence.filePath) is not reproduced as provider proof")
+            }
+            replayed += 1
+        }
+        try require(identifiedSites == 2 && replayed == legacy.rows.count - 1, "only the empty resource's fact is gone and only the identified site keeps SQLite; replayed \(replayed), identified \(identifiedSites)")
+
+        // The fixture is complete: every current SQL text or shape fact has a 0.1.0 counterpart.
+        for fact in facts where fact.factType == "SqlTextUsed" || fact.factType == "QueryPatternDetected" {
+            try require(legacy.rows.contains { matches(fact, $0) }, "the SQL fact at \(fact.evidence.filePath) line \(fact.evidence.startLine) has no 0.1.0 counterpart")
+        }
+        // Nothing in the scan claims SQLite without an identified API site.
+        try require(facts.filter { $0.properties["frameworkFamily"] == "sqlite" || $0.ruleId == RuleIds.swiftStorageSQLiteSQL }.allSatisfy { $0.properties["engineEvidence"] == "identified-api-site" }, "SQLite evidence requires an identified API site")
+    }
+
+    /// Recognizing SQL text does not prove the engine (#1024). A checked-in resource, its file
+    /// name, an adjacent `import SQLite3`, and generic wrapper calls stay engine-unknown; only an
+    /// independently identified SQLite API site keeps SQLite evidence. Text and shape hashes,
+    /// identities and tiers are unchanged, and two scans produce identical facts.
+    private static func sqlResourcesStayEngineUnknownWithoutIdentifiedAPISites() throws {
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("tracemap-swift-sql-engine-\(UUID().uuidString)")
+        let repo = temporary.appendingPathComponent("repo")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        func write(_ relativePath: String, _ text: String) throws {
+            let url = repo.appendingPathComponent(relativePath)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        let migration = "CREATE TABLE migrations (id INTEGER PRIMARY KEY);\nINSERT INTO migrations (id) VALUES (1);\n"
+        let named = "CREATE TABLE reminders (id INTEGER PRIMARY KEY);\n"
+        try write("Sources/App/Database.swift", """
+        import Foundation
+        import SQLite3
+        import GRDB
+
+        enum Store {
+            static func load(db: Database, fmdb: FMDatabase, rawDb: OpaquePointer?, name: String) throws {
+                try db.execute(sql: "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT)")
+                _ = try Row.fetchAll(db, sql: "SELECT id, email FROM users WHERE email = ?")
+                fmdb.executeUpdate("INSERT INTO audit_events (name) VALUES (?)")
+                sqlite3_prepare_v2(rawDb, "DELETE FROM sessions WHERE expires_at < ?", -1, nil, nil)
+                try db.execute(sql: "SELECT * FROM " + name)
+                sqlite3_prepare_v2(rawDb, "UPDATE tags SET label = " + name, -1, nil, nil)
+            }
+        }
+
+        """)
+        try write("Migrations/001.sql", migration)
+        try write("Resources/sqlite_reminders.sql", named)
+        try write("Resources/empty.sql", "")
+        // A generic wrapper site and an identified SQLite API site that share one line.
+        try write("Sources/App/MixedSites.swift", """
+        enum Mixed {
+            static func run(db: Database, rawDb: OpaquePointer?, name: String) throws {
+                try db.execute(sql: "SELECT * FROM users WHERE name = " + name); sqlite3_prepare_v2(rawDb, "DELETE FROM users WHERE name = " + name, -1, nil, nil)
+            }
+        }
+
+        """)
+        try Data([0xFF, 0xFE, 0xFD, 0x00]).write(to: repo.appendingPathComponent("Resources/invalid.sql"))
+        _ = try runProcess(executable: "/usr/bin/git", arguments: ["-C", repo.path, "init"])
+        _ = try runProcess(executable: "/usr/bin/git", arguments: ["-C", repo.path, "add", "."])
+        _ = try runProcess(executable: "/usr/bin/git", arguments: ["-C", repo.path, "-c", "user.name=TraceMap", "-c", "user.email=fixture@example.invalid", "commit", "-m", "baseline"])
+
+        let one = try SwiftScanEngine.scan(options: SwiftScanOptions(repoPath: repo, outputPath: temporary.appendingPathComponent("one")))
+        let two = try SwiftScanEngine.scan(options: SwiftScanOptions(repoPath: repo, outputPath: temporary.appendingPathComponent("two")))
+        try require(one.facts == two.facts, "two scans of the same SQL sources must produce identical facts")
+
+        func facts(_ factType: String, _ filePath: String) -> [CodeFact] {
+            one.facts.filter { $0.factType == factType && $0.evidence.filePath == filePath }
+        }
+        func gaps(_ gapKind: String, _ filePath: String) -> [CodeFact] {
+            one.facts.filter { $0.factType == "AnalysisGap" && $0.properties["gapKind"] == gapKind && $0.evidence.filePath == filePath }
+        }
+        func sqlFacts(_ filePath: String) -> [CodeFact] {
+            one.facts.filter { $0.properties["sqlSourceKind"] != nil && $0.evidence.filePath == filePath }
+        }
+
+        // A Vapor-style migration is generic text, shape and table evidence with no engine.
+        let resourceText = try requireSingle(facts("SqlTextUsed", "Migrations/001.sql"), "one SQL text fact for the migration")
+        let resourceShape = try requireSingle(facts("QueryPatternDetected", "Migrations/001.sql"), "one query shape fact for the migration")
+        try require(resourceText.ruleId == RuleIds.swiftStorageSQL, "SQL resource text must use the engine-unknown rule")
+        try require(resourceShape.ruleId == RuleIds.swiftStorageSQL, "SQL resource shape must use the engine-unknown rule")
+        try require(resourceText.evidenceTier == .tier2Structural && resourceShape.evidenceTier == .tier2Structural, "SQL resource tier is unchanged")
+        try require(resourceText.properties["frameworkFamily"] == "unknown" && resourceShape.properties["frameworkFamily"] == "unknown", "SQL resource family stays unknown")
+        try require(resourceText.properties["engineEvidence"] == "unknown" && resourceShape.properties["engineEvidence"] == "unknown", "SQL resource records no engine evidence")
+        try require(resourceText.properties["sqlSourceKind"] == "sql-file" && resourceShape.properties["sqlSourceKind"] == "sql-file", "SQL source kind is unchanged")
+        try require(resourceText.properties["textHash"] == sha256Hex(migration, length: 32), "SQL text hash is unchanged")
+        try require(resourceShape.properties["queryShapeHash"] == SwiftSqlShapeV1.queryShapeHash(migration), "SQL shape hash is unchanged")
+        try require(resourceShape.properties["tableName"] == "migrations" && resourceShape.properties["operationName"] == "CREATE", "SQL shape metadata is unchanged")
+        let inventory = try requireSingle(facts("FileInventoried", "Migrations/001.sql"), "one inventory fact for the migration")
+        // The resource fact spans the inventoried file, exactly as the inventory does.
+        try require(resourceText.evidence.startLine == inventory.evidence.startLine && resourceText.evidence.endLine == inventory.evidence.endLine, "SQL resource span is unchanged")
+        try require(inventory.ruleId == RuleIds.swiftStorageSQL, "SQL resource inventory must not claim SQLite")
+
+        // Neither the file name nor the adjacent import establishes a resource engine.
+        let namedFacts = sqlFacts("Resources/sqlite_reminders.sql")
+        try require(namedFacts.count == 2, "the named resource yields its text and shape facts")
+        try require(namedFacts.allSatisfy { $0.properties["frameworkFamily"] == "unknown" && $0.ruleId == RuleIds.swiftStorageSQL && $0.properties["engineEvidence"] == "unknown" }, "a file name does not establish the engine")
+        // The fixture is a mixed project: the only file that imports SQLite3 is the source below.
+        try require(one.facts.contains { $0.factType == "SwiftImportDeclared" && $0.properties["importedModule"] == "SQLite3" }, "fixture must import SQLite3 next to the SQL sources")
+
+        // Generic wrapper calls are engine-unknown; only the SQLite C API site keeps SQLite evidence.
+        let source = "Sources/App/Database.swift"
+        let inlineText = facts("SqlTextUsed", source)
+        try require(inlineText.count == 4, "four complete inline SQL literals are recognized")
+        try require(inlineText.allSatisfy { $0.evidenceTier == .tier3SyntaxOrTextual && $0.properties["sqlSourceKind"] == "literal-string" }, "inline tier and source kind are unchanged")
+        let identified = inlineText.filter { $0.properties["engineEvidence"] == "identified-api-site" }
+        try require(identified.count == 1 && identified[0].properties["textHash"] == sha256Hex("DELETE FROM sessions WHERE expires_at < ?", length: 32), "only the sqlite3_prepare_v2 literal is an identified SQLite site")
+        try require(identified[0].ruleId == RuleIds.swiftStorageSQLiteSQL && identified[0].properties["frameworkFamily"] == "sqlite", "identified API site keeps SQLite evidence")
+        try require(inlineText.filter { $0 != identified[0] }.allSatisfy { $0.ruleId == RuleIds.swiftStorageSQL && $0.properties["frameworkFamily"] == "unknown" }, "wrapper calls stay engine-unknown")
+
+        // Dynamic SQL gaps carry the engine basis of their site.
+        let dynamic = gaps("swift-storage-dynamic-sql", source)
+        try require(dynamic.count == 2, "two dynamic SQL sites are reported")
+        let identifiedSiteGaps = dynamic.filter { $0.properties["frameworkFamily"] == "sqlite" }
+        try require(identifiedSiteGaps.count == 1 && identifiedSiteGaps[0].properties["engineEvidence"] == "identified-api-site", "the dynamic sqlite3_prepare_v2 site keeps its engine evidence")
+        let unknownSiteGaps = dynamic.filter { $0.properties["frameworkFamily"] == "unknown" }
+        try require(unknownSiteGaps.count == 1 && unknownSiteGaps[0].properties["engineEvidence"] == "unknown", "the dynamic wrapper site stays engine-unknown")
+
+        // Two dynamic sites on one line keep separate gaps, so the identified site's basis survives.
+        let sharedLine = gaps("swift-storage-dynamic-sql", "Sources/App/MixedSites.swift")
+        try require(sharedLine.count == 2 && Set(sharedLine.map(\.evidence.startLine)).count == 1, "both dynamic SQL sites on the shared line are reported; found \(sharedLine.count)")
+        try require(sharedLine.contains { $0.properties["frameworkFamily"] == "unknown" && $0.properties["engineEvidence"] == "unknown" }, "the shared-line wrapper site stays engine-unknown")
+        try require(sharedLine.contains { $0.properties["frameworkFamily"] == "sqlite" && $0.properties["engineEvidence"] == "identified-api-site" }, "the shared-line identified API site keeps SQLite evidence")
+        try require(Set(sharedLine.map { $0.properties["gapOrdinal"] ?? "" }).count == 2, "same-line gaps have distinct ordinals")
+
+        // Empty and unreadable resources are explicit gaps, never SQL facts.
+        try require(sqlFacts("Resources/empty.sql").isEmpty, "an empty resource has no SQL facts")
+        let empty = try requireSingle(gaps("swift-storage-sql-resource-empty", "Resources/empty.sql"), "an empty resource is an explicit gap")
+        try require(empty.properties["frameworkFamily"] == "unknown" && empty.properties["engineEvidence"] == "unknown" && empty.evidenceTier == .tier4Unknown, "empty resource gap is engine-unknown")
+        try require(sqlFacts("Resources/invalid.sql").isEmpty, "an unreadable resource has no SQL facts")
+        let unreadable = try requireSingle(gaps("swift-storage-sql-resource-unreadable", "Resources/invalid.sql"), "an unreadable resource is an explicit gap")
+        try require(unreadable.properties["frameworkFamily"] == "unknown" && unreadable.properties["engineEvidence"] == "unknown", "unreadable resource gap does not claim SQLite")
+
+        // Nothing in the scan claims SQLite without an identified API site.
+        try require(one.facts.filter { $0.properties["frameworkFamily"] == "sqlite" }.allSatisfy { $0.properties["engineEvidence"] == "identified-api-site" }, "SQLite family requires identified API evidence")
+    }
+
+    private static func requireSingle<T>(_ values: [T], _ message: String) throws -> T {
+        try require(values.count == 1, "\(message); found \(values.count)")
+        return values[0]
     }
 
     private static func outputSafetyAndScanIdentityAreDeterministic() throws {
@@ -4417,6 +4683,12 @@ enum OutputWriter {
             if !storageFacts.isEmpty {
                 lines += ["### By Framework Family", ""]
                 lines += markdownTable(count(storageFacts.compactMap { $0.properties["frameworkFamily"] }))
+                let sqlFacts = storageFacts.filter { $0.properties["sqlSourceKind"] != nil }
+                if !sqlFacts.isEmpty {
+                    lines += ["", "### By SQL Engine Evidence", ""]
+                    lines += markdownTable(count(sqlFacts.compactMap { $0.properties["engineEvidence"] }))
+                    lines += ["", "SQL text and shape rows carry the engine evidence of their site: `identified-api-site` only for an independently identified SQLite API call such as `sqlite3_prepare_v2`; checked-in SQL resources and generic wrapper calls stay engine-unknown, whatever is imported next to them or how the file is named.", ""]
+                }
                 lines += ["", "### By Fact Type", ""]
                 lines += markdownTable(count(storageFacts.map(\.factType)))
                 lines += ["", "### By Rule", ""]

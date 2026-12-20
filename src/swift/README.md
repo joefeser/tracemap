@@ -25,6 +25,43 @@ swift build --package-path src/swift
 swift run --package-path src/swift tracemap-swift-smoke-tests
 ```
 
+## SQL engine evidence
+
+Recognizing SQL text does not prove the database engine. The adapter records
+`SqlTextUsed` and SQL-shape `QueryPatternDetected` facts with their text hash,
+shape hash, operation, table, source kind, span, and tier. The engine is a
+separate property:
+
+| Source | `frameworkFamily` | `engineEvidence` | Rule |
+| --- | --- | --- | --- |
+| SQLite-only API site such as `sqlite3_prepare_v2(db, "...")` | `sqlite` | `identified-api-site` | `swift.storage.sqlite.sql.v1` |
+| Generic wrapper call such as `execute(sql: "...")`, `fetchAll(sql: "...")`, `executeQuery("...")` | `unknown` | `unknown` | `swift.storage.sql.v1` |
+| Checked-in `.sql` resource, whatever its name or directory | `unknown` | `unknown` | `swift.storage.sql.v1` |
+
+Neither an adjacent `import SQLite3` nor a file name establishes a resource
+engine, and nothing parses a resource for schema objects. Dynamic-SQL gaps carry
+the engine basis of their site; a dynamic wrapper call and an identified SQLite
+API site that share a line emit two `swift-storage-dynamic-sql` gaps on that
+line, each with its own site's basis. An empty or unreadable resource emits
+`swift-storage-sql-resource-empty` or `swift-storage-sql-resource-unreadable`
+and no SQL fact. The `FileInventoried` facts of `.sql` resources use
+`swift.storage.sql.v1` as well but state no engine: they carry only their
+inventory properties.
+
+`tracemap-swift/0.1.0` labelled every SQL resource and wrapper call
+`frameworkFamily=sqlite` without engine evidence. Treat those labels as
+producer-specific observations, not provider proof; hashes, spans and tiers are
+unchanged between the versions. The self-test
+`legacySqlRowsRoundTripWithoutProviderPromotion` replays the `0.1.0` rows of
+`samples/swift-sql-engine-attribution` against the current adapter and pins
+both halves of that: content is preserved, and no row names SQLite unless it is
+an inline literal at an identified API site.
+
+Fact IDs are not. `scanId` includes the scanner and extractor versions and every
+fact ID hashes `scanId`, so the `0.1.0` to `0.2.0` bump changes every fact ID,
+not only those of SQL facts. Align the two versions on fact type, rule ID, file,
+span and target instead of on `factId`.
+
 ## Scan
 
 ```bash
@@ -53,6 +90,7 @@ swift run --package-path src/swift tracemap-swift scan --repo samples/swift-depe
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-http-api-client-surfaces --out /tmp/tracemap-swift-http-api-client-surfaces
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-ui-surfaces --out /tmp/tracemap-swift-ui-surfaces
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-storage-data-surfaces --out /tmp/tracemap-swift-storage-data-surfaces
+swift run --package-path src/swift tracemap-swift scan --repo samples/swift-sql-engine-attribution --out /tmp/tracemap-swift-sql-engine-attribution
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-diagnostics-reduced --out /tmp/tracemap-swift-diagnostics-reduced
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-metadata-reduced --out /tmp/tracemap-swift-metadata-reduced
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-metadata-unsupported --out /tmp/tracemap-swift-metadata-unsupported
