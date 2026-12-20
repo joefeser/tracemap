@@ -2413,14 +2413,26 @@ enum SwiftStorageExtractor {
     private static func gapSortPrecedes(_ lhs: CoverageGap, _ rhs: CoverageGap) -> Bool {
         if lhs.filePath != rhs.filePath { return lhs.filePath < rhs.filePath }
         if lhs.startLine != rhs.startLine { return lhs.startLine < rhs.startLine }
-        return lhs.kind < rhs.kind
+        if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
+        // Two sites that share a line are ordered by the engine basis each one states.
+        let lhsBasis = gapEngineBasis(lhs)
+        let rhsBasis = gapEngineBasis(rhs)
+        return lhsBasis != rhsBasis ? lhsBasis < rhsBasis : lhs.message < rhs.message
+    }
+
+    // The engine basis a gap states once emitted: a SQL gap always names one, other gaps none.
+    private static func gapEngineBasis(_ gap: CoverageGap) -> String {
+        guard gap.kind.contains("sql") else { return "" }
+        return "\(gap.frameworkFamily ?? "unknown")|\(gap.engineEvidence ?? "unknown")"
     }
 
     private static func collapseDuplicateGaps(_ gaps: [CoverageGap]) -> [CoverageGap] {
         var seen: Set<String> = []
         var collapsed: [CoverageGap] = []
         for gap in gaps {
-            let key = [gap.filePath, String(gap.startLine), gap.kind].joined(separator: "|")
+            // A dynamic-SQL wrapper call and an identified SQLite API site can share a line. Each
+            // keeps its own gap, so the identified site's engine basis is never dropped.
+            let key = [gap.filePath, String(gap.startLine), gap.kind, gapEngineBasis(gap)].joined(separator: "|")
             guard seen.insert(key).inserted else { continue }
             collapsed.append(gap)
         }
@@ -3958,6 +3970,15 @@ public enum TraceMapSwiftSelfTests {
         try write("Migrations/001.sql", migration)
         try write("Resources/sqlite_reminders.sql", named)
         try write("Resources/empty.sql", "")
+        // A generic wrapper site and an identified SQLite API site that share one line.
+        try write("Sources/App/MixedSites.swift", """
+        enum Mixed {
+            static func run(db: Database, rawDb: OpaquePointer?, name: String) throws {
+                try db.execute(sql: "SELECT * FROM users WHERE name = " + name); sqlite3_prepare_v2(rawDb, "DELETE FROM users WHERE name = " + name, -1, nil, nil)
+            }
+        }
+
+        """)
         try Data([0xFF, 0xFE, 0xFD, 0x00]).write(to: repo.appendingPathComponent("Resources/invalid.sql"))
         _ = try runProcess(executable: "/usr/bin/git", arguments: ["-C", repo.path, "init"])
         _ = try runProcess(executable: "/usr/bin/git", arguments: ["-C", repo.path, "add", "."])
@@ -4018,6 +4039,13 @@ public enum TraceMapSwiftSelfTests {
         try require(identifiedSiteGaps.count == 1 && identifiedSiteGaps[0].properties["engineEvidence"] == "identified-api-site", "the dynamic sqlite3_prepare_v2 site keeps its engine evidence")
         let unknownSiteGaps = dynamic.filter { $0.properties["frameworkFamily"] == "unknown" }
         try require(unknownSiteGaps.count == 1 && unknownSiteGaps[0].properties["engineEvidence"] == "unknown", "the dynamic wrapper site stays engine-unknown")
+
+        // Two dynamic sites on one line keep separate gaps, so the identified site's basis survives.
+        let sharedLine = gaps("swift-storage-dynamic-sql", "Sources/App/MixedSites.swift")
+        try require(sharedLine.count == 2 && Set(sharedLine.map(\.evidence.startLine)).count == 1, "both dynamic SQL sites on the shared line are reported; found \(sharedLine.count)")
+        try require(sharedLine.contains { $0.properties["frameworkFamily"] == "unknown" && $0.properties["engineEvidence"] == "unknown" }, "the shared-line wrapper site stays engine-unknown")
+        try require(sharedLine.contains { $0.properties["frameworkFamily"] == "sqlite" && $0.properties["engineEvidence"] == "identified-api-site" }, "the shared-line identified API site keeps SQLite evidence")
+        try require(Set(sharedLine.map { $0.properties["gapOrdinal"] ?? "" }).count == 2, "same-line gaps have distinct ordinals")
 
         // Empty and unreadable resources are explicit gaps, never SQL facts.
         try require(sqlFacts("Resources/empty.sql").isEmpty, "an empty resource has no SQL facts")

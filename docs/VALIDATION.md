@@ -1008,7 +1008,9 @@ Confirm in `facts.ndjson`, `index.sqlite`, the JSON export and `report.md`:
   two interpolated sites (one `unknown`, one `sqlite` with
   `engineEvidence=identified-api-site`) and two hits of the unchanged
   indirect-argument pass on the `sql: String` parameter declarations (both
-  `unknown`).
+  `unknown`). A dynamic wrapper call and an identified SQLite API site that
+  share a line emit two gaps on that line, each with its own site's basis (the
+  self-test covers it; the checked-in sample has no such line).
 - `Resources/empty.sql` emits `swift-storage-sql-resource-empty` and no SQL fact.
   An unreadable resource cannot be checked in; the self-test covers it with
   invalid UTF-8 (`swift-storage-sql-resource-unreadable`, no SQL fact).

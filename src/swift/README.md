@@ -40,7 +40,9 @@ separate property:
 
 Neither an adjacent `import SQLite3` nor a file name establishes a resource
 engine, and nothing parses a resource for schema objects. Dynamic-SQL gaps carry
-the engine basis of their site. An empty or unreadable resource emits
+the engine basis of their site; a dynamic wrapper call and an identified SQLite
+API site that share a line emit two `swift-storage-dynamic-sql` gaps on that
+line, each with its own site's basis. An empty or unreadable resource emits
 `swift-storage-sql-resource-empty` or `swift-storage-sql-resource-unreadable`
 and no SQL fact.
 

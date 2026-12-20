@@ -7843,7 +7843,7 @@ rules:
       - messageHash
     limitations:
       - Storage/data gaps describe static extraction limits only and do not prove storage behavior, key/schema/query absence, runtime safety, runtime risk, production use, or impact.
-      - SQL gaps (swift-storage-dynamic-sql, swift-storage-sql-resource-unreadable, swift-storage-sql-resource-empty) carry frameworkFamily=unknown unless the gap belongs to an identified SQLite API site; an unreadable or empty resource does not name an engine.
+      - SQL gaps (swift-storage-dynamic-sql, swift-storage-sql-resource-unreadable, swift-storage-sql-resource-empty) carry frameworkFamily=unknown unless the gap belongs to an identified SQLite API site; an unreadable or empty resource does not name an engine. A dynamic-SQL wrapper call and an identified SQLite API site that share a line emit two gaps, each with its own site's engine basis.
       - Gap messages and properties must use closed vocabulary, counts, status fields, or hashes only; raw SQL, query dictionaries, values, snippets, paths, remotes, URLs, hosts, credentials, tokens, and private labels must not be rendered.
       - Conservative gaps may be replaced by future SourceKit/compiler, data-flow, wrapper, or metadata-specific slices; runtime-only behavior remains out of scope.
 
