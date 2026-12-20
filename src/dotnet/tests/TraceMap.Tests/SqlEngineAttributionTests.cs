@@ -261,8 +261,10 @@ public sealed class SqlEngineAttributionTests
         string Markers(string file, int line) => Assert.Single(candidates,
             fact => fact.Evidence.FilePath == file && fact.Evidence.StartLine == line).Properties["dialectMarkers"];
         Assert.Equal("bracket-identifier,table-hint,top-clause", Markers("tsql.sql", 1));
-        Assert.Equal("identity-column,tsql-type-token", Markers("tsql.sql", 2));
-        Assert.Equal("go-batch-separator", Markers("tsql.sql", 3));
+        // Trailing standalone GO on line 3 is a batch boundary, not a standalone SQL statement;
+        // its go-batch-separator dialect marker stays attached to the batch it terminates.
+        Assert.Equal("go-batch-separator,identity-column,tsql-type-token", Markers("tsql.sql", 2));
+        Assert.DoesNotContain(candidates, fact => fact.Evidence.FilePath == "tsql.sql" && fact.Evidence.StartLine == 3);
         Assert.Equal("backtick-identifier", Markers("mysql.sql", 1));
         Assert.Equal("pragma-call", Markers("sqlite.sql", 1));
         Assert.All(candidates, fact => Assert.Equal("unknown", fact.Properties["engineFamily"]));
@@ -272,7 +274,7 @@ public sealed class SqlEngineAttributionTests
         // carries the conflicting markers, instead of a PostgreSQL table declaration.
         var table = Assert.Single(schema, fact => fact.FactType == FactTypes.SqlSchemaTableDeclared);
         Assert.Equal("dbo.lines", table.TargetSymbol);
-        Assert.Equal("identity-column,tsql-type-token", table.Properties["dialectMarkers"]);
+        Assert.Equal("go-batch-separator,identity-column,tsql-type-token", table.Properties["dialectMarkers"]);
         Assert.Equal("unknown", table.Properties["engineFamily"]);
         Assert.DoesNotContain(schema, fact => fact.FactType.StartsWith("Postgres", StringComparison.Ordinal));
     }
@@ -807,7 +809,10 @@ public sealed class SqlEngineAttributionTests
         Assert.DoesNotContain(commented, fact => fact.Properties.GetValueOrDefault("classification") == "EngineSyntaxConflict");
         Assert.DoesNotContain(context, fact => fact.Evidence.FilePath == "commented.sql" && fact.Properties.GetValueOrDefault("dialectMarkers")?.Contains("go-batch-separator", StringComparison.Ordinal) == true);
 
-        var separator = Assert.Single(context, fact => fact.FactType == FactTypes.SqlExecutionContextCandidate && fact.Evidence.FilePath == "separator.sql" && fact.Evidence.StartLine == 3);
+        // Standalone GO on line 3 splits the batch; SELECT 1; starts on line 4 and keeps
+        // the go-batch-separator conflict marker while being classified on its own text.
+        var separator = Assert.Single(context, fact => fact.FactType == FactTypes.SqlExecutionContextCandidate && fact.Evidence.FilePath == "separator.sql" && fact.Evidence.StartLine == 4);
+        Assert.Equal("validation-query", separator.Properties["stepKind"]);
         Assert.Equal("go-batch-separator", separator.Properties["dialectMarkers"]);
         Assert.Equal("unknown", separator.Properties["engineFamily"]);
         Assert.Equal("conflicting", separator.Properties["engineEvidence"]);
@@ -1148,8 +1153,8 @@ public sealed class SqlEngineAttributionTests
     [Fact]
     public void Versions_and_rule_catalog_record_the_changed_semantics()
     {
-        Assert.Equal("postgres-schema-migration/0.7.0", ScannerVersions.PostgresSchemaMigrationExtractor);
-        Assert.Equal("sql-execution-context/0.2.0", ScannerVersions.SqlExecutionContextExtractor);
+        Assert.Equal("postgres-schema-migration/0.7.1", ScannerVersions.PostgresSchemaMigrationExtractor);
+        Assert.Equal("sql-execution-context/0.2.1", ScannerVersions.SqlExecutionContextExtractor);
         Assert.Equal("postgres-permission-evidence/0.2.0", ScannerVersions.PostgresPermissionEvidenceExtractor);
         Assert.Equal("postgres-archive-link/0.1.1", ScannerVersions.PostgresArchiveLinkExtractor);
 

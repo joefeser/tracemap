@@ -128,6 +128,7 @@ public static partial class SqlExecutionContextExtractor
             // or unused one is reported the same way in a file that holds none.
             var (sidecarDeclarations, sidecarGaps) = LoadSidecar(repoPath, file.RelativePath, manifest);
             facts.AddRange(sidecarGaps);
+            AddUnattachedSidecarStepGaps(manifest, file.RelativePath, sidecarDeclarations, statements.Count, facts);
             var directives = ParseDirectives(text, file.RelativePath, manifest, facts);
             var attachedDirectiveLines = new HashSet<int>();
             if (statements.Count == 0)
@@ -135,6 +136,9 @@ public static partial class SqlExecutionContextExtractor
                 AddUnattachedDirectiveGaps(manifest, file.RelativePath, directives, attachedDirectiveLines, facts);
                 continue;
             }
+
+            var ambiguousSidecarOrdinals = FindAmbiguousSidecarOrdinals(text, statements, sidecarDeclarations);
+            AddAmbiguousSidecarOrdinalGaps(manifest, file.RelativePath, sidecarDeclarations, ambiguousSidecarOrdinals, facts);
 
             // A dump or snapshot format control is file-level engine evidence for every statement.
             var fileFormat = PostgresSchemaMigrationExtractor.FileFormat(text);
@@ -181,7 +185,7 @@ public static partial class SqlExecutionContextExtractor
                 }
 
                 ContextDeclaration? directive = matchingDirective?.Declaration;
-                sidecarDeclarations.TryGetValue(statement.Ordinal, out var sidecar);
+                var sidecar = TryGetEligibleSidecar(sidecarDeclarations, ambiguousSidecarOrdinals, statement.Ordinal);
                 if (sidecar is not null && directive is not null && DeclarationLayersConflict(sidecar, directive))
                 {
                     facts.Add(StepGap("conflicting-declarations", "reduced", inferred));
@@ -569,11 +573,13 @@ public static partial class SqlExecutionContextExtractor
     {
         var (sidecarDeclarations, _) = LoadSidecar(repoPath, relativePath, manifest);
         var directives = ParseDirectives(text, relativePath, manifest, facts: []);
+        var statements = SplitStatements(text);
+        var ambiguousSidecarOrdinals = FindAmbiguousSidecarOrdinals(text, statements, sidecarDeclarations);
         var result = new Dictionary<int, SqlEngineEvidence.ExplicitEngine>();
         var previousEndLine = 0;
-        foreach (var statement in SplitStatements(text))
+        foreach (var statement in statements)
         {
-            sidecarDeclarations.TryGetValue(statement.Ordinal, out var sidecar);
+            var sidecar = TryGetEligibleSidecar(sidecarDeclarations, ambiguousSidecarOrdinals, statement.Ordinal);
             var explicitEngine = ExplicitEngine(MatchingDirective(directives, statement, previousEndLine), sidecar);
             previousEndLine = statement.EndLine;
             if (explicitEngine is not null)
@@ -584,6 +590,124 @@ public static partial class SqlExecutionContextExtractor
 
         return result;
     }
+
+    private static ContextDeclaration? TryGetEligibleSidecar(
+        IReadOnlyDictionary<int, ContextDeclaration> sidecarDeclarations,
+        IReadOnlySet<int> ambiguousSidecarOrdinals,
+        int statementOrdinal)
+    {
+        return !ambiguousSidecarOrdinals.Contains(statementOrdinal)
+            && sidecarDeclarations.TryGetValue(statementOrdinal, out var sidecar)
+            ? sidecar
+            : null;
+    }
+
+    private static void AddUnattachedSidecarStepGaps(
+        ScanManifest manifest,
+        string sqlRelativePath,
+        IReadOnlyDictionary<int, ContextDeclaration> sidecarDeclarations,
+        int statementCount,
+        ICollection<CodeFact> facts)
+    {
+        foreach (var entry in sidecarDeclarations
+            .Where(item => item.Key < 1 || item.Key > statementCount)
+            .OrderBy(item => item.Key))
+        {
+            var sidecarPath = entry.Value.EvidencePath ?? (sqlRelativePath + SidecarSuffix);
+            facts.Add(CreateGap(
+                manifest,
+                sidecarPath,
+                entry.Value.EvidenceStartLine ?? 1,
+                entry.Value.EvidenceEndLine ?? 1,
+                entry.Key,
+                "unattached-context-sidecar-step",
+                "reduced"));
+        }
+    }
+
+    // When standalone GO splitting changes statement boundaries relative to the legacy
+    // semicolon-only splitter, a v1 sidecar binding by statementOrdinal cannot prove which
+    // statement was intended unless the ordinal maps 1-to-1 to the same source span.
+    private static HashSet<int> FindAmbiguousSidecarOrdinals(
+        string text,
+        IReadOnlyList<SqlStatement> statements,
+        IReadOnlyDictionary<int, ContextDeclaration> sidecarDeclarations)
+    {
+        var ambiguous = new HashSet<int>();
+        if (sidecarDeclarations.Count == 0 || !statements.Any(statement => statement.BatchSeparator))
+        {
+            return ambiguous;
+        }
+
+        var legacyStatements = SplitStatements(text, splitStandaloneGo: false);
+
+        // Single linear O(N + L) sweep: both statement sequences are strictly ordered,
+        // disjoint source spans, and standalone GO splitting strictly refines legacy spans.
+        var containedCounts = new int[legacyStatements.Count];
+        var legacyIndex = 0;
+        foreach (var statement in statements)
+        {
+            while (legacyIndex < legacyStatements.Count
+                && legacyStatements[legacyIndex].RawStart + legacyStatements[legacyIndex].RawLength <= statement.RawStart)
+            {
+                legacyIndex++;
+            }
+
+            if (legacyIndex < legacyStatements.Count && IsSpanContained(statement, legacyStatements[legacyIndex]))
+            {
+                containedCounts[legacyIndex]++;
+            }
+        }
+
+        foreach (var ordinal in sidecarDeclarations.Keys)
+        {
+            if (ordinal < 1 || ordinal > statements.Count)
+            {
+                continue;
+            }
+
+            if (ordinal > legacyStatements.Count)
+            {
+                ambiguous.Add(ordinal);
+                continue;
+            }
+
+            var current = statements[ordinal - 1];
+            var legacy = legacyStatements[ordinal - 1];
+            if (!IsSpanContained(current, legacy) || containedCounts[ordinal - 1] != 1)
+            {
+                ambiguous.Add(ordinal);
+            }
+        }
+
+        return ambiguous;
+    }
+
+    private static void AddAmbiguousSidecarOrdinalGaps(
+        ScanManifest manifest,
+        string sqlRelativePath,
+        IReadOnlyDictionary<int, ContextDeclaration> sidecarDeclarations,
+        IReadOnlySet<int> ambiguousOrdinals,
+        ICollection<CodeFact> facts)
+    {
+        foreach (var ordinal in ambiguousOrdinals.OrderBy(value => value))
+        {
+            var declaration = sidecarDeclarations[ordinal];
+            var sidecarPath = declaration.EvidencePath ?? (sqlRelativePath + SidecarSuffix);
+            facts.Add(CreateGap(
+                manifest,
+                sidecarPath,
+                declaration.EvidenceStartLine ?? 1,
+                declaration.EvidenceEndLine ?? 1,
+                ordinal,
+                "ambiguous-context-sidecar-ordinal",
+                "reduced"));
+        }
+    }
+
+    private static bool IsSpanContained(SqlStatement inner, SqlStatement outer) =>
+        inner.RawStart >= outer.RawStart
+        && inner.RawStart + inner.RawLength <= outer.RawStart + outer.RawLength;
 
     // The one directive a statement can have. Directive lines are unique, so at most the line
     // between the previous statement and this statement's first token can match: a directive
@@ -750,7 +874,10 @@ public static partial class SqlExecutionContextExtractor
             engine.Markers);
     }
 
-    internal static IReadOnlyList<SqlStatement> SplitStatements(string text)
+    internal static IReadOnlyList<SqlStatement> SplitStatements(string text) =>
+        SplitStatements(text, splitStandaloneGo: true);
+
+    private static IReadOnlyList<SqlStatement> SplitStatements(string text, bool splitStandaloneGo)
     {
         var result = new List<SqlStatement>();
         var startIndex = 0;
@@ -758,6 +885,7 @@ public static partial class SqlExecutionContextExtractor
         var line = 1;
         var state = LexState.Normal;
         string? dollarTag = null;
+        var pendingBatchSeparator = false;
 
         for (var index = 0; index < text.Length; index++)
         {
@@ -810,6 +938,45 @@ public static partial class SqlExecutionContextExtractor
                     continue;
             }
 
+            if (splitStandaloneGo
+                && (index == 0 || text[index - 1] == '\n')
+                && TryMatchStandaloneGoLine(text, index, out var goLineEnd, out var nextLineStart))
+            {
+                var segmentEnd = index;
+                if (segmentEnd > startIndex && text[segmentEnd - 1] == '\n')
+                {
+                    segmentEnd--;
+                    if (segmentEnd > startIndex && text[segmentEnd - 1] == '\r')
+                    {
+                        segmentEnd--;
+                    }
+                }
+
+                if (segmentEnd > startIndex)
+                {
+                    AddStatement(
+                        result,
+                        text,
+                        startIndex,
+                        segmentEnd - startIndex,
+                        startLine,
+                        segmentEndLine: null,
+                        lexicallyComplete: true,
+                        batchSeparator: true);
+                }
+
+                pendingBatchSeparator = true;
+                if (nextLineStart > goLineEnd)
+                {
+                    line++;
+                }
+
+                startIndex = nextLineStart;
+                startLine = line;
+                index = nextLineStart - 1;
+                continue;
+            }
+
             if (current == '-' && next == '-')
             {
                 state = LexState.LineComment;
@@ -844,46 +1011,244 @@ public static partial class SqlExecutionContextExtractor
                 continue;
             }
 
-            AddStatement(result, text, startIndex, index + 1 - startIndex, startLine, line, lexicallyComplete: true);
+            if (AddStatement(result, text, startIndex, index + 1 - startIndex, startLine, line, lexicallyComplete: true, batchSeparator: pendingBatchSeparator))
+            {
+                pendingBatchSeparator = false;
+            }
             startIndex = index + 1;
             startLine = line;
         }
 
         if (startIndex < text.Length)
         {
-            AddStatement(result, text, startIndex, text.Length - startIndex, startLine, line, lexicallyComplete: state == LexState.Normal);
+            if (AddStatement(result, text, startIndex, text.Length - startIndex, startLine, line, lexicallyComplete: state == LexState.Normal, batchSeparator: pendingBatchSeparator))
+            {
+                pendingBatchSeparator = false;
+            }
+        }
+
+        if (pendingBatchSeparator && result.Count > 0 && !result[^1].BatchSeparator)
+        {
+            result[^1] = result[^1] with { BatchSeparator = true };
         }
 
         return result;
     }
 
-    private static void AddStatement(
+    private static bool AddStatement(
         ICollection<SqlStatement> statements,
         string text,
         int rawStart,
         int rawLength,
         int segmentStartLine,
-        int segmentEndLine,
-        bool lexicallyComplete)
+        int? segmentEndLine,
+        bool lexicallyComplete,
+        bool batchSeparator)
     {
         var raw = text.Substring(rawStart, rawLength);
         var structural = StructuralText(raw, out var dollarQuoted);
         if (string.IsNullOrWhiteSpace(structural))
         {
-            return;
+            return false;
         }
 
         var tokenStartLine = FindFirstSqlTokenLine(raw, segmentStartLine);
+        var resolvedEndLine = segmentEndLine ?? FindLastSqlTokenLine(raw, segmentStartLine);
         statements.Add(new SqlStatement(
             statements.Count + 1,
             tokenStartLine,
-            Math.Max(tokenStartLine, segmentEndLine),
+            Math.Max(tokenStartLine, resolvedEndLine),
             CollapseWhitespace(structural),
             rawStart,
             rawLength,
             lexicallyComplete,
             dollarQuoted,
-            SqlEngineEvidence.IsBatchSeparator(structural)));
+            batchSeparator || SqlEngineEvidence.IsBatchSeparator(structural)));
+        return true;
+    }
+
+    private static bool TryMatchStandaloneGoLine(string text, int lineStart, out int lineEnd, out int nextLineStart)
+    {
+        lineEnd = lineStart;
+        nextLineStart = lineStart;
+        var cursor = SkipHorizontalTrivia(text, lineStart);
+        if (cursor + 1 >= text.Length
+            || (text[cursor] is not ('G' or 'g'))
+            || (text[cursor + 1] is not ('O' or 'o')))
+        {
+            return false;
+        }
+
+        cursor += 2;
+        if (cursor < text.Length && IsIdentifierChar(text[cursor]))
+        {
+            return false;
+        }
+
+        cursor = SkipHorizontalTrivia(text, cursor);
+        if (cursor + 1 < text.Length && text[cursor] == '-' && text[cursor + 1] == '-')
+        {
+            cursor += 2;
+            while (cursor < text.Length && text[cursor] is not '\r' and not '\n')
+            {
+                cursor++;
+            }
+        }
+
+        if (cursor < text.Length && text[cursor] == '\r')
+        {
+            cursor++;
+        }
+
+        if (cursor < text.Length && text[cursor] != '\n')
+        {
+            return false;
+        }
+
+        lineEnd = cursor;
+        nextLineStart = cursor < text.Length && text[cursor] == '\n' ? cursor + 1 : cursor;
+        return true;
+    }
+
+    private static int SkipHorizontalTrivia(string text, int cursor)
+    {
+        while (cursor < text.Length)
+        {
+            if (text[cursor] is ' ' or '\t')
+            {
+                cursor++;
+                continue;
+            }
+
+            if (cursor + 1 < text.Length && text[cursor] == '/' && text[cursor + 1] == '*')
+            {
+                var probe = cursor + 2;
+                var closed = false;
+                while (probe < text.Length && text[probe] is not '\r' and not '\n')
+                {
+                    if (probe + 1 < text.Length && text[probe] == '*' && text[probe + 1] == '/')
+                    {
+                        cursor = probe + 2;
+                        closed = true;
+                        break;
+                    }
+                    probe++;
+                }
+                if (closed)
+                {
+                    continue;
+                }
+            }
+
+            break;
+        }
+
+        return cursor;
+    }
+
+    private static bool IsIdentifierChar(char ch) =>
+        char.IsLetterOrDigit(ch) || ch is '_' or '$' or '#' or '@';
+
+    private static int FindLastSqlTokenLine(string text, int segmentStartLine)
+    {
+        var line = Math.Max(1, segmentStartLine);
+        var lastTokenLine = line;
+        var state = LexState.Normal;
+        string? dollarTag = null;
+
+        for (var index = 0; index < text.Length; index++)
+        {
+            var current = text[index];
+            var next = index + 1 < text.Length ? text[index + 1] : '\0';
+            if (current == '\n')
+            {
+                line++;
+            }
+
+            switch (state)
+            {
+                case LexState.LineComment:
+                    if (current == '\n') state = LexState.Normal;
+                    continue;
+                case LexState.BlockComment:
+                    if (current == '*' && next == '/')
+                    {
+                        state = LexState.Normal;
+                        index++;
+                    }
+                    continue;
+                case LexState.SingleQuote:
+                    if (current == '\'' && next == '\'')
+                    {
+                        index++;
+                    }
+                    else if (current == '\'')
+                    {
+                        lastTokenLine = line;
+                        state = LexState.Normal;
+                    }
+                    continue;
+                case LexState.DoubleQuote:
+                    if (current == '"' && next == '"')
+                    {
+                        index++;
+                    }
+                    else if (current == '"')
+                    {
+                        lastTokenLine = line;
+                        state = LexState.Normal;
+                    }
+                    continue;
+                case LexState.DollarQuote:
+                    if (dollarTag is not null && text.AsSpan(index).StartsWith(dollarTag, StringComparison.Ordinal))
+                    {
+                        lastTokenLine = line;
+                        index += dollarTag.Length - 1;
+                        state = LexState.Normal;
+                        dollarTag = null;
+                    }
+                    continue;
+            }
+
+            if (current == '-' && next == '-')
+            {
+                state = LexState.LineComment;
+                index++;
+                continue;
+            }
+            if (current == '/' && next == '*')
+            {
+                state = LexState.BlockComment;
+                index++;
+                continue;
+            }
+            if (current == '\'')
+            {
+                lastTokenLine = line;
+                state = LexState.SingleQuote;
+                continue;
+            }
+            if (current == '"')
+            {
+                lastTokenLine = line;
+                state = LexState.DoubleQuote;
+                continue;
+            }
+            if (current == '$' && TryReadDollarTag(text, index, out var tag))
+            {
+                lastTokenLine = line;
+                state = LexState.DollarQuote;
+                dollarTag = tag;
+                index += tag.Length - 1;
+                continue;
+            }
+            if (!char.IsWhiteSpace(current))
+            {
+                lastTokenLine = line;
+            }
+        }
+
+        return lastTokenLine;
     }
 
     private static int FindFirstSqlTokenLine(string text, int segmentStartLine)
