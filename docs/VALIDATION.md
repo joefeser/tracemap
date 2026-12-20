@@ -994,12 +994,14 @@ For Swift SQL engine attribution changes, `swift test` and the self-tests cover
 the fixture, and `samples/swift-sql-engine-attribution` is the checked-in smoke.
 Confirm in `facts.ndjson`, `index.sqlite`, the JSON export and `report.md`:
 
-- Checked-in `.sql` resources and generic wrapper calls carry
-  `frameworkFamily=unknown`, `engineEvidence=unknown` and
-  `swift.storage.sql.v1`, including their `FileInventoried` facts. Only a
-  SQLite-only API site such as `sqlite3_prepare_v2` carries
-  `frameworkFamily=sqlite`, `engineEvidence=identified-api-site` and
-  `swift.storage.sqlite.sql.v1`.
+- `SqlTextUsed` and `QueryPatternDetected` facts for checked-in `.sql`
+  resources and generic wrapper calls carry `frameworkFamily=unknown`,
+  `engineEvidence=unknown` and `swift.storage.sql.v1`. The `FileInventoried`
+  facts of `.sql` resources use `swift.storage.sql.v1` too but state no engine:
+  they carry only `language`, `inventoryKind`, `relativePathHash`, `sizeBytes`
+  and `staticEvidenceOnly`. Only a SQLite-only API site such as
+  `sqlite3_prepare_v2` carries `frameworkFamily=sqlite`,
+  `engineEvidence=identified-api-site` and `swift.storage.sqlite.sql.v1`.
 - Text hash, shape hash, operation, table, `sqlSourceKind`, span and tier of
   each SQL fact are the same values the previous adapter version produced; only
   the family, rule ID and new `engineEvidence` differ. Never read the previous
@@ -1015,6 +1017,20 @@ Confirm in `facts.ndjson`, `index.sqlite`, the JSON export and `report.md`:
   An unreadable resource cannot be checked in; the self-test covers it with
   invalid UTF-8 (`swift-storage-sql-resource-unreadable`, no SQL fact).
 - Two scans of the fixture produce byte-identical `facts.ndjson`.
+- The self-test `legacySqlRowsRoundTripWithoutProviderPromotion` replays the 16
+  SQL rows `tracemap-swift/0.1.0` produced for this sample, stored in
+  `src/swift/Tests/TraceMapSwiftTests/Fixtures/swift-sql-engine-attribution-tracemap-swift-0.1.0.json`,
+  against the current adapter: span, tier, target and every content property
+  are preserved, the zero-byte resource is a gap instead of a fact, and no row
+  names SQLite unless it is an inline literal at an identified API site. Fact,
+  scan and commit IDs are not compared; they change with every scanner version.
+  When the sample's SQL changes, regenerate the fixture with the adapter built
+  from the last commit that produced `tracemap-swift/0.1.0`.
+- The export of a `0.1.0` index and of a `0.2.0` index of this sample differ
+  only in the SQL rule split: `factsByRule` shows 16 facts under
+  `swift.storage.sqlite.sql.v1` for `0.1.0`, and 13 under `swift.storage.sql.v1`
+  plus 2 under `swift.storage.sqlite.sql.v1` for `0.2.0`; call edges and
+  relationships are the same.
 
 ## Microsoft Access Adapter Smoke
 

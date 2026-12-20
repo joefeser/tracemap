@@ -3933,6 +3933,89 @@ public enum TraceMapSwiftSelfTests {
         try artifactWriteFailurePreservesPriorOutput()
         try outputSafetyAndScanIdentityAreDeterministic()
         try sqlResourcesStayEngineUnknownWithoutIdentifiedAPISites()
+        try legacySqlRowsRoundTripWithoutProviderPromotion()
+    }
+
+    // The self-tests run from the repository's source tree; the legacy fixture lives beside it.
+    private static let sourceTreeRoot: URL = {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        return root
+    }()
+
+    private struct LegacySqlRow: Decodable {
+        let factType: String
+        let ruleId: String
+        let evidenceTier: EvidenceTier
+        let evidence: EvidenceSpan
+        let targetSymbol: String?
+        let properties: [String: String]
+    }
+
+    private struct LegacySqlFixture: Decodable {
+        struct Source: Decodable { let scannerVersion: String }
+        let source: Source
+        let rows: [LegacySqlRow]
+    }
+
+    /// #1024 round-trips a pre-change fixture. The rows tracemap-swift/0.1.0 produced for the
+    /// checked-in sample are replayed against the current adapter: each row keeps its span, tier,
+    /// target and content properties, and the SQLite label that came from recognizing the text is
+    /// not reproduced as provider proof. Fact, scan and commit identities are not compared; they
+    /// change with every scanner version.
+    private static func legacySqlRowsRoundTripWithoutProviderPromotion() throws {
+        let fixture = sourceTreeRoot.appendingPathComponent("src/swift/Tests/TraceMapSwiftTests/Fixtures/swift-sql-engine-attribution-tracemap-swift-0.1.0.json")
+        let sample = sourceTreeRoot.appendingPathComponent("samples/swift-sql-engine-attribution")
+        try require(FileManager.default.fileExists(atPath: fixture.path), "the 0.1.0 round-trip fixture is missing from the source tree")
+        let legacy = try JSONDecoder().decode(LegacySqlFixture.self, from: Data(contentsOf: fixture))
+        try require(legacy.source.scannerVersion == "tracemap-swift/0.1.0", "the fixture must hold the pre-change adapter's rows")
+        try require(legacy.rows.allSatisfy { $0.ruleId == RuleIds.swiftStorageSQLiteSQL }, "the 0.1.0 adapter labelled every SQL row SQLite")
+        try require(Set(legacy.rows.map(\.factType)) == ["SqlTextUsed", "QueryPatternDetected", "FileInventoried"], "the fixture covers text, shape and inventory rows")
+
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("tracemap-swift-sql-legacy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let facts = try SwiftScanEngine.scan(options: SwiftScanOptions(repoPath: sample, outputPath: temporary)).facts
+        func matches(_ fact: CodeFact, _ row: LegacySqlRow) -> Bool {
+            fact.factType == row.factType && fact.evidence.filePath == row.evidence.filePath
+                && fact.evidence.startLine == row.evidence.startLine && fact.evidence.endLine == row.evidence.endLine
+        }
+
+        var identifiedSites = 0
+        var replayed = 0
+        for row in legacy.rows {
+            // A zero-byte resource was a fact under 0.1.0 and is an explicit gap now.
+            if row.factType == "SqlTextUsed" && row.properties["textLength"] == "0" {
+                try require(!facts.contains { matches($0, row) }, "an empty resource no longer produces a SQL text fact")
+                try require(facts.contains { $0.factType == "AnalysisGap" && $0.properties["gapKind"] == "swift-storage-sql-resource-empty" && $0.evidence.filePath == row.evidence.filePath }, "the empty resource is reported as a gap")
+                continue
+            }
+            let fact = try requireSingle(facts.filter { matches($0, row) }, "a current \(row.factType) row for \(row.evidence.filePath)")
+            try require(fact.evidenceTier == row.evidenceTier && fact.targetSymbol == row.targetSymbol && fact.evidence.extractorId == row.evidence.extractorId, "span, tier and target are preserved for \(row.factType) at \(row.evidence.filePath)")
+            // frameworkFamily is the one property this change is about; everything else is unchanged.
+            for (key, value) in row.properties where key != "frameworkFamily" {
+                try require(fact.properties[key] == value, "property \(key) of the 0.1.0 \(row.factType) row at \(row.evidence.filePath) is preserved")
+            }
+            // An inventory row carries the engine-unknown rule and states no engine of its own.
+            if row.factType == "FileInventoried" {
+                try require(fact.ruleId == RuleIds.swiftStorageSQL && fact.properties["frameworkFamily"] == nil && fact.properties["engineEvidence"] == nil, "the inventory row for \(row.evidence.filePath) uses the engine-unknown rule and no engine property")
+            } else if fact.properties["engineEvidence"] == "identified-api-site" {
+                // An inline literal at an independently identified SQLite API site is the only row
+                // that may name SQLite; a resource file never is one.
+                try require(row.properties["sqlSourceKind"] == "literal-string" && fact.ruleId == RuleIds.swiftStorageSQLiteSQL && fact.properties["frameworkFamily"] == "sqlite", "an identified API site keeps SQLite evidence")
+                identifiedSites += 1
+            } else {
+                try require(fact.ruleId == RuleIds.swiftStorageSQL && fact.properties["frameworkFamily"] == "unknown" && fact.properties["engineEvidence"] == "unknown", "the 0.1.0 SQLite label on \(row.factType) at \(row.evidence.filePath) is not reproduced as provider proof")
+            }
+            replayed += 1
+        }
+        try require(identifiedSites == 2 && replayed == legacy.rows.count - 1, "only the empty resource's fact is gone and only the identified site keeps SQLite; replayed \(replayed), identified \(identifiedSites)")
+
+        // The fixture is complete: every current SQL text or shape fact has a 0.1.0 counterpart.
+        for fact in facts where fact.factType == "SqlTextUsed" || fact.factType == "QueryPatternDetected" {
+            try require(legacy.rows.contains { matches(fact, $0) }, "the SQL fact at \(fact.evidence.filePath) line \(fact.evidence.startLine) has no 0.1.0 counterpart")
+        }
+        // Nothing in the scan claims SQLite without an identified API site.
+        try require(facts.filter { $0.properties["frameworkFamily"] == "sqlite" || $0.ruleId == RuleIds.swiftStorageSQLiteSQL }.allSatisfy { $0.properties["engineEvidence"] == "identified-api-site" }, "SQLite evidence requires an identified API site")
     }
 
     /// Recognizing SQL text does not prove the engine (#1024). A checked-in resource, its file

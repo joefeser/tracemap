@@ -1,0 +1,424 @@
+{
+  "rows": [
+    {
+      "evidence": {
+        "endLine": 6,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Migrations/001.sql",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 1
+      },
+      "evidenceTier": "Tier2Structural",
+      "factType": "FileInventoried",
+      "properties": {
+        "inventoryKind": "sql-resource",
+        "language": "swift",
+        "relativePathHash": "f4ca32866fb498507dad1aa690c2cab0a5cca59e19b6968efe32a42db5907be6",
+        "sizeBytes": "137",
+        "staticEvidenceOnly": "true"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "Migrations/001.sql"
+    },
+    {
+      "evidence": {
+        "endLine": 6,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Migrations/001.sql",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 1
+      },
+      "evidenceTier": "Tier2Structural",
+      "factType": "QueryPatternDetected",
+      "properties": {
+        "coverageCeiling": "structural",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "operationName": "CREATE",
+        "queryShapeHash": "efb8fcdb0a656604c37dd7efb4689c20",
+        "runtimeProof": "false",
+        "sqlSourceKind": "sql-file",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "tableName": "migrations",
+        "textHash": "03d8eacf6beb13594534ea08b867fad1",
+        "textLength": "137"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "efb8fcdb0a656604c37dd7efb4689c20"
+    },
+    {
+      "evidence": {
+        "endLine": 6,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Migrations/001.sql",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 1
+      },
+      "evidenceTier": "Tier2Structural",
+      "factType": "SqlTextUsed",
+      "properties": {
+        "coverageCeiling": "structural",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "operationName": "CREATE",
+        "runtimeProof": "false",
+        "sqlSourceKind": "sql-file",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "textHash": "03d8eacf6beb13594534ea08b867fad1",
+        "textLength": "137"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "03d8eacf6beb13594534ea08b867fad1"
+    },
+    {
+      "evidence": {
+        "endLine": 1,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Resources/empty.sql",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 1
+      },
+      "evidenceTier": "Tier2Structural",
+      "factType": "FileInventoried",
+      "properties": {
+        "inventoryKind": "sql-resource",
+        "language": "swift",
+        "relativePathHash": "b0125331a0786e29a59372ca4fcf161e8c5443115fd3a1cbd39122359838a8f7",
+        "sizeBytes": "0",
+        "staticEvidenceOnly": "true"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "Resources/empty.sql"
+    },
+    {
+      "evidence": {
+        "endLine": 1,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Resources/empty.sql",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 1
+      },
+      "evidenceTier": "Tier2Structural",
+      "factType": "SqlTextUsed",
+      "properties": {
+        "coverageCeiling": "structural",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "runtimeProof": "false",
+        "sqlSourceKind": "sql-file",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "textHash": "e3b0c44298fc1c149afbf4c8996fb924",
+        "textLength": "0"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "e3b0c44298fc1c149afbf4c8996fb924"
+    },
+    {
+      "evidence": {
+        "endLine": 3,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Resources/sqlite_reminders.sql",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 1
+      },
+      "evidenceTier": "Tier2Structural",
+      "factType": "FileInventoried",
+      "properties": {
+        "inventoryKind": "sql-resource",
+        "language": "swift",
+        "relativePathHash": "359a3b203b117949bdaa183fa28439189802228e7ffd2b9bf0e5a00625570372",
+        "sizeBytes": "103",
+        "staticEvidenceOnly": "true"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "Resources/sqlite_reminders.sql"
+    },
+    {
+      "evidence": {
+        "endLine": 3,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Resources/sqlite_reminders.sql",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 1
+      },
+      "evidenceTier": "Tier2Structural",
+      "factType": "QueryPatternDetected",
+      "properties": {
+        "coverageCeiling": "structural",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "operationName": "CREATE",
+        "queryShapeHash": "851690f5c0d400c4bb4fa41656ca1ec9",
+        "runtimeProof": "false",
+        "sqlSourceKind": "sql-file",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "tableName": "reminders",
+        "textHash": "cae2333b0b63089b5f10680a73177878",
+        "textLength": "103"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "851690f5c0d400c4bb4fa41656ca1ec9"
+    },
+    {
+      "evidence": {
+        "endLine": 3,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Resources/sqlite_reminders.sql",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 1
+      },
+      "evidenceTier": "Tier2Structural",
+      "factType": "SqlTextUsed",
+      "properties": {
+        "coverageCeiling": "structural",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "operationName": "CREATE",
+        "runtimeProof": "false",
+        "sqlSourceKind": "sql-file",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "textHash": "cae2333b0b63089b5f10680a73177878",
+        "textLength": "103"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "cae2333b0b63089b5f10680a73177878"
+    },
+    {
+      "evidence": {
+        "endLine": 9,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Sources/App/Database.swift",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 9
+      },
+      "evidenceTier": "Tier3SyntaxOrTextual",
+      "factType": "QueryPatternDetected",
+      "properties": {
+        "coverageCeiling": "syntax-or-textual",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "operationName": "CREATE",
+        "queryShapeHash": "5b10b1cdde09b96b409023b34d9eb4f7",
+        "runtimeProof": "false",
+        "sqlSourceKind": "literal-string",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "tableName": "users",
+        "textHash": "5b10b1cdde09b96b409023b34d9eb4f7",
+        "textLength": "69"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "5b10b1cdde09b96b409023b34d9eb4f7"
+    },
+    {
+      "evidence": {
+        "endLine": 9,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Sources/App/Database.swift",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 9
+      },
+      "evidenceTier": "Tier3SyntaxOrTextual",
+      "factType": "SqlTextUsed",
+      "properties": {
+        "coverageCeiling": "syntax-or-textual",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "operationName": "CREATE",
+        "runtimeProof": "false",
+        "sqlSourceKind": "literal-string",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "textHash": "5b10b1cdde09b96b409023b34d9eb4f7",
+        "textLength": "69"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "5b10b1cdde09b96b409023b34d9eb4f7"
+    },
+    {
+      "evidence": {
+        "endLine": 10,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Sources/App/Database.swift",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 10
+      },
+      "evidenceTier": "Tier3SyntaxOrTextual",
+      "factType": "QueryPatternDetected",
+      "properties": {
+        "coverageCeiling": "syntax-or-textual",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "operationName": "SELECT",
+        "queryShapeHash": "e292533f40d6696862c48e5a3366b76d",
+        "runtimeProof": "false",
+        "sqlSourceKind": "literal-string",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "tableName": "users",
+        "textHash": "e292533f40d6696862c48e5a3366b76d",
+        "textLength": "43"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "e292533f40d6696862c48e5a3366b76d"
+    },
+    {
+      "evidence": {
+        "endLine": 10,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Sources/App/Database.swift",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 10
+      },
+      "evidenceTier": "Tier3SyntaxOrTextual",
+      "factType": "SqlTextUsed",
+      "properties": {
+        "coverageCeiling": "syntax-or-textual",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "operationName": "SELECT",
+        "runtimeProof": "false",
+        "sqlSourceKind": "literal-string",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "textHash": "e292533f40d6696862c48e5a3366b76d",
+        "textLength": "43"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "e292533f40d6696862c48e5a3366b76d"
+    },
+    {
+      "evidence": {
+        "endLine": 11,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Sources/App/Database.swift",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 11
+      },
+      "evidenceTier": "Tier3SyntaxOrTextual",
+      "factType": "QueryPatternDetected",
+      "properties": {
+        "coverageCeiling": "syntax-or-textual",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "operationName": "INSERT",
+        "queryShapeHash": "908ba159b903efd9b12f4f626525a7e8",
+        "runtimeProof": "false",
+        "sqlSourceKind": "literal-string",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "tableName": "audit_events",
+        "textHash": "908ba159b903efd9b12f4f626525a7e8",
+        "textLength": "42"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "908ba159b903efd9b12f4f626525a7e8"
+    },
+    {
+      "evidence": {
+        "endLine": 11,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Sources/App/Database.swift",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 11
+      },
+      "evidenceTier": "Tier3SyntaxOrTextual",
+      "factType": "SqlTextUsed",
+      "properties": {
+        "coverageCeiling": "syntax-or-textual",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "operationName": "INSERT",
+        "runtimeProof": "false",
+        "sqlSourceKind": "literal-string",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "textHash": "908ba159b903efd9b12f4f626525a7e8",
+        "textLength": "42"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "908ba159b903efd9b12f4f626525a7e8"
+    },
+    {
+      "evidence": {
+        "endLine": 13,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Sources/App/Database.swift",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 13
+      },
+      "evidenceTier": "Tier3SyntaxOrTextual",
+      "factType": "QueryPatternDetected",
+      "properties": {
+        "coverageCeiling": "syntax-or-textual",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "operationName": "DELETE",
+        "queryShapeHash": "61db335e252678a0ae6bb4eabaf33566",
+        "runtimeProof": "false",
+        "sqlSourceKind": "literal-string",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "tableName": "sessions",
+        "textHash": "61db335e252678a0ae6bb4eabaf33566",
+        "textLength": "41"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "61db335e252678a0ae6bb4eabaf33566"
+    },
+    {
+      "evidence": {
+        "endLine": 13,
+        "extractorId": "swift.scaffold",
+        "extractorVersion": "0.1.0",
+        "filePath": "Sources/App/Database.swift",
+        "ruleId": "swift.storage.sqlite.sql.v1",
+        "startLine": 13
+      },
+      "evidenceTier": "Tier3SyntaxOrTextual",
+      "factType": "SqlTextUsed",
+      "properties": {
+        "coverageCeiling": "syntax-or-textual",
+        "frameworkFamily": "sqlite",
+        "language": "swift",
+        "operationName": "DELETE",
+        "runtimeProof": "false",
+        "sqlSourceKind": "literal-string",
+        "staticEvidenceOnly": "true",
+        "storageRuntimeProof": "false",
+        "textHash": "61db335e252678a0ae6bb4eabaf33566",
+        "textLength": "41"
+      },
+      "ruleId": "swift.storage.sqlite.sql.v1",
+      "targetSymbol": "61db335e252678a0ae6bb4eabaf33566"
+    }
+  ],
+  "schema": "tracemap-swift.sql-legacy-round-trip.v1",
+  "source": {
+    "extractor": "swift.scaffold 0.1.0",
+    "producer": "unmodified adapter built from dev 2a43954cf4f6c95a3c69ca5bc093d5a042659ba7",
+    "projection": "Every SQL row the 0.1.0 adapter emitted for the sample, with factId, scanId, repo, commitSha and supportingFactIds removed. All other fields are the 0.1.0 values. No raw SQL is stored.",
+    "sample": "samples/swift-sql-engine-attribution",
+    "scannerVersion": "tracemap-swift/0.1.0"
+  }
+}

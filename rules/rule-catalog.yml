@@ -7796,6 +7796,7 @@ rules:
       - runtimeProof
     limitations:
       - Recognizing SQL text does not prove the database engine. frameworkFamily stays unknown and engineEvidence is unknown unless a SQLite-only API symbol at the call site identifies the engine; a resource file name, a Migrations directory, and an adjacent import do not.
+      - The FileInventoried rows of .sql resources use this rule but are inventory facts, carrying only language, inventoryKind, relativePathHash, sizeBytes, and staticEvidenceOnly. The required properties belong to the SqlTextUsed and QueryPatternDetected rows, which are the rows that state the engine basis.
       - An empty or unreadable SQL resource emits an AnalysisGap and no SQL text or shape fact.
       - The adapter does not parse SQL resources for schema objects; table and operation names come from the shared lightweight shape pass only.
       - SQL evidence is static text/shape evidence only and does not prove query execution, database existence, schema existence, dialect validity, transactions, permissions, migrations, production data, branch feasibility, or impact.

@@ -44,12 +44,18 @@ the engine basis of their site; a dynamic wrapper call and an identified SQLite
 API site that share a line emit two `swift-storage-dynamic-sql` gaps on that
 line, each with its own site's basis. An empty or unreadable resource emits
 `swift-storage-sql-resource-empty` or `swift-storage-sql-resource-unreadable`
-and no SQL fact.
+and no SQL fact. The `FileInventoried` facts of `.sql` resources use
+`swift.storage.sql.v1` as well but state no engine: they carry only their
+inventory properties.
 
 `tracemap-swift/0.1.0` labelled every SQL resource and wrapper call
 `frameworkFamily=sqlite` without engine evidence. Treat those labels as
 producer-specific observations, not provider proof; hashes, spans and tiers are
-unchanged between the versions.
+unchanged between the versions. The self-test
+`legacySqlRowsRoundTripWithoutProviderPromotion` replays the `0.1.0` rows of
+`samples/swift-sql-engine-attribution` against the current adapter and pins
+both halves of that: content is preserved, and no row names SQLite unless it is
+an inline literal at an identified API site.
 
 Fact IDs are not. `scanId` includes the scanner and extractor versions and every
 fact ID hashes `scanId`, so the `0.1.0` to `0.2.0` bump changes every fact ID,
