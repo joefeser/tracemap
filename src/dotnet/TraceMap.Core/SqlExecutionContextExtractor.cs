@@ -1216,7 +1216,7 @@ public static partial class SqlExecutionContextExtractor
         private bool _lastTokenWasArray;
         private int _bracketExpressionDepth;
         private int _wordStart;
-        private int _noClosingBracketFrom;
+        private int _lastCloseBracketIndex;
 
         public BracketIdentifierTracker()
         {
@@ -1226,7 +1226,7 @@ public static partial class SqlExecutionContextExtractor
             _lastTokenWasArray = false;
             _bracketExpressionDepth = 0;
             _wordStart = -1;
-            _noClosingBracketFrom = int.MaxValue;
+            _lastCloseBracketIndex = -2;
         }
 
         public void Reset()
@@ -1359,14 +1359,19 @@ public static partial class SqlExecutionContextExtractor
 
         private bool IsSpacedBracketIdentifier(string text, int openIndex)
         {
-            if (openIndex >= _noClosingBracketFrom)
+            if (_lastCloseBracketIndex == -2)
+            {
+                _lastCloseBracketIndex = text.LastIndexOf(']');
+            }
+
+            if (openIndex >= _lastCloseBracketIndex)
             {
                 return false;
             }
 
             var nestedOpen = 0;
             var inQuote = false;
-            for (var i = openIndex + 1; i < text.Length; i++)
+            for (var i = openIndex + 1; i <= _lastCloseBracketIndex; i++)
             {
                 var ch = text[i];
                 var next = i + 1 < text.Length ? text[i + 1] : '\0';
@@ -1439,7 +1444,6 @@ public static partial class SqlExecutionContextExtractor
                 }
             }
 
-            _noClosingBracketFrom = openIndex;
             return false;
         }
 
@@ -2048,6 +2052,12 @@ public static partial class SqlExecutionContextExtractor
                     dollarTag = null;
                 }
                 continue;
+            }
+
+            if ((index == 0 || text[index - 1] == '\n')
+                && TryMatchStandaloneGoLine(text, index, out _, out _))
+            {
+                brackets.Reset();
             }
 
             if (current == '/' && next == '*')

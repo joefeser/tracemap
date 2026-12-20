@@ -525,6 +525,43 @@ public sealed class SqlBatchSeparatorSplitterTests
         Assert.Single(schema, fact => fact.FactType == FactTypes.PostgresSchemaTableDeclared && fact.TargetSymbol == "after_aliases");
     }
 
+    [Fact]
+    public void Unclosed_spaced_bracket_never_poisons_later_tsql_bracket_aliases()
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "017_unclosed_then_alias.sql", """
+            SELECT a [unclosed;
+            SELECT SUM(Amount) [Customer's Total] FROM Orders;
+            SELECT b [unclosed_before_go
+            GO
+            SELECT COUNT(*) [Row's
+            GO
+            Count] FROM Orders;
+            -- tracemap-sql-context: engine=postgresql server=source database=source-data
+            CREATE TABLE after_unclosed_brackets (id int);
+            """);
+
+        var manifest = CreateManifest();
+        var inventory = FileInventory.Collect(temp.Path);
+        var statements = SqlExecutionContextExtractor.SplitStatements(File.ReadAllText(Path.Combine(temp.Path, "017_unclosed_then_alias.sql")));
+        var context = SqlExecutionContextExtractor.Extract(temp.Path, manifest, inventory);
+        var schema = PostgresSchemaMigrationExtractor.Extract(temp.Path, manifest, inventory);
+
+        Assert.Equal(5, statements.Count);
+        Assert.Equal([1, 2, 3, 5, 9], statements.Select(s => s.StartLine).ToArray());
+        Assert.Equal([1, 2, 3, 7, 9], statements.Select(s => s.EndLine).ToArray());
+        Assert.False(statements[0].BatchSeparator);
+        Assert.False(statements[1].BatchSeparator);
+        Assert.True(statements[2].BatchSeparator);
+        Assert.True(statements[3].BatchSeparator);
+        Assert.False(statements[4].BatchSeparator);
+
+        var declared = context.Where(fact => fact.FactType == FactTypes.SqlExecutionContextDeclared).ToArray();
+        Assert.Single(declared);
+        Assert.Equal("5", declared[0].Properties["statementOrdinal"]);
+        Assert.Single(schema, fact => fact.FactType == FactTypes.PostgresSchemaTableDeclared && fact.TargetSymbol == "after_unclosed_brackets");
+    }
+
     private static void WriteSql(string directory, string name, string text)
     {
         Directory.CreateDirectory(directory);
