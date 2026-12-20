@@ -49,6 +49,11 @@ and no SQL fact.
 producer-specific observations, not provider proof; hashes, spans and tiers are
 unchanged between the versions.
 
+Fact IDs are not. `scanId` includes the scanner and extractor versions and every
+fact ID hashes `scanId`, so the `0.1.0` to `0.2.0` bump changes every fact ID,
+not only those of SQL facts. Align the two versions on fact type, rule ID, file,
+span and target instead of on `factId`.
+
 ## Scan
 
 ```bash
