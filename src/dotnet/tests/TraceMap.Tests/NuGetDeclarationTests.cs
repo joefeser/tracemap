@@ -25,16 +25,14 @@ public sealed class NuGetDeclarationTests
         using var temp = new TempDirectory();
         File.WriteAllText(Path.Combine(temp.Path, "App.vbproj"),
             """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Shared"/></ItemGroup></Project>""");
+        // Model an inventory from another host, with no canonical file on this disk.
+        FileInventoryItem[] inventory = [new("App.vbproj", "VisualBasicProject", 0), new("directory.build.targets", "MSBuildTargets", 0)];
+        Assert.Empty(ProjectFileReader.ReadPackageReferences(temp.Path, inventory));
         File.WriteAllText(Path.Combine(temp.Path, "directory.build.targets"),
             """<Project><ItemGroup><PackageReference Remove="Shared"/></ItemGroup></Project>""");
         var facts = Scan(temp.Path).Facts;
-        if (File.Exists(Path.Combine(temp.Path, "Directory.Build.targets")))
-        {
-            Assert.DoesNotContain(facts, f => f.FactType == FactTypes.PackageReferenced);
-            Assert.Contains(facts, f => f.FactType == FactTypes.AnalysisGap && f.Properties.GetValueOrDefault("gapKind") == "nuget-declaration-unresolved-import");
-        }
-        else
-            Assert.Contains(facts, f => f.FactType == FactTypes.PackageReferenced && f.TargetSymbol == "Shared");
+        Assert.DoesNotContain(facts, f => f.FactType == FactTypes.PackageReferenced);
+        Assert.Contains(facts, f => f.FactType == FactTypes.AnalysisGap && f.Properties.GetValueOrDefault("gapKind") == "nuget-declaration-unresolved-import");
     }
 
     [Fact]

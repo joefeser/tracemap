@@ -57,10 +57,9 @@ public static partial class ProjectFileReader
             for (var dir = Path.GetDirectoryName(project.RelativePath); dir != null; dir = Path.GetDirectoryName(dir))
             {
                 var path = Path.Combine(dir, file).Replace('\\', '/');
-                // A case-insensitive volume can find an import whose spelling is not
-                // in the exact inventory. Let Import report the gap, never read an alias.
-                if (!paths.Contains(path) && !(foldedPaths.Contains(path) && File.Exists(Path.Combine(root, path))))
-                    continue;
+                // Discover candidates from inventory alone. Import requires an exact
+                // spelling and reports a gap for a case-only match on every host.
+                if (!foldedPaths.Contains(path)) continue;
                 Import(path, project.RelativePath, 1, "");
                 return;
             }
