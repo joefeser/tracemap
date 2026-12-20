@@ -130,7 +130,9 @@ public static class DatabaseDesignReviewReporter
 {
     public const string PacketRuleId = "database.design-review.packet.v1";
     public const string GapRuleId = "database.design-review.gap.v1";
-    private const string Version = "1.0";
+    // 1.1: engine-unknown SQL schema facts join PostgreSQL-attributed ones, and each
+    // schema item carries the engine evidence behind its attribution.
+    private const string Version = "1.1";
     private const string ClaimLevel = "static-evidence";
     private const string DefaultSchema = "default-schema";
 
@@ -138,6 +140,7 @@ public static class DatabaseDesignReviewReporter
     [
         "The packet describes bounded static repository evidence only; it does not prove database existence, current schema state, schema completeness, or schema freshness.",
         "Migration operations are repository evidence, not proof that migrations were ordered, applied, compatible, reversible, or operationally safe.",
+        "PostgreSQL attribution requires explicit checked-in engine evidence, a scoped context declaration or a dump/snapshot format control; an engine-unknown schema item records recognized SQL syntax and does not establish the database engine.",
         "Framework migration evidence is provider-unknown application-side evidence; it is not correlated to PostgreSQL objects without a separately admitted provider-explicit contract and exact schema-qualified identity.",
         "SQL project refactor-log evidence is checked-in intent only; TraceMap does not build the project, inspect a DACPAC or deployment plan, query target __RefactorLog state, or prove deployment or application.",
         "Query/table correlation is an exact source-scoped static name match; it does not prove runtime provider, connection, search-path, generated SQL, branch feasibility, or query execution.",
@@ -152,7 +155,11 @@ public static class DatabaseDesignReviewReporter
         FactTypes.PostgresSchemaTableDeclared,
         FactTypes.PostgresSchemaColumnDeclared,
         FactTypes.PostgresSchemaConstraintDeclared,
-        FactTypes.PostgresSchemaIndexDeclared
+        FactTypes.PostgresSchemaIndexDeclared,
+        FactTypes.SqlSchemaTableDeclared,
+        FactTypes.SqlSchemaColumnDeclared,
+        FactTypes.SqlSchemaConstraintDeclared,
+        FactTypes.SqlSchemaIndexDeclared
     };
 
     private static readonly HashSet<string> GlobalFactTypes = new(StringComparer.Ordinal)
@@ -160,8 +167,22 @@ public static class DatabaseDesignReviewReporter
         FactTypes.PostgresSchemaSnapshotDeclared,
         FactTypes.PostgresSchemaEnumDeclared,
         FactTypes.PostgresSchemaRoutineDeclared,
-        FactTypes.PostgresMigrationFileDeclared
+        FactTypes.PostgresMigrationFileDeclared,
+        FactTypes.SqlSchemaEnumDeclared,
+        FactTypes.SqlSchemaRoutineDeclared,
+        FactTypes.SqlMigrationFileDeclared
     };
+
+    // Engine-unknown facts come from the same bounded DDL grammar as PostgreSQL-attributed
+    // ones; the item's engine evidence, never the packet, says which engine was established.
+    private static bool IsMigrationOperation(string factType) =>
+        factType is FactTypes.PostgresMigrationOperation or FactTypes.SqlMigrationOperation;
+
+    private static bool IsSchemaDdlRule(string ruleId) =>
+        ruleId is RuleIds.DatabasePostgresSchemaMigration
+            or RuleIds.DatabasePostgresSchemaMigrationGap
+            or RuleIds.DatabaseSqlSchemaMigration
+            or RuleIds.DatabaseSqlSchemaMigrationGap;
 
     public static async Task<DatabaseDesignReviewResult> WriteAsync(
         DatabaseDesignReviewOptions options,
@@ -217,13 +238,12 @@ public static class DatabaseDesignReviewReporter
         foreach (var input in sqlInputs.OrderBy(row => row.SourceLabel, StringComparer.Ordinal))
         {
             foreach (var fact in input.Result.Facts
-                         .Where(fact => fact.RuleId is RuleIds.DatabasePostgresSchemaMigration
-                             or RuleIds.DatabasePostgresSchemaMigrationGap
-                             or RuleIds.DatabaseFrameworkMigrationDeclaration
-                             or RuleIds.DatabaseFrameworkMigrationOperation
-                             or RuleIds.DatabaseFrameworkMigrationGap
-                             or RuleIds.DatabaseSqlProjectRefactorIntent
-                             or RuleIds.DatabaseSqlProjectRefactorIntentGap)
+                         .Where(fact => IsSchemaDdlRule(fact.RuleId)
+                             || fact.RuleId is RuleIds.DatabaseFrameworkMigrationDeclaration
+                                 or RuleIds.DatabaseFrameworkMigrationOperation
+                                 or RuleIds.DatabaseFrameworkMigrationGap
+                                 or RuleIds.DatabaseSqlProjectRefactorIntent
+                                 or RuleIds.DatabaseSqlProjectRefactorIntentGap)
                          .OrderBy(fact => fact.Evidence.FilePath, StringComparer.Ordinal)
                          .ThenBy(fact => fact.Evidence.StartLine)
                          .ThenBy(fact => fact.FactId, StringComparer.Ordinal))
@@ -243,7 +263,7 @@ public static class DatabaseDesignReviewReporter
                                 "A SQL project refactor-intent fact lacks compatible commit/extractor provenance and was not projected."),
                         _ => (
                             "PostgresEvidenceProvenanceUnavailable",
-                            "A PostgreSQL schema or migration fact lacks compatible commit/extractor provenance and was not projected.")
+                            "A SQL schema or migration fact lacks compatible commit/extractor provenance and was not projected.")
                     };
                     gaps.Add(Gap(
                         gapKind,
@@ -313,14 +333,14 @@ public static class DatabaseDesignReviewReporter
                 }
 
                 if (!DeclarationFactTypes.Contains(fact.FactType)
-                    && fact.FactType != FactTypes.PostgresMigrationOperation)
+                    && !IsMigrationOperation(fact.FactType))
                 {
                     continue;
                 }
 
                 if (!TryFactTableKey(input.SourceLabel, fact, out var key))
                 {
-                    if (fact.FactType == FactTypes.PostgresMigrationOperation
+                    if (IsMigrationOperation(fact.FactType)
                         && (fact.Properties.ContainsKey("enumName") || fact.Properties.ContainsKey("routineName")))
                     {
                         globalObjects.Add(FromFact(input.SourceLabel, fact, "migration-operation"));
@@ -329,7 +349,7 @@ public static class DatabaseDesignReviewReporter
                     gaps.Add(Gap(
                         "TableIdentityUnavailable",
                         input.SourceLabel,
-                        "A PostgreSQL table-scoped fact lacks a bounded table identity and was not grouped.",
+                        "A SQL table-scoped fact lacks a bounded table identity and was not grouped.",
                         [Pair("factType", SafeToken(fact.FactType, "unknown"))],
                         [fact.FactId],
                         commitSha: fact.CommitSha,
@@ -343,8 +363,8 @@ public static class DatabaseDesignReviewReporter
                 }
 
                 var builder = GetBuilder(builders, key);
-                var item = FromFact(input.SourceLabel, fact, fact.FactType == FactTypes.PostgresMigrationOperation ? "migration-operation" : DeclarationKind(fact.FactType));
-                if (fact.FactType == FactTypes.PostgresMigrationOperation)
+                var item = FromFact(input.SourceLabel, fact, IsMigrationOperation(fact.FactType) ? "migration-operation" : DeclarationKind(fact.FactType));
+                if (IsMigrationOperation(fact.FactType))
                     builder.Operations.Add(item);
                 else
                     builder.Declarations.Add(item);
@@ -380,7 +400,7 @@ public static class DatabaseDesignReviewReporter
                 gaps.Add(Gap(
                     "QueryTableUnmatched",
                     surface.SourceLabel,
-                    "A SQL/query surface could not be matched to a bounded PostgreSQL table declaration in the same source.",
+                    "A SQL/query surface could not be matched to a bounded SQL table declaration in the same source.",
                     [
                         Pair("tableIdentity", string.IsNullOrWhiteSpace(surface.TableName) ? "unavailable" : "present"),
                         Pair("matchKind", "none")
@@ -449,7 +469,7 @@ public static class DatabaseDesignReviewReporter
                     gaps.Add(Gap(
                         "RouteQueryTableUnmatched",
                         terminal.SourceLabel,
-                        "A proven static path reaches a SQL/query surface that is not linked to a bounded PostgreSQL table group.",
+                        "A proven static path reaches a SQL/query surface that is not linked to a bounded SQL table group.",
                         [Pair("pathClassification", SafeToken(path.Classification, "unknown"))],
                         path.SupportingFactIds,
                         path.SupportingEdgeIds,
@@ -510,7 +530,7 @@ public static class DatabaseDesignReviewReporter
             gaps.Add(Gap(
                 "QueryRoutePathUnavailable",
                 query.Item.Evidence.SourceLabel,
-                "A bounded SQL/query reference matches a PostgreSQL table, but no existing static route path reaches that query under available graph coverage.",
+                "A bounded SQL/query reference matches a SQL table, but no existing static route path reaches that query under available graph coverage.",
                 [Pair("matchKind", "static-name-match")],
                 [factId],
                 commitSha: query.Item.Evidence.CommitSha,
@@ -626,8 +646,8 @@ public static class DatabaseDesignReviewReporter
                     : "OperationRoutePathUnavailable",
                 operation.Key.SourceLabel,
                 operationPathCoverageReduced
-                    ? "A bounded application database-operation candidate matches a PostgreSQL table, but the route-path search was truncated or reduced before reachability could be established."
-                    : "A bounded application database-operation candidate matches a PostgreSQL table, but no existing static route path reaches that operation under available graph coverage.",
+                    ? "A bounded application database-operation candidate matches a SQL table, but the route-path search was truncated or reduced before reachability could be established."
+                    : "A bounded application database-operation candidate matches a SQL table, but no existing static route path reaches that operation under available graph coverage.",
                 [Pair("matchKind", "bounded-operation-table-match")],
                 [factId],
                 commitSha: operation.Item.Evidence.CommitSha,
@@ -724,15 +744,15 @@ public static class DatabaseDesignReviewReporter
         }
 
         var compatibleDesignCount = tables.Sum(TableEvidenceCount) + globals.Length;
-        var compatiblePostgresEvidenceCount = tables.Sum(TableEvidenceCount)
-            + globals.Count(item => item.Evidence.RuleId == RuleIds.DatabasePostgresSchemaMigration);
-        if (compatiblePostgresEvidenceCount == 0
+        var compatibleSchemaEvidenceCount = tables.Sum(TableEvidenceCount)
+            + globals.Count(item => item.Evidence.RuleId is RuleIds.DatabasePostgresSchemaMigration or RuleIds.DatabaseSqlSchemaMigration);
+        if (compatibleSchemaEvidenceCount == 0
             && gaps.All(gap => gap.GapKind != "CompatiblePostgresEvidenceUnavailable"))
         {
             gaps.Add(Gap(
                 "CompatiblePostgresEvidenceUnavailable",
                 null,
-                $"No compatible bounded PostgreSQL schema, migration, or snapshot evidence is present in the {designInput.IndexKind} index."));
+                $"No compatible bounded PostgreSQL or engine-unknown SQL schema, migration, or snapshot evidence is present in the {designInput.IndexKind} index."));
         }
 
         var sortedGaps = gaps
@@ -897,6 +917,7 @@ public static class DatabaseDesignReviewReporter
             {
                 RuleIds.DatabaseSqlProjectRefactorIntentGap => "SqlProjectRefactorIntentGap",
                 RuleIds.DatabaseFrameworkMigrationGap => "FrameworkMigrationGap",
+                RuleIds.DatabaseSqlSchemaMigrationGap => "SqlSchemaMigrationGap",
                 _ => "PostgresSchemaMigrationGap"
             });
         return new DatabaseDesignGap(
@@ -907,6 +928,7 @@ public static class DatabaseDesignReviewReporter
             {
                 RuleIds.DatabaseSqlProjectRefactorIntentGap => "SQL project refactor-intent evidence has an explicit upstream coverage gap.",
                 RuleIds.DatabaseFrameworkMigrationGap => "Framework migration evidence has an explicit upstream coverage gap; omitted protected content remains unavailable.",
+                RuleIds.DatabaseSqlSchemaMigrationGap => "Engine-unknown SQL schema/migration evidence has an explicit upstream coverage gap.",
                 _ => "PostgreSQL schema/migration evidence has an explicit upstream coverage gap."
             },
             SafeLabel(sourceLabel),
@@ -983,7 +1005,7 @@ public static class DatabaseDesignReviewReporter
                         gaps.Add(EntityFrameworkMappingGap(
                             "EntityFrameworkTableMappingUnmatched",
                             input.SourceLabel,
-                            "An explicit EF table mapping could not be linked to one bounded PostgreSQL table declaration in the same source.",
+                            "An explicit EF table mapping could not be linked to one bounded SQL table declaration in the same source.",
                             fact));
                         continue;
                     }
@@ -1098,7 +1120,7 @@ public static class DatabaseDesignReviewReporter
                         input.SourceLabel,
                         keys.Length > 1
                             ? "A static application database-operation candidate has more than one bounded table match and was not assigned."
-                            : "A static application database-operation candidate lacks one bounded PostgreSQL table match and was not assigned.",
+                            : "A static application database-operation candidate lacks one bounded SQL table match and was not assigned.",
                         fact));
                     continue;
                 }
@@ -1439,21 +1461,21 @@ public static class DatabaseDesignReviewReporter
     {
         var keys = fact.FactType switch
         {
-            FactTypes.PostgresSchemaTableDeclared => new[] { "objectKind", "operationKind", "schemaName", "tableName", "coverageLabel" },
-            FactTypes.PostgresSchemaColumnDeclared => new[] { "objectKind", "operationKind", "schemaName", "tableName", "columnName", "coverageLabel" },
-            FactTypes.PostgresSchemaConstraintDeclared => new[] { "objectKind", "operationKind", "schemaName", "tableName", "constraintName", "constraintKind", "columnNames", "referencedSchemaName", "referencedTableName", "referencedColumnNames", "coverageLabel" },
-            FactTypes.PostgresSchemaIndexDeclared => new[] { "objectKind", "operationKind", "schemaName", "tableName", "indexName", "indexKind", "accessMethod", "columnNames", "coverageLabel" },
-            FactTypes.PostgresSchemaEnumDeclared => new[] { "objectKind", "operationKind", "schemaName", "enumName", "enumLabelsOmitted", "coverageLabel" },
-            FactTypes.PostgresSchemaRoutineDeclared => new[] { "objectKind", "operationKind", "schemaName", "routineName", "routineKind", "routineSignatureOmitted", "routineBodyOmitted", "coverageLabel" },
-            FactTypes.PostgresSchemaSnapshotDeclared => new[] { "objectKind", "snapshotFormat", "recognizedDdlStatementCount", "unsupportedDdlStatementCount", "sourceDatabaseIdentityOmitted", "coverageLabel" },
-            FactTypes.PostgresMigrationOperation => new[] { "objectKind", "operationKind", "schemaName", "tableName", "columnName", "newTableName", "newColumnName", "dropBehavior", "constraintName", "constraintKind", "indexName", "indexKind", "enumName", "routineName", "routineKind", "coverageLabel" },
-            FactTypes.PostgresMigrationFileDeclared => new[] { "objectKind", "coverageLabel" },
-            FactTypes.FrameworkMigrationDeclared => new[] { "declarationKind", "frameworkFamily", "providerScope", "coverageLabel" },
-            FactTypes.FrameworkMigrationOperationCandidate => new[] { "frameworkFamily", "providerScope", "direction", "operationKind", "objectKind", "invocationOrdinal", "schemaName", "tableName", "newSchemaName", "newTableName", "columnName", "newColumnName", "indexName", "constraintName", "principalSchemaName", "principalTableName", "columnNames", "principalColumnNames", "coverageLabel" },
-            FactTypes.SqlProjectRefactorLogDeclared => new[] { "objectKind", "linkStatus", "coverageLabel" },
-            FactTypes.SqlProjectRefactorOperation => new[] { "objectKind", "operationKind", "schemaName", "tableName", "columnName", "newSchemaName", "newTableName", "newColumnName", "operationKeyHash", "coverageLabel" },
-            FactTypes.AnalysisGap when fact.RuleId == RuleIds.DatabaseFrameworkMigrationGap => new[] { "gapKind", "frameworkFamily", "providerScope", "operationKind", "direction", "occurrenceCount", "coverageLabel" },
-            FactTypes.AnalysisGap => new[] { "classification", "coverageLabel", "unsupportedDdlStatementCount", "unsupportedDdlFamilies", "omittedOperationCount" },
+            FactTypes.PostgresSchemaTableDeclared or FactTypes.SqlSchemaTableDeclared => ["objectKind", "operationKind", "schemaName", "tableName", "coverageLabel", "engineFamily", "engineEvidence", "dialectMarkers"],
+            FactTypes.PostgresSchemaColumnDeclared or FactTypes.SqlSchemaColumnDeclared => ["objectKind", "operationKind", "schemaName", "tableName", "columnName", "coverageLabel", "engineFamily", "engineEvidence", "dialectMarkers"],
+            FactTypes.PostgresSchemaConstraintDeclared or FactTypes.SqlSchemaConstraintDeclared => ["objectKind", "operationKind", "schemaName", "tableName", "constraintName", "constraintKind", "columnNames", "referencedSchemaName", "referencedTableName", "referencedColumnNames", "coverageLabel", "engineFamily", "engineEvidence", "dialectMarkers"],
+            FactTypes.PostgresSchemaIndexDeclared or FactTypes.SqlSchemaIndexDeclared => ["objectKind", "operationKind", "schemaName", "tableName", "indexName", "indexKind", "accessMethod", "columnNames", "coverageLabel", "engineFamily", "engineEvidence", "dialectMarkers"],
+            FactTypes.PostgresSchemaEnumDeclared or FactTypes.SqlSchemaEnumDeclared => ["objectKind", "operationKind", "schemaName", "enumName", "enumLabelsOmitted", "coverageLabel", "engineFamily", "engineEvidence", "dialectMarkers"],
+            FactTypes.PostgresSchemaRoutineDeclared or FactTypes.SqlSchemaRoutineDeclared => ["objectKind", "operationKind", "schemaName", "routineName", "routineKind", "routineSignatureOmitted", "routineBodyOmitted", "coverageLabel", "engineFamily", "engineEvidence", "dialectMarkers"],
+            FactTypes.PostgresSchemaSnapshotDeclared => ["objectKind", "snapshotFormat", "recognizedDdlStatementCount", "unsupportedDdlStatementCount", "sourceDatabaseIdentityOmitted", "coverageLabel", "engineFamily", "engineEvidence"],
+            FactTypes.PostgresMigrationOperation or FactTypes.SqlMigrationOperation => ["objectKind", "operationKind", "schemaName", "tableName", "columnName", "newTableName", "newColumnName", "dropBehavior", "constraintName", "constraintKind", "indexName", "indexKind", "enumName", "routineName", "routineKind", "coverageLabel", "engineFamily", "engineEvidence", "dialectMarkers"],
+            FactTypes.PostgresMigrationFileDeclared or FactTypes.SqlMigrationFileDeclared => ["objectKind", "coverageLabel", "engineFamily", "engineEvidence"],
+            FactTypes.FrameworkMigrationDeclared => ["declarationKind", "frameworkFamily", "providerScope", "coverageLabel"],
+            FactTypes.FrameworkMigrationOperationCandidate => ["frameworkFamily", "providerScope", "direction", "operationKind", "objectKind", "invocationOrdinal", "schemaName", "tableName", "newSchemaName", "newTableName", "columnName", "newColumnName", "indexName", "constraintName", "principalSchemaName", "principalTableName", "columnNames", "principalColumnNames", "coverageLabel"],
+            FactTypes.SqlProjectRefactorLogDeclared => ["objectKind", "linkStatus", "coverageLabel"],
+            FactTypes.SqlProjectRefactorOperation => ["objectKind", "operationKind", "schemaName", "tableName", "columnName", "newSchemaName", "newTableName", "newColumnName", "operationKeyHash", "coverageLabel"],
+            FactTypes.AnalysisGap when fact.RuleId == RuleIds.DatabaseFrameworkMigrationGap => ["gapKind", "frameworkFamily", "providerScope", "operationKind", "direction", "occurrenceCount", "coverageLabel"],
+            FactTypes.AnalysisGap => ["classification", "coverageLabel", "unsupportedDdlStatementCount", "unsupportedDdlFamilies", "omittedOperationCount", "engineFamily", "engineEvidence", "dialectMarkers"],
             _ => Array.Empty<string>()
         };
         return SortMetadata(keys
@@ -1853,19 +1875,19 @@ public static class DatabaseDesignReviewReporter
 
     private static string DeclarationKind(string factType) => factType switch
     {
-        FactTypes.PostgresSchemaTableDeclared => "table",
-        FactTypes.PostgresSchemaColumnDeclared => "column",
-        FactTypes.PostgresSchemaConstraintDeclared => "constraint",
-        FactTypes.PostgresSchemaIndexDeclared => "index",
+        FactTypes.PostgresSchemaTableDeclared or FactTypes.SqlSchemaTableDeclared => "table",
+        FactTypes.PostgresSchemaColumnDeclared or FactTypes.SqlSchemaColumnDeclared => "column",
+        FactTypes.PostgresSchemaConstraintDeclared or FactTypes.SqlSchemaConstraintDeclared => "constraint",
+        FactTypes.PostgresSchemaIndexDeclared or FactTypes.SqlSchemaIndexDeclared => "index",
         _ => "schema-object"
     };
 
     private static string GlobalKind(string factType) => factType switch
     {
         FactTypes.PostgresSchemaSnapshotDeclared => "snapshot",
-        FactTypes.PostgresSchemaEnumDeclared => "enum",
-        FactTypes.PostgresSchemaRoutineDeclared => "routine",
-        FactTypes.PostgresMigrationFileDeclared => "migration-file",
+        FactTypes.PostgresSchemaEnumDeclared or FactTypes.SqlSchemaEnumDeclared => "enum",
+        FactTypes.PostgresSchemaRoutineDeclared or FactTypes.SqlSchemaRoutineDeclared => "routine",
+        FactTypes.PostgresMigrationFileDeclared or FactTypes.SqlMigrationFileDeclared => "migration-file",
         _ => "database-object"
     };
 

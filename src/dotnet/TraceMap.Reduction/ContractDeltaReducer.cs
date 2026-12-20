@@ -1486,8 +1486,9 @@ public static class ContractDeltaReducer
             : MatchSqlTable(change, fact);
     }
 
-    // These declarations have unquoted PostgreSQL identities. Unlike generic
-    // name matching, punctuation is significant, including in pre-folding indexes.
+    // Bounded DDL declarations, PostgreSQL-attributed or engine-unknown, carry unquoted
+    // identities from the same grammar. Unlike generic name matching, punctuation is
+    // significant, including in pre-folding indexes.
     private static EvidenceMatch MatchPostgresIdentity(NormalizedChange change, IndexedFact fact, bool column)
     {
         var schemas = ReferenceValues(change.Reference, "schemaName").ToArray();
@@ -1522,7 +1523,7 @@ public static class ContractDeltaReducer
             return EvidenceMatch.None;
         }
 
-        if (IsPostgresSchemaFact(fact))
+        if (IsBoundedDdlSchemaFact(fact))
             return MatchPostgresIdentity(change, fact, column: false);
 
         var expectedTables = ReferenceValues(change.Reference, "tableName", "tableNames", "schemaName", "name").ToArray();
@@ -1545,7 +1546,7 @@ public static class ContractDeltaReducer
             return EvidenceMatch.None;
         }
 
-        if (IsPostgresSchemaFact(fact))
+        if (IsBoundedDdlSchemaFact(fact))
             return MatchPostgresIdentity(change, fact, column: true);
 
         var expectedColumns = ReferenceValues(change.Reference, "columnName", "columnNames", "mappedName", "propertyName", "name").ToArray();
@@ -1643,7 +1644,11 @@ public static class ContractDeltaReducer
             FactTypes.PostgresSchemaTableDeclared
                 or FactTypes.PostgresSchemaColumnDeclared
                 or FactTypes.PostgresSchemaConstraintDeclared
-                or FactTypes.PostgresSchemaIndexDeclared => "sql-schema-metadata",
+                or FactTypes.PostgresSchemaIndexDeclared
+                or FactTypes.SqlSchemaTableDeclared
+                or FactTypes.SqlSchemaColumnDeclared
+                or FactTypes.SqlSchemaConstraintDeclared
+                or FactTypes.SqlSchemaIndexDeclared => "sql-schema-metadata",
             _ => fallback
         };
     }
@@ -1764,16 +1769,27 @@ public static class ContractDeltaReducer
             or FactTypes.PostgresSchemaColumnDeclared
             or FactTypes.PostgresSchemaConstraintDeclared
             or FactTypes.PostgresSchemaIndexDeclared
+            or FactTypes.SqlSchemaTableDeclared
+            or FactTypes.SqlSchemaColumnDeclared
+            or FactTypes.SqlSchemaConstraintDeclared
+            or FactTypes.SqlSchemaIndexDeclared
             or FactTypes.DbContextDeclared
             or FactTypes.DbSetDeclared
             or FactTypes.DbChangeSaved;
     }
 
-    private static bool IsPostgresSchemaFact(IndexedFact fact) =>
+    // PostgreSQL-attributed and engine-unknown declarations come from the same bounded
+    // DDL grammar, so both use its punctuation-significant identity matching. The match
+    // stays review-tier and never names an engine the fact did not establish.
+    private static bool IsBoundedDdlSchemaFact(IndexedFact fact) =>
         fact.FactType is FactTypes.PostgresSchemaTableDeclared
             or FactTypes.PostgresSchemaColumnDeclared
             or FactTypes.PostgresSchemaConstraintDeclared
-            or FactTypes.PostgresSchemaIndexDeclared;
+            or FactTypes.PostgresSchemaIndexDeclared
+            or FactTypes.SqlSchemaTableDeclared
+            or FactTypes.SqlSchemaColumnDeclared
+            or FactTypes.SqlSchemaConstraintDeclared
+            or FactTypes.SqlSchemaIndexDeclared;
 
     private static string SurfaceKind(IndexedFact fact)
     {

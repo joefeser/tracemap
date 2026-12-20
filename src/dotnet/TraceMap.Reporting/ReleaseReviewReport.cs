@@ -268,6 +268,10 @@ public static class ReleaseReviewReporter
         RuleIds.DatabasePostgresPermissionGap,
         RuleIds.DatabasePostgresSchemaMigration,
         RuleIds.DatabasePostgresSchemaMigrationGap,
+        RuleIds.DatabaseSqlPermissionStatement,
+        RuleIds.DatabaseSqlPermissionGap,
+        RuleIds.DatabaseSqlSchemaMigration,
+        RuleIds.DatabaseSqlSchemaMigrationGap,
         RuleIds.DatabaseFrameworkMigrationDeclaration,
         RuleIds.DatabaseFrameworkMigrationOperation,
         RuleIds.DatabaseFrameworkMigrationGap,
@@ -305,7 +309,10 @@ public static class ReleaseReviewReporter
         "referencedTableName",
         "referencedColumnNames",
         "statementOrdinal",
-        "coverageLabel"
+        "coverageLabel",
+        "engineFamily",
+        "engineEvidence",
+        "dialectMarkers"
     };
 
     private static readonly HashSet<string> SqlProjectRefactorMetadataKeys = new(StringComparer.Ordinal)
@@ -1047,7 +1054,8 @@ public static class ReleaseReviewReporter
                     SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha)));
             }
             foreach (var fact in input.Result.Facts
-                .Where(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigration && fact.Evidence is not null)
+                .Where(fact => (fact.RuleId is RuleIds.DatabasePostgresSchemaMigration or RuleIds.DatabaseSqlSchemaMigration)
+                    && fact.Evidence is not null)
                 .OrderBy(fact => fact.Evidence.FilePath, StringComparer.Ordinal)
                 .ThenBy(fact => fact.Evidence.StartLine)
                 .ThenBy(fact => fact.FactId, StringComparer.Ordinal))

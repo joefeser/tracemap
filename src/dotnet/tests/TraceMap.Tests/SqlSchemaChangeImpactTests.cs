@@ -14,9 +14,11 @@ public sealed class SqlSchemaChangeImpactTests
     [InlineData("app", "orderitems", "amount$", false)]
     [InlineData("a_pp", "order_items", "amount$", false)]
     [InlineData("archive", "order_items", "amount$", false)]
-    public async Task Postgres_column_matching_folds_case_and_requires_all_supplied_identity_parts(
+    public async Task Engine_unknown_column_matching_folds_case_and_requires_all_supplied_identity_parts(
         string schema, string table, string column, bool matches)
     {
+        // The file declares no engine, so the reducer reports the engine-unknown fact type;
+        // identity matching is the same punctuation-significant bounded-DDL matching.
         using var temp = new TempDirectory();
         var indexPath = Path.Combine(temp.Path, "index.sqlite");
         var outputPath = Path.Combine(temp.Path, "out");
@@ -40,7 +42,8 @@ public sealed class SqlSchemaChangeImpactTests
         Assert.Equal(0, await RunCliAsync(["reduce", "--index", indexPath, "--sql-schema-delta", deltaPath, "--out", outputPath]));
         var json = await File.ReadAllTextAsync(Path.Combine(outputPath, "sql-impact-report.json"));
         Assert.Equal(matches ? 1 : 0, CountOccurrences(json, "\"classification\": \"NeedsReview\""));
-        Assert.Equal(matches ? 1 : 0, CountOccurrences(json, "\"factType\": \"PostgresSchemaColumnDeclared\""));
+        Assert.Equal(matches ? 1 : 0, CountOccurrences(json, "\"factType\": \"SqlSchemaColumnDeclared\""));
+        Assert.DoesNotContain("PostgresSchema", json, StringComparison.Ordinal);
     }
 
     [Theory]

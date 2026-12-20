@@ -99,7 +99,8 @@ public sealed class PostgresPermissionEvidenceExtractorTests
         var first = Extract(temp.Path);
         var second = Extract(temp.Path);
 
-        Assert.Contains(first, fact => fact.RuleId == RuleIds.DatabasePostgresPermissionGap
+        // No engine evidence is declared, so the unsupported statement is an engine-unknown gap.
+        Assert.Contains(first, fact => fact.RuleId == RuleIds.DatabaseSqlPermissionGap
             && fact.Properties.GetValueOrDefault("gapKind") == "unsupported-or-dynamic-permission-statement");
         Assert.Equal(first.Select(fact => fact.FactId), second.Select(fact => fact.FactId));
         Assert.Equal(JsonSerializer.Serialize(first), JsonSerializer.Serialize(second));
@@ -174,7 +175,8 @@ public sealed class PostgresPermissionEvidenceExtractorTests
 
         Assert.Single(permissions);
         Assert.Equal("grant", permissions[0].Properties["actionKind"]);
-        Assert.Contains(facts, fact => fact.RuleId == RuleIds.DatabasePostgresPermissionGap
+        // The file declares no engine; the unsupported statement stays an engine-unknown gap.
+        Assert.Contains(facts, fact => fact.RuleId == RuleIds.DatabaseSqlPermissionGap
             && fact.Properties.GetValueOrDefault("gapKind") == "unsupported-or-dynamic-permission-statement");
     }
 
@@ -211,7 +213,7 @@ public sealed class PostgresPermissionEvidenceExtractorTests
         var facts = Extract(temp.Path);
 
         Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.DatabasePermissionDeclared);
-        Assert.Equal(2, facts.Count(fact => fact.RuleId == RuleIds.DatabasePostgresPermissionGap
+        Assert.Equal(2, facts.Count(fact => fact.RuleId == RuleIds.DatabaseSqlPermissionGap
             && fact.Properties.GetValueOrDefault("gapKind") == "unsupported-or-dynamic-permission-statement"));
     }
 

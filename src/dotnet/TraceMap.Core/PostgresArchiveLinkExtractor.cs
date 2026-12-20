@@ -61,6 +61,9 @@ public static partial class PostgresArchiveLinkExtractor
                 ["statementOrdinal"] = statement.Ordinal.ToString(),
                 ["surfaceKind"] = classification.SurfaceKind
             };
+            // The surface keeps the engine basis of its statement: a declaration, a format
+            // control, PostgreSQL-distinctive syntax, or an unresolved engine.
+            SqlEngineEvidence.CopyTo(surfaceProperties, contextFact);
             if (classification.LinkIdentity is not null)
             {
                 surfaceProperties["linkIdentity"] = classification.LinkIdentity;
@@ -90,7 +93,8 @@ public static partial class PostgresArchiveLinkExtractor
                     statement.EndLine,
                     statement.Ordinal,
                     classification.Mechanism,
-                    "malformed-statement"));
+                    "malformed-statement",
+                    contextFact));
             }
             else if (safetyGapOrdinals.Contains(statement.Ordinal))
             {
@@ -101,7 +105,8 @@ public static partial class PostgresArchiveLinkExtractor
                     statement.EndLine,
                     statement.Ordinal,
                     classification.Mechanism,
-                    "dynamic-or-unsupported-boundary"));
+                    "dynamic-or-unsupported-boundary",
+                    contextFact));
             }
         }
 
@@ -138,7 +143,8 @@ public static partial class PostgresArchiveLinkExtractor
                     surface.Evidence.EndLine,
                     ParseOrdinal(surface.Properties.GetValueOrDefault("statementOrdinal")),
                     mechanism,
-                    "unknown-context"));
+                    "unknown-context",
+                    surface));
             }
 
             foreach (var prerequisiteCode in Prerequisites(mechanism, surfaceKind))
@@ -159,6 +165,7 @@ public static partial class PostgresArchiveLinkExtractor
                     ["satisfaction"] = satisfaction,
                     ["surfaceFactId"] = surface.FactId
                 };
+                SqlEngineEvidence.CopyTo(properties, surface);
                 if (supporting is not null)
                 {
                     properties["supportingFactIds"] = supporting.FactId;
@@ -191,7 +198,8 @@ public static partial class PostgresArchiveLinkExtractor
                         mechanism,
                         supporting is null
                             ? $"missing-evidence:{prerequisiteCode}"
-                            : $"reduced-evidence:{prerequisiteCode}"));
+                            : $"reduced-evidence:{prerequisiteCode}",
+                        surface));
                     continue;
                 }
 
@@ -211,15 +219,7 @@ public static partial class PostgresArchiveLinkExtractor
                     sourceSymbol: supporting.TargetSymbol,
                     targetSymbol: surface.TargetSymbol,
                     contractElement: "prerequisite-evidence",
-                    properties: new SortedDictionary<string, string>(StringComparer.Ordinal)
-                    {
-                        ["coverage"] = direction == "unknown" ? "reduced" : "complete",
-                        ["direction"] = direction,
-                        ["limitation"] = SurfaceLimitation,
-                        ["linkKind"] = "prerequisite-evidence",
-                        ["mechanism"] = mechanism,
-                        ["supportingFactIds"] = string.Join(",", new[] { supporting.FactId, surface.FactId }.Order(StringComparer.Ordinal))
-                    }));
+                    properties: EdgeProperties(direction, mechanism, supporting, surface)));
 
                 if (direction == "unknown")
                 {
@@ -230,7 +230,8 @@ public static partial class PostgresArchiveLinkExtractor
                         surface.Evidence.EndLine,
                         ParseOrdinal(surface.Properties.GetValueOrDefault("statementOrdinal")),
                         mechanism,
-                        "unknown-direction"));
+                        "unknown-direction",
+                        surface));
                 }
             }
         }
@@ -322,21 +323,43 @@ public static partial class PostgresArchiveLinkExtractor
         int endLine,
         int ordinal,
         string mechanism,
-        string gapKind) => FactFactory.Create(
+        string gapKind,
+        CodeFact? engine = null)
+    {
+        var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["coverage"] = "reduced",
+            ["gapKind"] = gapKind,
+            ["limitation"] = GapLimitation,
+            ["mechanism"] = mechanism,
+            ["statementOrdinal"] = ordinal.ToString()
+        };
+        SqlEngineEvidence.CopyTo(properties, engine);
+        return FactFactory.Create(
             manifest,
             FactTypes.AnalysisGap,
             RuleIds.DatabasePostgresArchiveLinkGap,
             EvidenceTiers.Tier4Unknown,
             new EvidenceSpan(relativePath, Math.Max(1, startLine), Math.Max(Math.Max(1, startLine), endLine), null, nameof(PostgresArchiveLinkExtractor), ScannerVersions.PostgresArchiveLinkExtractor),
             targetSymbol: ordinal > 0 ? $"sql-step-{ordinal:D4}" : null,
-            properties: new SortedDictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["coverage"] = "reduced",
-                ["gapKind"] = gapKind,
-                ["limitation"] = GapLimitation,
-                ["mechanism"] = mechanism,
-                ["statementOrdinal"] = ordinal.ToString()
-            });
+            properties: properties);
+    }
+
+    private static SortedDictionary<string, string> EdgeProperties(string direction, string mechanism, CodeFact supporting, CodeFact surface)
+    {
+        var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["coverage"] = direction == "unknown" ? "reduced" : "complete",
+            ["direction"] = direction,
+            ["limitation"] = SurfaceLimitation,
+            ["linkKind"] = "prerequisite-evidence",
+            ["mechanism"] = mechanism,
+            ["supportingFactIds"] = string.Join(",", new[] { supporting.FactId, surface.FactId }.Order(StringComparer.Ordinal))
+        };
+        // The edge joins two statements; it keeps the engine basis of the surface it ends at.
+        SqlEngineEvidence.CopyTo(properties, surface);
+        return properties;
+    }
 
     private static int ParseOrdinal(string? value) => int.TryParse(value, out var ordinal) ? ordinal : 0;
 

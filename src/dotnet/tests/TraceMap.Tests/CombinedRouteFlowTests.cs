@@ -41,8 +41,8 @@ public sealed class CombinedRouteFlowTests
             Assert.Equal("engine>server>database>schema>mode", group.SafeMetadata["contextOrder"]);
             Assert.Contains("present-in-scripts", group.SafeMetadata["permissionPrerequisites"], StringComparison.Ordinal);
             Assert.Contains("missing-evidence", group.SafeMetadata["permissionPrerequisites"], StringComparison.Ordinal);
-            Assert.Contains("sql-execution-context/0.1.0", group.SafeMetadata["upstreamExtractorVersions"], StringComparison.Ordinal);
-            Assert.Contains("postgres-permission-evidence/0.1.0", group.SafeMetadata["upstreamExtractorVersions"], StringComparison.Ordinal);
+            Assert.Contains(ScannerVersions.SqlExecutionContextExtractor, group.SafeMetadata["upstreamExtractorVersions"], StringComparison.Ordinal);
+            Assert.Contains(ScannerVersions.PostgresPermissionEvidenceExtractor, group.SafeMetadata["upstreamExtractorVersions"], StringComparison.Ordinal);
             Assert.Contains("complete", group.SafeMetadata["upstreamCoverageLabels"], StringComparison.Ordinal);
             Assert.Contains("verify-active-connection", group.SafeMetadata["stopConditions"], StringComparison.Ordinal);
             Assert.Contains(group.Limitations, limitation => limitation.Contains("do not prove", StringComparison.Ordinal));
