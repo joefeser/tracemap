@@ -25,6 +25,30 @@ swift build --package-path src/swift
 swift run --package-path src/swift tracemap-swift-smoke-tests
 ```
 
+## SQL engine evidence
+
+Recognizing SQL text does not prove the database engine. The adapter records
+`SqlTextUsed` and SQL-shape `QueryPatternDetected` facts with their text hash,
+shape hash, operation, table, source kind, span, and tier. The engine is a
+separate property:
+
+| Source | `frameworkFamily` | `engineEvidence` | Rule |
+| --- | --- | --- | --- |
+| SQLite-only API site such as `sqlite3_prepare_v2(db, "...")` | `sqlite` | `identified-api-site` | `swift.storage.sqlite.sql.v1` |
+| Generic wrapper call such as `execute(sql: "...")`, `fetchAll(sql: "...")`, `executeQuery("...")` | `unknown` | `unknown` | `swift.storage.sql.v1` |
+| Checked-in `.sql` resource, whatever its name or directory | `unknown` | `unknown` | `swift.storage.sql.v1` |
+
+Neither an adjacent `import SQLite3` nor a file name establishes a resource
+engine, and nothing parses a resource for schema objects. Dynamic-SQL gaps carry
+the engine basis of their site. An empty or unreadable resource emits
+`swift-storage-sql-resource-empty` or `swift-storage-sql-resource-unreadable`
+and no SQL fact.
+
+`tracemap-swift/0.1.0` labelled every SQL resource and wrapper call
+`frameworkFamily=sqlite` without engine evidence. Treat those labels as
+producer-specific observations, not provider proof; hashes, spans and tiers are
+unchanged between the versions.
+
 ## Scan
 
 ```bash
@@ -53,6 +77,7 @@ swift run --package-path src/swift tracemap-swift scan --repo samples/swift-depe
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-http-api-client-surfaces --out /tmp/tracemap-swift-http-api-client-surfaces
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-ui-surfaces --out /tmp/tracemap-swift-ui-surfaces
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-storage-data-surfaces --out /tmp/tracemap-swift-storage-data-surfaces
+swift run --package-path src/swift tracemap-swift scan --repo samples/swift-sql-engine-attribution --out /tmp/tracemap-swift-sql-engine-attribution
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-diagnostics-reduced --out /tmp/tracemap-swift-diagnostics-reduced
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-metadata-reduced --out /tmp/tracemap-swift-metadata-reduced
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-metadata-unsupported --out /tmp/tracemap-swift-metadata-unsupported

@@ -928,7 +928,11 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home gradle 
 For Swift adapter changes, run the Swift package and checked-in sample scans.
 The Swift package currently resolves a pinned SwiftSyntax dependency for
 source declaration/call extraction, so first-run validation may need network
-access for SwiftPM dependency restore:
+access for SwiftPM dependency restore. `swift test` needs XCTest, which ships
+with a full Xcode toolchain; when `xcode-select -p` points at
+`/Library/Developer/CommandLineTools`, prefix the command with
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` instead of changing
+the system selection:
 
 ```bash
 swift build --package-path src/swift
@@ -939,6 +943,7 @@ swift run --package-path src/swift tracemap-swift scan --repo samples/swift-depe
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-http-api-client-surfaces --out /tmp/tracemap-swift-http-api-client-surfaces
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-ui-surfaces --out /tmp/tracemap-swift-ui-surfaces
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-storage-data-surfaces --out /tmp/tracemap-swift-storage-data-surfaces
+swift run --package-path src/swift tracemap-swift scan --repo samples/swift-sql-engine-attribution --out /tmp/tracemap-swift-sql-engine-attribution
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-diagnostics-reduced --out /tmp/tracemap-swift-diagnostics-reduced
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-metadata-reduced --out /tmp/tracemap-swift-metadata-reduced
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-metadata-unsupported --out /tmp/tracemap-swift-metadata-unsupported
@@ -973,6 +978,7 @@ dotnet run --project src/dotnet/TraceMap.Cli -- combine --index /tmp/tracemap-sw
 dotnet run --project src/dotnet/TraceMap.Cli -- report --index /tmp/tracemap-swift-combined.sqlite --out /tmp/tracemap-swift-report
 dotnet run --project src/dotnet/TraceMap.Cli -- combine --index /tmp/tracemap-swift-storage-data-surfaces/index.sqlite --label swift --out /tmp/tracemap-swift-storage-combined.sqlite
 dotnet run --project src/dotnet/TraceMap.Cli -- report --index /tmp/tracemap-swift-storage-combined.sqlite --out /tmp/tracemap-swift-storage-report
+dotnet run --project src/dotnet/TraceMap.Cli -- export --index /tmp/tracemap-swift-sql-engine-attribution/index.sqlite --out /tmp/tracemap-swift-sql-engine-export --format json
 scripts/smoke-swift-route-flow.sh /tmp/tracemap-swift-route-flow-smoke
 ./scripts/check-private-paths.sh
 git diff --check
@@ -983,6 +989,25 @@ For any adapter output produced by the commands above, run:
 ```bash
 python3 scripts/validate-adapter-artifacts.py <scan-output>
 ```
+
+For Swift SQL engine attribution changes, `swift test` and the self-tests cover
+the fixture, and `samples/swift-sql-engine-attribution` is the checked-in smoke.
+Confirm in `facts.ndjson`, `index.sqlite`, the JSON export and `report.md`:
+
+- Checked-in `.sql` resources and generic wrapper calls carry
+  `frameworkFamily=unknown`, `engineEvidence=unknown` and
+  `swift.storage.sql.v1`, including their `FileInventoried` facts. Only a
+  SQLite-only API site such as `sqlite3_prepare_v2` carries
+  `frameworkFamily=sqlite`, `engineEvidence=identified-api-site` and
+  `swift.storage.sqlite.sql.v1`.
+- Text hash, shape hash, operation, table, `sqlSourceKind`, span and tier of
+  each SQL fact are the same values the previous adapter version produced; only
+  the family, rule ID and new `engineEvidence` differ. Never read the previous
+  version's SQLite labels on SQL resources as provider proof.
+- Two `swift-storage-dynamic-sql` gaps keep the engine basis of their site, an
+  empty resource emits `swift-storage-sql-resource-empty`, and an unreadable
+  one emits `swift-storage-sql-resource-unreadable`; neither yields an SQL fact.
+- Two scans of the fixture produce byte-identical `facts.ndjson`.
 
 ## Microsoft Access Adapter Smoke
 
