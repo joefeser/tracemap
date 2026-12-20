@@ -463,6 +463,49 @@ public sealed class SqlEngineAttributionTests
     }
 
     [Fact]
+    public void Declarations_in_a_file_without_statements_are_reported_not_ignored()
+    {
+        using var temp = new TempDirectory();
+        // No statement exists to carry a declaration, so each declaration reaches nothing.
+        Write(temp.Path, "declared.sql", $"{DeclaredPostgreSql}\n-- nothing to scope yet\n");
+        Write(temp.Path, "invalid.sql", "-- tracemap-sql-context: engine=sql-server\n");
+        Write(temp.Path, "sidecar.sql", $"{DeclaredPostgreSql}\n");
+        Write(temp.Path, "sidecar.sql" + SqlExecutionContextExtractor.SidecarSuffix, """{"schemaVersion":"bogus"}""");
+        Write(temp.Path, "empty.sql", "\n");
+
+        var facts = SqlExecutionContextExtractor.Extract(temp.Path, Manifest(), FileInventory.Collect(temp.Path));
+
+        CodeFact Gap(string file, string kind) => Assert.Single(facts, fact => fact.Evidence.FilePath == file && fact.Properties.GetValueOrDefault("gapKind") == kind);
+        var declared = Gap("declared.sql", "unattached-context-directive");
+        Assert.Equal(1, declared.Evidence.StartLine);
+        Assert.Equal("reduced", declared.Properties["coverage"]);
+        Gap("invalid.sql", "invalid-context-directive");
+        Gap("sidecar.sql", "unattached-context-directive");
+        Gap("sidecar.sql" + SqlExecutionContextExtractor.SidecarSuffix, "invalid-context-sidecar");
+        Assert.DoesNotContain(facts, fact => fact.Evidence.FilePath == "empty.sql");
+        Assert.All(facts, fact => Assert.Equal(RuleIds.DatabaseSqlContextGap, fact.RuleId));
+        Assert.DoesNotContain(facts, fact => fact.FactType != FactTypes.AnalysisGap);
+    }
+
+    [Fact]
+    public void A_directive_trailing_another_statement_does_not_reach_the_next_one()
+    {
+        using var temp = new TempDirectory();
+        // The directive shares its line with the end of the previous statement, so it is not
+        // on its own line immediately before the next statement's first token.
+        Write(temp.Path, "trailing.sql", $"CREATE TABLE a (id int); {DeclaredPostgreSql}\nCREATE TABLE b (id int);\n");
+
+        var schema = Extract(temp.Path);
+        var context = SqlExecutionContextExtractor.Extract(temp.Path, Manifest(), FileInventory.Collect(temp.Path));
+
+        var bTable = Assert.Single(schema, fact => fact.FactType is FactTypes.SqlSchemaTableDeclared or FactTypes.PostgresSchemaTableDeclared && fact.TargetSymbol == "b");
+        Assert.Equal(FactTypes.SqlSchemaTableDeclared, bTable.FactType);
+        Assert.Equal("unknown", bTable.Properties["engineFamily"]);
+        var gap = Assert.Single(context, fact => fact.Properties.GetValueOrDefault("gapKind") == "unattached-context-directive");
+        Assert.Equal(1, gap.Evidence.StartLine);
+    }
+
+    [Fact]
     public void A_batch_separator_marker_comes_only_from_sql_structure()
     {
         using var temp = new TempDirectory();

@@ -123,18 +123,21 @@ public static partial class SqlExecutionContextExtractor
             }
 
             var statements = SplitStatements(text);
+            var fileFactStart = facts.Count;
+            // Declarations are read whether or not the file holds a statement, so an invalid
+            // or unused one is reported the same way in a file that holds none.
+            var (sidecarDeclarations, sidecarGaps) = LoadSidecar(repoPath, file.RelativePath, manifest);
+            facts.AddRange(sidecarGaps);
+            var directives = ParseDirectives(text, file.RelativePath, manifest, facts);
+            var attachedDirectiveLines = new HashSet<int>();
             if (statements.Count == 0)
             {
+                AddUnattachedDirectiveGaps(manifest, file.RelativePath, directives, attachedDirectiveLines, facts);
                 continue;
             }
 
             // A dump or snapshot format control is file-level engine evidence for every statement.
             var fileFormat = PostgresSchemaMigrationExtractor.FileFormat(text);
-            var fileFactStart = facts.Count;
-            var (sidecarDeclarations, sidecarGaps) = LoadSidecar(repoPath, file.RelativePath, manifest);
-            facts.AddRange(sidecarGaps);
-            var directives = ParseDirectives(text, file.RelativePath, manifest, facts);
-            var attachedDirectiveLines = new HashSet<int>();
 
             var previousEndLine = 0;
             foreach (var statement in statements)
@@ -170,26 +173,14 @@ public static partial class SqlExecutionContextExtractor
                 var inferred = Classify(
                     statement.StructuralText,
                     SqlEngineEvidence.Assess(explicitEngine: null, fileFormat, markers));
-                var matchingDirectives = MatchingDirectives(directives, statement, previousEndLine);
+                var matchingDirective = MatchingDirective(directives, statement, previousEndLine);
                 previousEndLine = statement.EndLine;
-
-                ContextDirective? matchingDirective = matchingDirectives.LastOrDefault();
-                ContextDeclaration? directive = matchingDirective?.Declaration;
-                attachedDirectiveLines.UnionWith(matchingDirectives.Select(item => item.Line));
-                if (matchingDirectives.Length > 1)
+                if (matchingDirective is not null)
                 {
-                    facts.Add(CreateGap(
-                        manifest,
-                        file.RelativePath,
-                        matchingDirectives[0].Line,
-                        matchingDirectives[^1].Line,
-                        statement.Ordinal,
-                        "multiple-context-directives",
-                        "reduced"));
-                    matchingDirective = null;
-                    directive = null;
+                    attachedDirectiveLines.Add(matchingDirective.Line);
                 }
 
+                ContextDeclaration? directive = matchingDirective?.Declaration;
                 sidecarDeclarations.TryGetValue(statement.Ordinal, out var sidecar);
                 if (sidecar is not null && directive is not null && DeclarationLayersConflict(sidecar, directive))
                 {
@@ -268,19 +259,7 @@ public static partial class SqlExecutionContextExtractor
                 }
             }
 
-            // A directive scopes exactly the statement that starts on the next line. Any other
-            // directive, including the upper lines of a stack, declares intent that was not applied.
-            foreach (var directive in directives.Where(item => !attachedDirectiveLines.Contains(item.Line)))
-            {
-                facts.Add(CreateGap(
-                    manifest,
-                    file.RelativePath,
-                    directive.Line,
-                    directive.Line,
-                    0,
-                    "unattached-context-directive",
-                    "reduced"));
-            }
+            AddUnattachedDirectiveGaps(manifest, file.RelativePath, directives, attachedDirectiveLines, facts);
 
             facts.AddRange(PostgresArchiveLinkExtractor.ExtractFileSurfaces(
                 manifest,
@@ -594,11 +573,9 @@ public static partial class SqlExecutionContextExtractor
         var previousEndLine = 0;
         foreach (var statement in SplitStatements(text))
         {
-            var matchingDirectives = MatchingDirectives(directives, statement, previousEndLine);
-            previousEndLine = statement.EndLine;
             sidecarDeclarations.TryGetValue(statement.Ordinal, out var sidecar);
-            // Several directives claiming one statement leave the intent ambiguous.
-            var explicitEngine = ExplicitEngine(matchingDirectives.Length == 1 ? matchingDirectives[0] : null, sidecar);
+            var explicitEngine = ExplicitEngine(MatchingDirective(directives, statement, previousEndLine), sidecar);
+            previousEndLine = statement.EndLine;
             if (explicitEngine is not null)
             {
                 result[statement.Ordinal] = explicitEngine;
@@ -608,14 +585,38 @@ public static partial class SqlExecutionContextExtractor
         return result;
     }
 
-    private static ContextDirective[] MatchingDirectives(
+    // The one directive a statement can have. Directive lines are unique, so at most the line
+    // between the previous statement and this statement's first token can match: a directive
+    // written after another statement's text does not reach the statement that follows it.
+    private static ContextDirective? MatchingDirective(
         IReadOnlyList<ContextDirective> directives,
         SqlStatement statement,
         int previousEndLine) =>
-        directives
-            .Where(item => item.Line > previousEndLine && item.Line == statement.StartLine - 1)
-            .OrderBy(item => item.Line)
-            .ToArray();
+        directives.FirstOrDefault(item => item.Line > previousEndLine && item.Line == statement.StartLine - 1);
+
+    /// <summary>
+    /// A directive scopes exactly the statement that starts on the next line. Any other
+    /// directive, including the upper lines of a stack, declares intent that was not applied.
+    /// </summary>
+    private static void AddUnattachedDirectiveGaps(
+        ScanManifest manifest,
+        string relativePath,
+        IReadOnlyList<ContextDirective> directives,
+        IReadOnlySet<int> attachedDirectiveLines,
+        ICollection<CodeFact> facts)
+    {
+        foreach (var directive in directives.Where(item => !attachedDirectiveLines.Contains(item.Line)))
+        {
+            facts.Add(CreateGap(
+                manifest,
+                relativePath,
+                directive.Line,
+                directive.Line,
+                0,
+                "unattached-context-directive",
+                "reduced"));
+        }
+    }
 
     // The explicit engine of one statement: the sidecar's when it declares one, else the
     // directive's. Contradicting layers are not a valid declaration and stay unresolved.

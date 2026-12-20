@@ -2418,7 +2418,11 @@ missing combined graph/path contract without per-query route-absence claims.
 Schema rows carry `engineFamily` and `engineEvidence`: rows from `004` are
 `postgresql`, rows from `001`–`003` are `unknown`, and the packet's
 `CompatiblePostgresEvidenceUnavailable` gap appears only when the index has
-neither surface.
+neither surface. A schema fact skipped for incompatible provenance is reported
+as `PostgresEvidenceProvenanceUnavailable` only when its rule is a
+`database.postgres.schema-migration.*` rule, and as
+`SqlEvidenceProvenanceUnavailable` when its rule is a
+`database.sql.schema-migration.*` rule.
 
 The smoke must not require PostgreSQL or network access. Confirm the packet does
 not render raw SQL, snippets or snippet hashes, credentials, connection

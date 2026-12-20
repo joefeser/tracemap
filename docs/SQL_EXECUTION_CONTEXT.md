@@ -29,8 +29,8 @@ The root accepts only `schemaVersion` and `steps`. Each step requires a positive
 - `requiredCapabilities` and `stopConditions`: closed cataloged code arrays
 
 Unknown fields, versions, values, duplicate ordinals, or malformed JSON produce
-`database.sql.context.gap.v1` evidence and reduced coverage. Values from an
-invalid sidecar are not rendered.
+`database.sql.context.gap.v1` evidence and reduced coverage, whether or not the
+SQL file holds a statement. Values from an invalid sidecar are not rendered.
 
 The `engineFamily` vocabulary stays closed to `postgresql` and `unknown`.
 A value outside it, such as `engine=sql-server`, is an invalid directive and
@@ -52,10 +52,14 @@ Keys and values are closed. Comma separates multiple capability or stop codes.
 Ordinary comments are not declarations. A sidecar declaration has precedence;
 conflicting declarations emit a gap.
 
-A directive scopes exactly the statement whose first token is on the next line.
-A directive anywhere else, including the upper lines of a stack of directives,
-scopes nothing and is recorded as an `unattached-context-directive` gap instead
-of being ignored silently.
+A directive scopes exactly one statement: the one whose first token is on the
+next line, and only when no earlier statement ends on the directive's own line.
+A directive anywhere else scopes nothing and is recorded as an
+`unattached-context-directive` gap instead of being ignored silently: a
+detached line, the upper line of a stack of directives, a comment written after
+another statement's text, or a directive in a file that holds no statement. An
+invalid directive is reported the same way whether or not the file holds a
+statement.
 
 ## Statement Inference and Engine Evidence
 

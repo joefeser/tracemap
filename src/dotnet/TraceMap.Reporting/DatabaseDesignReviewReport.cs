@@ -261,6 +261,12 @@ public static class DatabaseDesignReviewReporter
                             or RuleIds.DatabaseSqlProjectRefactorIntentGap => (
                                 "SqlProjectRefactorEvidenceProvenanceUnavailable",
                                 "A SQL project refactor-intent fact lacks compatible commit/extractor provenance and was not projected."),
+                        // The kind follows the rule's surface: an engine-unknown fact is never
+                        // reported under a PostgreSQL-named gap.
+                        RuleIds.DatabaseSqlSchemaMigration
+                            or RuleIds.DatabaseSqlSchemaMigrationGap => (
+                                "SqlEvidenceProvenanceUnavailable",
+                                "An engine-unknown SQL schema or migration fact lacks compatible commit/extractor provenance and was not projected."),
                         _ => (
                             "PostgresEvidenceProvenanceUnavailable",
                             "A SQL schema or migration fact lacks compatible commit/extractor provenance and was not projected.")
