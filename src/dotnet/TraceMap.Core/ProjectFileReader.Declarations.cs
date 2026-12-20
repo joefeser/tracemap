@@ -22,6 +22,13 @@ public static partial class ProjectFileReader
         private readonly Dictionary<string, List<PackageReferenceInfo>> active = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> visited = new(StringComparer.Ordinal);
         private bool unresolvedImport;
+        private bool unsupportedDefaults;
+        private static readonly HashSet<string> ImportControls = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "ImportDirectoryBuildProps", "DirectoryBuildPropsPath", "ImportDirectoryBuildTargets", "DirectoryBuildTargetsPath",
+            "ImportDirectoryPackagesProps", "DirectoryPackagesPropsPath", "DirectoryPackagesPropsFile",
+            "_DirectoryBuildPropsFile", "_DirectoryBuildTargetsFile", "_DirectoryPackagesPropsFile"
+        };
         private const int MaxSites = 8192;
 
         public List<PackageReferenceInfo> Read()
@@ -38,9 +45,9 @@ public static partial class ProjectFileReader
             Visit(document, project.RelativePath, "");
             if (sdk) Automatic("Directory.Build.targets");
 
-            if (unresolvedImport)
+            if (unresolvedImport || unsupportedDefaults)
                 foreach (var site in sites)
-                    site.Reason ??= "unresolved-import";
+                    site.Reason ??= unsupportedDefaults ? "unsupported-defaults" : "unresolved-import";
             return sites;
         }
 
@@ -77,7 +84,13 @@ public static partial class ProjectFileReader
                     return;
                 }
                 var kind = element.Name.LocalName;
-                if (kind is not ("Import" or "PackageReference" or "GlobalPackageReference")) continue;
+                if (element.Parent?.Name.LocalName == "PropertyGroup" && ImportControls.Contains(kind))
+                {
+                    unresolvedImport = true;
+                    Add(path, GetLine(element), GetLine(element), "Import", "", "unresolved-import", "");
+                }
+                if (kind != "Import" && !kind.Equals("PackageReference", StringComparison.OrdinalIgnoreCase)
+                    && !kind.Equals("GlobalPackageReference", StringComparison.OrdinalIgnoreCase)) continue;
                 var guards = Guards(element, inherited);
                 if (kind == "Import")
                 {
@@ -127,12 +140,15 @@ public static partial class ProjectFileReader
             if (ids.Length == 0 || !ids.All(IsSafeNuGetPackageId)) ids = [""];
             var line = GetLine(element);
             var end = element.DescendantsAndSelf().SelectMany(e => e.Attributes().Cast<XObject>().Append(e)).Max(GetLine);
-            var global = element.Name.LocalName == "GlobalPackageReference";
+            var global = element.Name.LocalName.Equals("GlobalPackageReference", StringComparison.OrdinalIgnoreCase);
+            var defaults = element.Parent?.Name.LocalName == "ItemDefinitionGroup";
+            unsupportedDefaults |= defaults;
             var grouped = element.Parent?.Name.LocalName == "ItemGroup"
                 && element.Ancestors().Skip(1).All(a => a.Name.LocalName is "Project" or "Choose" or "When" or "Otherwise");
             var ambiguous = element.Elements().Any(child => child.Attribute("Condition") != null)
-                || element.Elements().GroupBy(child => child.Name.LocalName, StringComparer.OrdinalIgnoreCase)
-                    .Any(group => group.Count() > 1 || element.Attribute(group.Key) != null);
+                || element.Elements().Select(child => child.Name.LocalName)
+                    .Concat(element.Attributes().Select(attribute => attribute.Name.LocalName))
+                    .GroupBy(name => name, StringComparer.OrdinalIgnoreCase).Any(group => group.Count() > 1);
             var exclude = Metadata(element, "ExcludeAssets");
             var include = Metadata(element, "IncludeAssets");
             var restricted = ambiguous || exclude != null && !string.Equals(exclude, "none", StringComparison.OrdinalIgnoreCase)
@@ -142,15 +158,15 @@ public static partial class ProjectFileReader
             foreach (var id in ids)
             {
                 if (sites.Count >= MaxSites) { Limit(path, line); return; }
-                var reason = id.Length == 0 ? "unresolved-identity" : global ? "global" : !grouped ? "unsupported-context"
+                var reason = defaults ? "unsupported-defaults" : id.Length == 0 ? "unresolved-identity" : global ? "global" : !grouped ? "unsupported-context"
                     : guards.Length > 0 ? "guarded" : ambiguous ? "conditional-or-repeated-metadata"
                     : operation != "Include" ? "modification" : restricted ? "asset-filter" : null;
-                var site = Add(path, line, end, operation, id, reason, guards, element);
-                if (global) continue;
+                Add(path, line, end, operation, id, reason, guards, element);
+                if (global || defaults) continue;
                 if (reason == null)
                 {
                     if (!active.TryGetValue(id, out var declarations)) active[id] = declarations = [];
-                    declarations.Add(site);
+                    declarations.Add(sites[^1]);
                 }
                 else if (operation is "Remove" or "Unknown" || operation == "Update" && restricted)
                 {
@@ -167,12 +183,19 @@ public static partial class ProjectFileReader
             }
         }
 
-        private PackageReferenceInfo Add(string path, int line, int end, string operation, string id, string? reason,
+        private void Add(string path, int line, int end, string operation, string id, string? reason,
             string guards, XElement? element = null)
         {
-            var site = new PackageReferenceInfo(project.RelativePath, id, Metadata(element, "Version"), line,
-                project.Kind == "VisualBasicProject" ? "vbproj" : "csproj", element?.Name.LocalName ?? operation,
-                "unknown", null, Metadata(element, "VersionOverride"), end) { Origin = path, Reason = reason };
+            var group = element == null ? operation
+                : element.Name.LocalName.Equals("PackageReference", StringComparison.OrdinalIgnoreCase)
+                    ? "PackageReference" : "GlobalPackageReference";
+            var version = Metadata(element, "Version");
+            var versionOverride = Metadata(element, "VersionOverride");
+            var site = new PackageReferenceInfo(project.RelativePath, id, LiteralVersion(version), line,
+                project.Kind == "VisualBasicProject" ? "vbproj" : "csproj", group,
+                "unknown", null, LiteralVersion(versionOverride), end) { Origin = path, Reason = reason };
+            if (version != null && site.Version == null) site.Metadata["versionStatus"] = "unknown";
+            if (versionOverride != null && site.VersionOverride == null) site.Metadata["versionOverrideStatus"] = "unknown";
             site.Metadata["operation"] = operation;
             site.Metadata["operationOrder"] = sites.Count.ToString(CultureInfo.InvariantCulture);
             if (guards.Length > 0) site.Metadata["guards"] = guards;
@@ -183,8 +206,10 @@ public static partial class ProjectFileReader
                 site.Metadata[key] = SafeAssets(value) ? value : "unknown";
             }
             sites.Add(site);
-            return site;
         }
+
+        private static string? LiteralVersion(string? value) =>
+            value != null && IsSafeNuGetResolvedVersion(value) ? value : null;
 
         private static bool SafeAssets(string value) =>
             value.Length <= 128 && value.Split(';', StringSplitOptions.TrimEntries)
@@ -192,6 +217,7 @@ public static partial class ProjectFileReader
                     or "build" or "buildmultitargeting" or "buildtransitive" or "analyzers" or "native");
 
         private static string? Metadata(XElement? element, string name) =>
-            element?.Attribute(name)?.Value.Trim() ?? element?.Elements().FirstOrDefault(e => e.Name.LocalName == name)?.Value.Trim();
+            element?.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Trim()
+            ?? element?.Elements().FirstOrDefault(e => e.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Trim();
     }
 }

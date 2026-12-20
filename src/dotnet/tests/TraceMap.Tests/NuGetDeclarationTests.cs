@@ -156,6 +156,10 @@ public sealed class NuGetDeclarationTests
     [InlineData("<PackageReference Include='A'/><PackageReference Remove='@(Items)'/>")]
     [InlineData("<PackageReference Include='A%3BB;C'/>")]
     [InlineData("<PackageReference Include='A;$(PrivateInput)'/>")]
+    [InlineData("<PackageReference Include='A'/><packagereference Remove='a'/>")]
+    [InlineData("<PackageReference Include='A' excludeassets='all'/>")]
+    [InlineData("<PackageReference Include='A'><excludeassets>all</excludeassets></PackageReference>")]
+    [InlineData("<PackageReference Include='A' ExcludeAssets='none'><excludeassets>all</excludeassets></PackageReference>")]
     [InlineData("<PackageReference include='A'/>")]
     public void Ambiguous_operations_keep_audit_and_reduce_coverage(string items)
     {
@@ -193,5 +197,70 @@ public sealed class NuGetDeclarationTests
         Assert.Contains(sites, f => f.Properties.GetValueOrDefault("guards") == "Choose/When:tfm/ItemGroup:condition");
         Assert.Contains(sites, f => f.Properties.GetValueOrDefault("guards") == "Choose/Otherwise");
         Assert.DoesNotContain("PrivateInput", System.Text.Json.JsonSerializer.Serialize(sites), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Unknown_defaults_block_qualification_regardless_of_order(bool before)
+    {
+        using var temp = new TempDirectory();
+        const string defaults = "<ItemDefinitionGroup><PackageReference><ExcludeAssets>all</ExcludeAssets></PackageReference></ItemDefinitionGroup>";
+        const string item = "<ItemGroup><PackageReference Include='C'/></ItemGroup>";
+        File.WriteAllText(Path.Combine(temp.Path, "App.csproj"), $"<Project>{(before ? defaults + item : item + defaults)}</Project>");
+        var scan = Scan(temp.Path);
+        Assert.DoesNotContain(scan.Facts, f => f.FactType == FactTypes.PackageReferenced);
+        Assert.Contains(scan.Facts, f => f.Properties.GetValueOrDefault("reason") == "unsupported-defaults");
+    }
+
+    [Fact]
+    public void Import_switch_makes_adjacent_targets_unqualified()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "Directory.Build.targets"), "<Project><ItemGroup><PackageReference Include='D'/></ItemGroup></Project>");
+        File.WriteAllText(Path.Combine(temp.Path, "App.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets></PropertyGroup>
+            </Project>
+            """);
+        var scan = Scan(temp.Path);
+        Assert.DoesNotContain(scan.Facts, f => f.FactType == FactTypes.PackageReferenced);
+        Assert.Contains(scan.Facts, f => f.Properties.GetValueOrDefault("reason") == "unresolved-import");
+    }
+
+    [Fact]
+    public void Item_and_metadata_names_are_case_insensitive()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "App.csproj"), """
+            <Project><ItemGroup><packagereference Include="Case" privateassets="all"/></ItemGroup></Project>
+            """);
+        var item = Assert.Single(Scan(temp.Path).Facts, f => f.FactType == FactTypes.PackageReferenced);
+        Assert.Equal("PackageReference", item.Properties["dependencyGroup"]);
+        Assert.Equal("all", item.Properties["privateAssets"]);
+    }
+
+    [Fact]
+    public void Unsupported_version_inputs_are_opaque()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "Directory.Build.props"), $$"""
+            <Project><ItemGroup>
+              <PackageReference Update="X" Version="password=synthetic-canary" VersionOverride="secret=synthetic-canary"/>
+              <PackageReference Include="Y" Version="{{new string('9', 8192)}}" VersionOverride="$(PrivateInput)"/>
+            </ItemGroup></Project>
+            """);
+        File.WriteAllText(Path.Combine(temp.Path, "App.csproj"), "<Project Sdk='Microsoft.NET.Sdk'/>");
+        var scan = Scan(temp.Path);
+        var sites = scan.Facts.Where(f => f.FactType is FactTypes.PackageReferenced or FactTypes.NuGetPackageOperation).ToArray();
+        Assert.Equal(2, sites.Length);
+        Assert.All(sites, f =>
+        {
+            Assert.Empty(f.Properties["version"]);
+            Assert.False(f.Properties.ContainsKey("versionOverride"));
+            Assert.False(f.Properties.ContainsKey("versionHash"));
+            Assert.False(f.Properties.ContainsKey("versionOverrideHash"));
+        });
+        Assert.DoesNotContain("synthetic-canary", System.Text.Json.JsonSerializer.Serialize(scan.Facts), StringComparison.Ordinal);
     }
 }
