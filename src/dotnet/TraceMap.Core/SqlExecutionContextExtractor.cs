@@ -595,8 +595,9 @@ public static partial class SqlExecutionContextExtractor
         directives.FirstOrDefault(item => item.Line > previousEndLine && item.Line == statement.StartLine - 1);
 
     /// <summary>
-    /// A directive scopes exactly the statement that starts on the next line. Any other
-    /// directive, including the upper lines of a stack, declares intent that was not applied.
+    /// A directive scopes exactly one statement: the first that starts on the next line, and
+    /// only when no earlier statement ends on the directive's own line. Any other directive,
+    /// including the upper lines of a stack, declares intent that was not applied.
     /// </summary>
     private static void AddUnattachedDirectiveGaps(
         ScanManifest manifest,

@@ -506,6 +506,23 @@ public sealed class SqlEngineAttributionTests
     }
 
     [Fact]
+    public void A_directive_reaches_only_the_first_statement_on_the_next_line()
+    {
+        using var temp = new TempDirectory();
+        // The second statement starts on the same line, after the first one ends there.
+        Write(temp.Path, "shared.sql", $"{DeclaredPostgreSql}\nCREATE TABLE a (id int); CREATE TABLE b (id int);\n");
+
+        var schema = Extract(temp.Path);
+        var context = SqlExecutionContextExtractor.Extract(temp.Path, Manifest(), FileInventory.Collect(temp.Path));
+
+        CodeFact Table(string name) => Assert.Single(schema, fact => fact.FactType is FactTypes.SqlSchemaTableDeclared or FactTypes.PostgresSchemaTableDeclared && fact.TargetSymbol == name);
+        Assert.Equal(FactTypes.PostgresSchemaTableDeclared, Table("a").FactType);
+        Assert.Equal(FactTypes.SqlSchemaTableDeclared, Table("b").FactType);
+        Assert.Equal("postgresql", Assert.Single(context, fact => fact.FactType == FactTypes.SqlExecutionContextDeclared).Properties["engineFamily"]);
+        Assert.DoesNotContain(context, fact => fact.Properties.GetValueOrDefault("gapKind") == "unattached-context-directive");
+    }
+
+    [Fact]
     public void A_batch_separator_marker_comes_only_from_sql_structure()
     {
         using var temp = new TempDirectory();
