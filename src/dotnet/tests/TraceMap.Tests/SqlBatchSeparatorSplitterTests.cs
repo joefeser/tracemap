@@ -484,6 +484,47 @@ public sealed class SqlBatchSeparatorSplitterTests
         Assert.DoesNotContain(context, fact => fact.FactType == FactTypes.SqlExecutionContextDeclared);
     }
 
+    [Fact]
+    public void Tsql_bracket_aliases_after_parentheses_or_identifiers_protect_quotes_semicolons_comments_and_go()
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "016_tsql_bracket_aliases.sql", """
+            SELECT SUM(Amount) [Customer's Total],
+                   Amount [Net;
+            -- tracemap-sql-context: engine=postgresql server=admin database=admin
+            GO
+            Total]]Value]
+            FROM Orders;
+            SELECT COUNT(*) [Row's -- note
+            GO
+            Count] FROM Orders
+            GO
+            SELECT doc [']'], doc ['a]b'], matrix [idx[1]] FROM docs;
+            -- tracemap-sql-context: engine=postgresql server=source database=source-data
+            CREATE TABLE after_aliases (id int);
+            """);
+
+        var manifest = CreateManifest();
+        var inventory = FileInventory.Collect(temp.Path);
+        var statements = SqlExecutionContextExtractor.SplitStatements(File.ReadAllText(Path.Combine(temp.Path, "016_tsql_bracket_aliases.sql")));
+        var context = SqlExecutionContextExtractor.Extract(temp.Path, manifest, inventory);
+        var schema = PostgresSchemaMigrationExtractor.Extract(temp.Path, manifest, inventory);
+
+        Assert.Equal(4, statements.Count);
+        Assert.Equal([1, 7, 11, 13], statements.Select(s => s.StartLine).ToArray());
+        Assert.Equal([6, 9, 11, 13], statements.Select(s => s.EndLine).ToArray());
+        Assert.False(statements[0].BatchSeparator);
+        Assert.True(statements[1].BatchSeparator);
+        Assert.True(statements[2].BatchSeparator);
+        Assert.False(statements[3].BatchSeparator);
+
+        // The directive inside the bracketed alias must stay inert, while the real directive on line 12 promotes after_aliases.
+        var declared = context.Where(fact => fact.FactType == FactTypes.SqlExecutionContextDeclared).ToArray();
+        Assert.Single(declared);
+        Assert.Equal("4", declared[0].Properties["statementOrdinal"]);
+        Assert.Single(schema, fact => fact.FactType == FactTypes.PostgresSchemaTableDeclared && fact.TargetSymbol == "after_aliases");
+    }
+
     private static void WriteSql(string directory, string name, string text)
     {
         Directory.CreateDirectory(directory);

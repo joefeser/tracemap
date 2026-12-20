@@ -1201,42 +1201,57 @@ public static partial class SqlExecutionContextExtractor
         char.IsLetterOrDigit(ch) || ch is '_' or '$' or '#' or '@';
 
     /// <summary>
-    /// Tracks preceding non-trivia tokens and non-identifier bracket depth so <c>[</c> only enters
-    /// <see cref="LexState.BracketIdentifier"/> where a T-SQL delimited identifier can stand, not
-    /// for PostgreSQL array constructors (<c>ARRAY [...]</c>, <c>ARRAY [[...]]</c>) or subscripts
-    /// (<c>matrix [idx[1]]</c>, <c>"matrix" [idx[1]]</c>, <c>(expr) [idx[1]]</c>) even with
-    /// intervening whitespace or comments.
+    /// Tracks preceding non-trivia tokens and non-identifier bracket depth so <c>[</c> enters
+    /// <see cref="LexState.BracketIdentifier"/> for T-SQL delimited identifiers and spaced
+    /// aliases (such as <c>SUM(Amount) [Customer's Total]</c>), while keeping PostgreSQL array
+    /// constructors (<c>ARRAY [...]</c>, <c>ARRAY [[...]]</c>), adjacent subscripts
+    /// (<c>matrix[idx[1]]</c>), empty array types (<c>text []</c>), and spaced nested or
+    /// string-keyed subscripts (<c>matrix [idx[1]]</c>, <c>doc [']']</c>) in normal state.
     /// </summary>
     private struct BracketIdentifierTracker
     {
         private bool _allowBracketIdentifier;
         private bool _afterDot;
+        private bool _hadTriviaSinceLastToken;
+        private bool _lastTokenWasArray;
         private int _bracketExpressionDepth;
         private int _wordStart;
+        private int _noClosingBracketFrom;
 
         public BracketIdentifierTracker()
         {
             _allowBracketIdentifier = true;
             _afterDot = false;
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = false;
             _bracketExpressionDepth = 0;
             _wordStart = -1;
+            _noClosingBracketFrom = int.MaxValue;
         }
 
         public void Reset()
         {
             _allowBracketIdentifier = true;
             _afterDot = false;
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = false;
             _bracketExpressionDepth = 0;
             _wordStart = -1;
         }
 
-        public void OnCommentStart(string text, int index) => FlushWord(text, index);
+        public void OnCommentStart(string text, int index)
+        {
+            FlushWord(text, index);
+            _hadTriviaSinceLastToken = true;
+        }
 
         public void OnSingleOrDollarQuoteStart(string text, int index)
         {
             FlushWord(text, index);
             _allowBracketIdentifier = true;
             _afterDot = false;
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = false;
         }
 
         public void OnDoubleQuoteStart(string text, int index)
@@ -1244,23 +1259,33 @@ public static partial class SqlExecutionContextExtractor
             FlushWord(text, index);
             _allowBracketIdentifier = false;
             _afterDot = false;
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = false;
         }
 
         public bool TryEnterBracketIdentifier(string text, int index)
         {
             FlushWord(text, index);
+            var isEmptyBrackets = index + 1 < text.Length && text[index + 1] == ']';
             if (_bracketExpressionDepth == 0
-                && _allowBracketIdentifier
-                && (index + 1 >= text.Length || text[index + 1] != ']'))
+                && !isEmptyBrackets
+                && (_allowBracketIdentifier
+                    || (_hadTriviaSinceLastToken
+                        && !_lastTokenWasArray
+                        && IsSpacedBracketIdentifier(text, index))))
             {
                 _allowBracketIdentifier = false;
                 _afterDot = false;
+                _hadTriviaSinceLastToken = false;
+                _lastTokenWasArray = false;
                 return true;
             }
 
             _bracketExpressionDepth++;
             _allowBracketIdentifier = false;
             _afterDot = false;
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = false;
             return false;
         }
 
@@ -1278,6 +1303,7 @@ public static partial class SqlExecutionContextExtractor
             FlushWord(text, index);
             if (char.IsWhiteSpace(current))
             {
+                _hadTriviaSinceLastToken = true;
                 return;
             }
 
@@ -1295,6 +1321,8 @@ public static partial class SqlExecutionContextExtractor
                 }
                 _allowBracketIdentifier = false;
                 _afterDot = false;
+                _hadTriviaSinceLastToken = false;
+                _lastTokenWasArray = false;
                 return;
             }
 
@@ -1302,11 +1330,15 @@ public static partial class SqlExecutionContextExtractor
             {
                 _allowBracketIdentifier = false;
                 _afterDot = false;
+                _hadTriviaSinceLastToken = false;
+                _lastTokenWasArray = false;
                 return;
             }
 
             _allowBracketIdentifier = true;
             _afterDot = current == '.';
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = false;
         }
 
         private void FlushWord(string text, int endIndex)
@@ -1318,9 +1350,147 @@ public static partial class SqlExecutionContextExtractor
 
             var word = text.AsSpan(_wordStart, endIndex - _wordStart);
             _wordStart = -1;
+            _hadTriviaSinceLastToken = false;
+            _lastTokenWasArray = !_afterDot && word.Equals("ARRAY", StringComparison.OrdinalIgnoreCase);
             _allowBracketIdentifier = IsAllAsciiDigits(word)
                 || (!_afterDot && SqlEngineEvidence.IsOperandIntroducingKeyword(word));
             _afterDot = false;
+        }
+
+        private bool IsSpacedBracketIdentifier(string text, int openIndex)
+        {
+            if (openIndex >= _noClosingBracketFrom)
+            {
+                return false;
+            }
+
+            var nestedOpen = 0;
+            var inQuote = false;
+            for (var i = openIndex + 1; i < text.Length; i++)
+            {
+                var ch = text[i];
+                var next = i + 1 < text.Length ? text[i + 1] : '\0';
+
+                if (inQuote)
+                {
+                    if (ch == '\'' && next == '\'')
+                    {
+                        i++;
+                        continue;
+                    }
+                    if (ch == '\'')
+                    {
+                        inQuote = false;
+                        continue;
+                    }
+                    if (ch == ']')
+                    {
+                        if (HasClosingQuoteForSubscript(text, i + 1))
+                        {
+                            return false;
+                        }
+
+                        inQuote = false;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+                else if (ch == '\'' && CanOpenSubscriptStringLiteral(text, openIndex, i))
+                {
+                    inQuote = true;
+                    continue;
+                }
+
+                if (ch == '[')
+                {
+                    nestedOpen++;
+                    continue;
+                }
+
+                if (ch == ']')
+                {
+                    var runEnd = i + 1;
+                    while (runEnd < text.Length && text[runEnd] == ']')
+                    {
+                        runEnd++;
+                    }
+                    var runLength = runEnd - i;
+
+                    if (nestedOpen > 0)
+                    {
+                        if (runLength >= nestedOpen + 1)
+                        {
+                            return false;
+                        }
+
+                        nestedOpen -= runLength;
+                        i = runEnd - 1;
+                        continue;
+                    }
+
+                    if ((runLength & 1) == 1)
+                    {
+                        return true;
+                    }
+
+                    i = runEnd - 1;
+                }
+            }
+
+            _noClosingBracketFrom = openIndex;
+            return false;
+        }
+
+        private static bool CanOpenSubscriptStringLiteral(string text, int openIndex, int quoteIndex)
+        {
+            if (quoteIndex == openIndex + 1)
+            {
+                return true;
+            }
+
+            var prev = text[quoteIndex - 1];
+            if (!IsIdentifierChar(prev))
+            {
+                return true;
+            }
+
+            return prev is 'E' or 'e' or 'B' or 'b' or 'X' or 'x' or 'N' or 'n'
+                && (quoteIndex - 2 == openIndex || !IsIdentifierChar(text[quoteIndex - 2]));
+        }
+
+        private static bool HasClosingQuoteForSubscript(string text, int startIndex)
+        {
+            for (var i = startIndex; i < text.Length; i++)
+            {
+                var ch = text[i];
+                if (ch is '\n' or ';')
+                {
+                    return false;
+                }
+
+                if (ch != '\'')
+                {
+                    continue;
+                }
+
+                if (i + 1 < text.Length && text[i + 1] == '\'')
+                {
+                    i++;
+                    continue;
+                }
+
+                var afterQuote = i + 1;
+                while (afterQuote < text.Length && text[afterQuote] is ' ' or '\t')
+                {
+                    afterQuote++;
+                }
+
+                return afterQuote < text.Length && text[afterQuote] is ']' or ':' or ',' or ')' or '|';
+            }
+
+            return false;
         }
 
         private static bool IsAllAsciiDigits(ReadOnlySpan<char> word)
