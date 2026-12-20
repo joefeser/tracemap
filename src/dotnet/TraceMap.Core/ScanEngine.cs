@@ -289,8 +289,11 @@ public static class ScanEngine
             ? CiWorkflowProducerExtractor.Read(options, producedPackages, inventory, cancellationToken)
             : null;
         var nugetLockfiles = ProjectFileReader.ReadNuGetLockfiles(repoPath, inventory);
+        var packageSites = ProjectFileReader.ReadPackageSites(repoPath, inventory);
         var packageManifestGaps = nugetLockfiles.Gaps
             .Select(gap => $"NuGet lockfile analysis reported `{gap.Category}`.")
+            .Concat(packageSites.Where(site => site.Reason != null)
+                .Select(site => $"NuGet declaration analysis reported `{site.Reason}`."))
             .Concat(producerReadGaps.Select(gap => $"Package producer file analysis reported `{gap.Kind}`."))
             .Concat(producedPackages.Any(ProjectFileReader.HasDependencyProjectionGap)
                 ? ["Package producer dependency analysis reported partial coverage."] : [])
@@ -399,7 +402,7 @@ public static class ScanEngine
                     manifest,
                     inventory,
                     targetFrameworkInfos,
-                    ProjectFileReader.ReadPackageReferences(repoPath, inventory),
+                    packageSites,
                     ProjectFileReader.ReadCentralPackageVersions(repoPath, inventory),
                     producedPackages,
                     producerReadGaps,
@@ -1084,17 +1087,32 @@ public static class ScanEngine
                 // derivation, never asserted here (rule limitation, rule-catalog project.file.v1).
                 AddSafeVersionProperties(packageProperties, item.VersionOverride, "versionOverride", "unsafe-version-override");
             }
-            facts.Add(FactFactory.Create(
-                manifest,
-                FactTypes.PackageReferenced,
-                RuleIds.ProjectFile,
-                EvidenceTiers.Tier2Structural,
-                new EvidenceSpan(item.ProjectPath, item.Line, item.EndLine ?? item.Line, null, "ProjectFileExtractor", ScannerVersions.ProjectFileExtractor),
-                projectPath: item.ProjectPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
-                    || item.ProjectPath.EndsWith(".vbproj", StringComparison.OrdinalIgnoreCase)
-                    ? item.ProjectPath
-                    : null,
-                targetSymbol: item.PackageName,
+            var span = new EvidenceSpan(item.Origin ?? item.ProjectPath, item.Line, item.EndLine ?? item.Line,
+                null, "ProjectFileExtractor", ScannerVersions.ProjectFileExtractor);
+            if (item.Origin != null)
+            {
+                foreach (var pair in item.Metadata) packageProperties[pair.Key] = pair.Value;
+                packageProperties["declarationEligibility"] = item.Reason == null ? "declared" : "unqualified";
+                packageProperties["effectiveVersionStatus"] = "unknown";
+                packageProperties["editAuthority"] = "unknown";
+            }
+            if (item.Reason != null)
+            {
+                packageProperties.Remove("surfaceKind");
+                packageProperties["reason"] = item.Reason;
+                facts.Add(FactFactory.Create(manifest, FactTypes.AnalysisGap, RuleIds.ProjectFile, EvidenceTiers.Tier4Unknown,
+                    span, projectPath: item.ProjectPath, properties: new Dictionary<string, string>
+                    {
+                        ["gapKind"] = "nuget-declaration-" + item.Reason,
+                        ["operationOrder"] = item.Metadata["operationOrder"],
+                        ["message"] = "NuGet operation retained as audit evidence only. Declaration coverage is partial."
+                    }));
+            }
+            facts.Add(FactFactory.Create(manifest,
+                item.Reason == null ? FactTypes.PackageReferenced : FactTypes.NuGetPackageOperation,
+                RuleIds.ProjectFile, EvidenceTiers.Tier2Structural, span,
+                projectPath: item.Origin == null ? null : item.ProjectPath,
+                targetSymbol: item.Reason == null ? item.PackageName : null,
                 properties: packageProperties));
         }
 

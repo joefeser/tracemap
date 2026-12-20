@@ -218,7 +218,7 @@ public sealed class PackageProducedTests
         Assert.Equal("Contoso.New", produced.PackageId); // MSBuild: later redefinition replaces
     }
 
-    // ---- SDK-default identity tiers (project-file/0.4.2) ------------------------------------------
+    // ---- SDK-default identity tiers (project-file/0.5.0) ------------------------------------------
 
     [Fact]
     public void ReadProducedPackages_interpolated_assemblyname_resolves_msbuildprojectname_from_the_file_itself()
@@ -650,7 +650,7 @@ public sealed class PackageProducedTests
         Assert.All(facts.Values, fact =>
         {
             Assert.Equal(ScannerVersions.ProjectFileExtractor, fact.Evidence.ExtractorVersion);
-            Assert.Equal("project-file/0.4.2", fact.Evidence.ExtractorVersion); // policy change: no cache may silently resume across it
+            Assert.Equal("project-file/0.5.0", fact.Evidence.ExtractorVersion); // policy change: no cache may silently resume across it
             Assert.Equal("build-file", fact.Properties["sourceKind"]);
             Assert.Equal(EvidenceTiers.Tier2Structural, fact.EvidenceTier);
         });
