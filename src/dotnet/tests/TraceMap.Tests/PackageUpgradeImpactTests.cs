@@ -613,7 +613,8 @@ public sealed class PackageUpgradeImpactTests
                 ["declarationEligibility"] = "declared",
                 ["dependencyGroup"] = group,
                 ["ecosystem"] = ecosystem,
-                ["manifestKind"] = file.EndsWith(".json", StringComparison.Ordinal) ? "package.json" : "csproj",
+                ["manifestKind"] = group == "PackageReference" ? "csproj"
+                    : file.EndsWith(".json", StringComparison.Ordinal) ? "package.json" : "manifest",
                 ["packageName"] = name,
                 ["packageManager"] = ecosystem,
                 ["sourceKind"] = "manifest",
