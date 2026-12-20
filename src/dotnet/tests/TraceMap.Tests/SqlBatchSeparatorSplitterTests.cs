@@ -413,6 +413,77 @@ public sealed class SqlBatchSeparatorSplitterTests
         Assert.Contains("CREATE TABLE after_matrix", statements[1].StructuralText, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Postgres_spaced_subscripts_and_array_constructors_do_not_swallow_boundaries()
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "014_spaced_pg_brackets.sql", """
+            SELECT matrix [idx[1]] FROM grids;
+            SELECT ARRAY [ARRAY[1,2]];
+            SELECT ARRAY [[1, 2], [3, 4]];
+            SELECT ARRAY [']'], "matrix" [idx[1]], (expr) [idx[1]];
+            SELECT matrix /* comment */ [idx[1]]
+            GO
+            SELECT ARRAY -- comment
+             [ARRAY[1,2]]
+            GO
+            SELECT t.type [idx[1]], $1 [idx[1]] FROM grids;
+            -- tracemap-sql-context: engine=postgresql server=source database=source-data
+            CREATE TABLE after_pg_arrays (id int, tags text []);
+            """);
+
+        var manifest = CreateManifest();
+        var inventory = FileInventory.Collect(temp.Path);
+        var statements = SqlExecutionContextExtractor.SplitStatements(File.ReadAllText(Path.Combine(temp.Path, "014_spaced_pg_brackets.sql")));
+        var schema = PostgresSchemaMigrationExtractor.Extract(temp.Path, manifest, inventory);
+
+        Assert.Equal(8, statements.Count);
+        Assert.Equal([1, 2, 3, 4, 5, 7, 10, 12], statements.Select(s => s.StartLine).ToArray());
+        Assert.Equal([1, 2, 3, 4, 5, 8, 10, 12], statements.Select(s => s.EndLine).ToArray());
+        Assert.False(statements[0].BatchSeparator);
+        Assert.False(statements[1].BatchSeparator);
+        Assert.False(statements[2].BatchSeparator);
+        Assert.False(statements[3].BatchSeparator);
+        Assert.True(statements[4].BatchSeparator);
+        Assert.True(statements[5].BatchSeparator);
+        Assert.True(statements[6].BatchSeparator);
+        Assert.False(statements[7].BatchSeparator);
+        Assert.Contains("CREATE TABLE after_pg_arrays", statements[7].StructuralText, StringComparison.Ordinal);
+        Assert.Single(schema, fact => fact.FactType == FactTypes.PostgresSchemaTableDeclared && fact.TargetSymbol == "after_pg_arrays");
+    }
+
+    [Fact]
+    public void Bracket_identifiers_after_keywords_numbers_comments_and_punctuation_stay_intact()
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "015_tsql_brackets_after_context.sql", """
+            SELECT TOP 10 /* c */ [first
+            GO
+            last] AS [col]]
+            -- tracemap-sql-context: engine=postgresql server=admin database=admin
+            GO
+            name], [second;
+            GO
+            col] FROM [dbo].[Orders]
+            GO
+            SELECT 'lit' [alias
+            GO
+            name];
+            """);
+
+        var manifest = CreateManifest();
+        var inventory = FileInventory.Collect(temp.Path);
+        var statements = SqlExecutionContextExtractor.SplitStatements(File.ReadAllText(Path.Combine(temp.Path, "015_tsql_brackets_after_context.sql")));
+        var context = SqlExecutionContextExtractor.Extract(temp.Path, manifest, inventory);
+
+        Assert.Equal(2, statements.Count);
+        Assert.Equal([1, 10], statements.Select(s => s.StartLine).ToArray());
+        Assert.Equal([8, 12], statements.Select(s => s.EndLine).ToArray());
+        Assert.True(statements[0].BatchSeparator);
+        Assert.True(statements[1].BatchSeparator);
+        Assert.DoesNotContain(context, fact => fact.FactType == FactTypes.SqlExecutionContextDeclared);
+    }
+
     private static void WriteSql(string directory, string name, string text)
     {
         Directory.CreateDirectory(directory);
