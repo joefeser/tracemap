@@ -95,6 +95,10 @@ public static partial class ProjectFileReader
                 var guards = Guards(element, inherited);
                 if (kind == "Import")
                 {
+                    // VB uses ItemGroup/Import for namespace items, not project file directives.
+                    var owner = element.Parent?.Name.LocalName == "ImportGroup" ? element.Parent.Parent : element.Parent;
+                    if (owner != document.Root || owner?.Name.LocalName != "Project")
+                        continue;
                     var literal = element.Attribute("Project")?.Value.Trim().Replace('\\', '/');
                     var target = "";
                     if (!string.IsNullOrEmpty(literal) && literal.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or '/' or ' ')

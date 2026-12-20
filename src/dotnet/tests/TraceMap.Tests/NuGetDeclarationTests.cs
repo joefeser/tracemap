@@ -277,4 +277,27 @@ public sealed class NuGetDeclarationTests
         Assert.False(ProjectFileReader.IsUnqualifiedProjectReference(FactTypes.PackageReferenced, RuleIds.ProjectFile,
             "project-file/0.4.2", new Dictionary<string, string> { ["manifestKind"] = manifest, ["ecosystem"] = "nuget" }));
     }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("<Import Project='Missing.props'/>", false)]
+    [InlineData("<ImportGroup><Import Project='Missing.props'/></ImportGroup>", false)]
+    public void Visual_basic_namespace_items_are_not_project_imports(string directive, bool qualified)
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Path, "App.vbproj"), $$"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <ItemGroup>
+                <Import Include="Microsoft.VisualBasic"/>
+                <PackageReference Include="Example.Core"/>
+              </ItemGroup>
+              {{directive}}
+            </Project>
+            """);
+        var scan = Scan(temp.Path);
+        Assert.Equal(qualified, scan.Facts.Any(f => f.FactType == FactTypes.PackageReferenced && f.TargetSymbol == "Example.Core"));
+        Assert.Equal(!qualified, scan.Manifest.BuildStatus == "FailedOrPartial");
+        Assert.Equal(qualified ? 0 : 1, scan.Facts.Count(f => f.Properties.GetValueOrDefault("operation") == "Import"));
+        Assert.Equal(!qualified, scan.Facts.Any(f => f.Properties.GetValueOrDefault("gapKind") == "nuget-declaration-unresolved-import"));
+    }
 }
