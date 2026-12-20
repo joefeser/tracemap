@@ -247,6 +247,8 @@ internal static partial class SqlEngineEvidence
         // parenthesis or comma introducing a column named auto_increment.
         var end = PrecedingTokenEnd(match.Index, structural);
         if (end < 0 || !DeclaresTypeBefore(structural, match.Index)) return false;
+        if (match.Value.Equals("AUTOINCREMENT", StringComparison.OrdinalIgnoreCase))
+            return SqlitePrimaryKeySuffix().IsMatch(structural.AsSpan(0, match.Index));
         if (structural[end] == ')') return true;
         if (!IsIdentifierCharacter(structural[end])) return false;
         var word = PrecedingWord(end, structural);
@@ -385,7 +387,9 @@ internal static partial class SqlEngineEvidence
     [GeneratedRegex(@"^\s*PRAGMA\b|\bpragma_\w+\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex PragmaCall();
     // Type tokens PostgreSQL does not accept, in a type position only. Common tokens such as
     // int, varchar, text, timestamp or bigint are deliberately absent: they assume no vendor.
-    [GeneratedRegex(@"\b(?:NVARCHAR|NCHAR|NTEXT|DATETIME2|DATETIMEOFFSET|SMALLDATETIME|UNIQUEIDENTIFIER|ROWVERSION|SQL_VARIANT)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex TSqlTypeToken();
+    [GeneratedRegex(@"\bPRIMARY\s+KEY(?:\s+ASC)?(?:\s+ON\s+CONFLICT\s+(?:ROLLBACK|ABORT|FAIL|IGNORE|REPLACE))?\s*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex SqlitePrimaryKeySuffix();
+    // NCHAR is also a PostgreSQL character type, not exclusive T-SQL evidence.
+    [GeneratedRegex(@"\b(?:NVARCHAR|NTEXT|DATETIME2|DATETIMEOFFSET|SMALLDATETIME|UNIQUEIDENTIFIER|ROWVERSION|SQL_VARIANT)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex TSqlTypeToken();
     [GeneratedRegex(@"\b(?:VARCHAR2|NVARCHAR2)\b|\bNUMBER\s*\(|\bSYSDATE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex OracleTypeToken();
     [GeneratedRegex(@"\bSELECT\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex SelectKeyword();
 }

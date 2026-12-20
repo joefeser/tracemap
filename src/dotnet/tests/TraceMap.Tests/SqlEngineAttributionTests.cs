@@ -332,10 +332,23 @@ public sealed class SqlEngineAttributionTests
         Assert.Equal(expected, candidate.Properties["dialectMarkers"]);
     }
 
+    [Theory]
+    [InlineData("ASC")]
+    [InlineData("ON CONFLICT REPLACE")]
+    [InlineData("ASC ON CONFLICT IGNORE")]
+    public void Sqlite_primary_key_options_still_conflict_with_declared_postgresql(string options)
+    {
+        using var temp = new TempDirectory();
+        Write(temp.Path, "t.sql", WithDeclaredEngine($"CREATE TABLE t (id INTEGER PRIMARY KEY {options} AUTOINCREMENT);\n"));
+        var facts = SqlExecutionContextExtractor.Extract(temp.Path, Manifest(), FileInventory.Collect(temp.Path));
+        Assert.Contains(facts, fact => fact.Properties.GetValueOrDefault("gapKind") == "declared-engine-syntax-conflict");
+    }
+
     public static TheoryData<string, string> NamesThatResembleDialectTokens => new()
     {
         // The statement, and the marker its plain PostgreSQL names would otherwise resemble.
         { "CREATE TABLE public.orders (id int, rowversion bigint);", "tsql-type-token" },
+        { "CREATE TABLE public.orders (code nchar(10));", "tsql-type-token" },
         { "CREATE TABLE public.orders (id int, auto_increment bigint);", "auto-increment" },
         { "CREATE TABLE public.orders (autoincrement bigint);", "auto-increment" },
         { "SELECT auto_increment FROM t;", "auto-increment" },
