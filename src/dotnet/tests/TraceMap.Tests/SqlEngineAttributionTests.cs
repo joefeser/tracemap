@@ -1153,7 +1153,7 @@ public sealed class SqlEngineAttributionTests
     [Fact]
     public void Versions_and_rule_catalog_record_the_changed_semantics()
     {
-        Assert.Equal("postgres-schema-migration/0.7.1", ScannerVersions.PostgresSchemaMigrationExtractor);
+        Assert.Equal("postgres-schema-migration/0.7.2", ScannerVersions.PostgresSchemaMigrationExtractor);
         Assert.Equal("sql-execution-context/0.2.1", ScannerVersions.SqlExecutionContextExtractor);
         Assert.Equal("postgres-permission-evidence/0.2.0", ScannerVersions.PostgresPermissionEvidenceExtractor);
         Assert.Equal("postgres-archive-link/0.1.1", ScannerVersions.PostgresArchiveLinkExtractor);

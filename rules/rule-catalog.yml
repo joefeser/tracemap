@@ -5662,6 +5662,7 @@ rules:
     limitations:
       - A gap reports reduced static coverage for one checked-in surface; it does not establish that a live object or migration is absent, invalid, unapplied, or unsafe.
       - Gap properties contain categorical classifications, statement ordinals, engine evidence, and dialect marker codes only; raw SQL and unsafe identifiers are omitted.
+      - From postgres-schema-migration/0.7.2 a single CreateTableClauseUnsupported gap may include sorted clauseKinds for column-default, generated-column, collation, on-update, auto-increment, partition-by, with-options and inherits. These bounded syntax labels do not resolve expressions, options or dependencies. Other omissions may go undetected. TABLESPACE stays unsupported as a whole statement. ALTER TABLE tails are unchanged.
       - EngineSyntaxConflict records that explicit PostgreSQL evidence met syntax PostgreSQL rejects. It does not decide which side is wrong and does not identify another engine.
 
   - id: database.sql.schema-migration.v1
@@ -5696,6 +5697,7 @@ rules:
     limitations:
       - A gap reports reduced static coverage for one checked-in surface; it does not establish that a live object or migration is absent, invalid, unapplied, or unsafe.
       - Gap properties contain categorical classifications, statement ordinals, engine evidence, and dialect marker codes only; raw SQL and unsafe identifiers are omitted.
+      - From postgres-schema-migration/0.7.2 a single CreateTableClauseUnsupported gap may include sorted clauseKinds for column-default, generated-column, collation, on-update, auto-increment, partition-by, with-options and inherits. These bounded syntax labels do not resolve expressions, options or dependencies. Other omissions may go undetected. TABLESPACE stays unsupported as a whole statement. ALTER TABLE tails are unchanged.
       - EngineSyntaxConflict records that a dump or snapshot format control or PostgreSQL-distinctive syntax met syntax PostgreSQL rejects. The statement stays engine-unknown; the gap does not decide which side is wrong and does not identify another engine.
 
   - id: database.sql-project.refactor-intent.v1

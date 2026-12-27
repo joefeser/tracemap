@@ -115,6 +115,45 @@ evidence. A `CREATE TABLE` statement containing both supported and deferred
 top-level clauses retains its supported table and column facts while also
 emitting an explicit reduced-coverage gap.
 
+### Partial CREATE TABLE coverage
+
+Starting with `postgres-schema-migration/0.7.2` (#1037), both schema surfaces
+report one Tier 4 `CreateTableClauseUnsupported` gap per partially understood
+statement. For the following patterns its `clauseKinds` property is a sorted,
+comma-separated set of fixed labels. Repeated occurrences collapse within that
+statement. The labels describe syntax only.
+
+| Observed shape | Label |
+| --- | --- |
+| Column DEFAULT | `column-default` |
+| GENERATED, including identity and stored or virtual columns | `generated-column` |
+| Column COLLATE | `collation` |
+| Column ON UPDATE outside a reference action | `on-update` |
+| AUTO_INCREMENT | `auto-increment` |
+| Trailing PARTITION BY RANGE, LIST or HASH with parentheses | `partition-by` |
+| Trailing WITH (...) | `with-options` |
+| Trailing INHERITS (...) | `inherits` |
+
+The recognizer inspects top-level tokens in masked column definitions and
+balanced option groups after the column list. It does not validate types,
+expressions, option arguments or dialect-specific combinations. A label
+cannot establish a dependency or an effective value. Unlisted attributes can
+still go undetected. No option values, expressions or collation names are
+copied into the gap. An engine conflict may independently produce its own gap.
+
+For example, `CREATE TABLE t (v int DEFAULT 1) WITH (fillfactor=70);`
+retains the table and column, contributes its statement hash once and reports
+`column-default,with-options`. The same statement without these clauses has
+no clause gap. Previously both appeared fully recognized. An older index without
+a gap cannot prove the absence of these clauses. Rescan to compare coverage.
+A changed gap payload can change its fact ID.
+
+Inline constraints and LIKE alone retain the existing generic classification
+without a category list. Unsupported suffixes such as TABLESPACE reject the
+whole statement with `UnsupportedSchemaDdlShape` and do not contribute a
+recognized hash. The separate ALTER TABLE ADD COLUMN rule remains unchanged.
+Its type tail has no equivalent attribute coverage.
+
 Drop and rename coverage retains only safe unquoted source identity, safe new
 identity for renames, and categorical `cascade`, `restrict`, or `unspecified`
 drop behavior. Multi-object drops, quoted identifiers, and broader destructive
