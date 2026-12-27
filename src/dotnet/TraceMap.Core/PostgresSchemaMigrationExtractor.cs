@@ -428,6 +428,9 @@ public static partial class PostgresSchemaMigrationExtractor
             {
                 var close = ClosingParenthesis(definition, i + 1);
                 if (close < 0) return;
+                // Shorthand computed columns omit GENERATED and can omit the type
+                // and storage modifier too. Nested CAST(... AS ...) is skipped as a unit.
+                if (previous == "as") kinds.Add("generated-column");
                 i = close + 1;
                 previous = "";
                 continue;

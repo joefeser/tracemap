@@ -10,6 +10,8 @@ public sealed class SqlCreateTableCoverageTests
         { "column-default", "CREATE TABLE d (id int DEFAULT 424242);", ["d.id"], "d", ["424242"] },
         { "generated-column", "CREATE TABLE g (a int, b int GENERATED ALWAYS AS (a + 999) STORED);", ["g.a", "g.b"], "g", ["999", "a + 999"] },
         { "generated-column", "CREATE TABLE v (a int, b int GENERATED ALWAYS AS (a + 888) VIRTUAL);", ["v.a", "v.b"], "v", ["888", "a + 888"] },
+        { "generated-column", "CREATE TABLE g (a int, b int AS (a + 123456) STORED);", ["g.a", "g.b"], "g", ["123456"] },
+        { "generated-column", "CREATE TABLE v (a int, b int AS (a + 987654) VIRTUAL);", ["v.a", "v.b"], "v", ["987654"] },
         { "collation", "CREATE TABLE col (v text COLLATE sentinel_collation);", ["col.v"], "col", ["sentinel_collation"] },
         { "on-update", "CREATE TABLE ou (id int, updated_at timestamp ON UPDATE CURRENT_TIMESTAMP);", ["ou.id", "ou.updated_at"], "ou", ["CURRENT_TIMESTAMP"] },
         { "auto-increment", "CREATE TABLE ai (id int AUTO_INCREMENT);", ["ai.id"], "ai", [] },
@@ -59,6 +61,10 @@ public sealed class SqlCreateTableCoverageTests
     }
 
     [Theory]
+    [InlineData("CREATE TABLE t (v int AS (abs(1 + 2)) STORED);", "generated-column")]
+    [InlineData("CREATE TABLE t (v int AS /* omitted GENERATED */ (1) VIRTUAL);", "generated-column")]
+    [InlineData("CREATE TABLE t (v AS (1));", "generated-column")]
+    [InlineData("CREATE TABLE t (v int DEFAULT (CAST(1 AS int)));", "column-default")]
     [InlineData("CREATE TABLE t (v int[] DEFAULT ARRAY[x,y,z]);", "column-default")]
     [InlineData("CREATE TABLE t (v int DEFAULT 1) INHERITS (a, b, c) WITH (fillfactor=70);", "column-default,inherits,with-options")]
     [InlineData("CREATE TABLE t (v int DEFAULT 424242 NOT NULL) WITH (fillfactor=80, x=1);", "column-default,with-options")]

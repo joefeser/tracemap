@@ -126,7 +126,7 @@ statement. The labels describe syntax only.
 | Observed shape | Label |
 | --- | --- |
 | Column DEFAULT | `column-default` |
-| GENERATED, including identity and stored or virtual columns | `generated-column` |
+| GENERATED or top-level AS (...), including omitted storage modifiers | `generated-column` |
 | Column COLLATE | `collation` |
 | Column ON UPDATE outside a reference action | `on-update` |
 | AUTO_INCREMENT | `auto-increment` |
