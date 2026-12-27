@@ -115,7 +115,7 @@ public static partial class PostgresSchemaMigrationExtractor
                         output[i] = char.IsAscii(input[i]) ? char.ToLowerInvariant(input[i]) : '?';
                 });
 
-                if (TryCreateTable(structural, out var schema, out var table, out var columns, out var constraints, out var hasUnsupportedClauses))
+                if (TryCreateTable(structural, out var schema, out var table, out var columns, out var constraints, out var hasUnsupportedClauses, out var clauseKinds))
                 {
                     fileFacts.Add(Surface(manifest, projection, projection.OperationFactType, file.RelativePath, statement, schema, table, null, "create-table", "migration-operation", engine));
                     fileFacts.Add(Surface(manifest, projection, projection.TableFactType, file.RelativePath, statement, schema, table, null, "create-table", "table", engine));
@@ -123,8 +123,8 @@ public static partial class PostgresSchemaMigrationExtractor
                         fileFacts.Add(Surface(manifest, projection, projection.ColumnFactType, file.RelativePath, statement, schema, table, declaredColumn, "create-table", "column", engine));
                     foreach (var tableConstraint in constraints)
                         fileFacts.Add(ConstraintSurface(manifest, projection, projection.ConstraintFactType, file.RelativePath, statement, schema, table, tableConstraint, "create-table-constraint", "constraint", engine));
-                    if (hasUnsupportedClauses)
-                        fileFacts.Add(Gap(manifest, projection.GapRuleId, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "CreateTableClauseUnsupported", statementHash, engine));
+                    if (hasUnsupportedClauses || clauseKinds.Count > 0)
+                        fileFacts.Add(Gap(manifest, projection.GapRuleId, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "CreateTableClauseUnsupported", statementHash, engine, clauseKinds));
                     else if (columns.Count == 0)
                         fileFacts.Add(Gap(manifest, projection.GapRuleId, file.RelativePath, statement.StartLine, statement.EndLine, statement.Ordinal, "CreateTableColumnsUnavailable", statementHash, engine));
                     Recognized(recognizedStatementHashes, recognizedEngines, statementHash, engine);
@@ -334,12 +334,14 @@ public static partial class PostgresSchemaMigrationExtractor
         out string table,
         out IReadOnlyList<string> columns,
         out IReadOnlyList<ConstraintProjection> constraints,
-        out bool hasUnsupportedClauses)
+        out bool hasUnsupportedClauses,
+        out SortedSet<string> clauseKinds)
     {
         schema = table = string.Empty;
         columns = [];
         constraints = [];
         hasUnsupportedClauses = false;
+        clauseKinds = new(StringComparer.Ordinal);
         var match = CreateTable().Match(sql);
         if (!match.Success) return false;
         schema = match.Groups["schema"].Success ? match.Groups["schema"].Value : string.Empty;
@@ -348,14 +350,19 @@ public static partial class PostgresSchemaMigrationExtractor
         var declaredConstraints = new List<ConstraintProjection>();
         var seenColumns = new HashSet<string>(StringComparer.Ordinal);
         var seenConstraints = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var part in SplitTopLevel(match.Groups["body"].Value))
+        // A greedy final ')' can swallow option lists and invent columns from their commas.
+        var close = ClosingParenthesis(sql, match.Length);
+        if (close < 0 || !ReadTableOptions(sql, close + 1, clauseKinds)) return false;
+        foreach (var part in SplitTopLevel(sql[match.Length..close], includeArrays: true))
         {
             var trimmed = part.Trim();
             var candidate = trimmed.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
             if (SafeIdentifier().IsMatch(candidate) && !ConstraintPrefixes.Contains(candidate, StringComparer.OrdinalIgnoreCase))
             {
                 if (seenColumns.Add(candidate)) declaredColumns.Add(candidate);
-                if (InlineConstraintSignal().IsMatch(trimmed[candidate.Length..]))
+                var definition = trimmed[candidate.Length..];
+                ReadColumnAttributes(definition, clauseKinds);
+                if (InlineConstraintSignal().IsMatch(definition))
                     hasUnsupportedClauses = true;
             }
             else if (TryNamedConstraint(trimmed, out var constraint))
@@ -373,6 +380,81 @@ public static partial class PostgresSchemaMigrationExtractor
         columns = declaredColumns;
         constraints = declaredConstraints;
         return true;
+    }
+
+    // The shared lexer has already masked comments, quoted identifiers and literals.
+    private static int ClosingParenthesis(string text, int afterOpen)
+    {
+        var depth = 1;
+        for (var i = afterOpen; i < text.Length; i++)
+        {
+            if (text[i] == '(') depth++;
+            else if (text[i] == ')' && --depth == 0) return i;
+        }
+        return -1;
+    }
+
+    private static bool ReadTableOptions(string sql, int start, SortedSet<string> kinds)
+    {
+        while (start < sql.Length)
+        {
+            while (start < sql.Length && char.IsWhiteSpace(sql[start])) start++;
+            if (start == sql.Length || (sql[start] == ';' && sql.AsSpan(start + 1).Trim().IsEmpty)) break;
+            var option = TableOption().Match(sql, start);
+            if (!option.Success) return false;
+            var close = ClosingParenthesis(sql, start + option.Length);
+            if (close < 0) return false;
+            kinds.Add(option.Groups["partition"].Success ? "partition-by"
+                : option.Groups["inherits"].Success ? "inherits" : "with-options");
+            start = close + 1;
+        }
+        return true;
+    }
+
+    private static void ReadColumnAttributes(string definition, SortedSet<string> kinds)
+    {
+        // Inspect top-level tokens only. Never copy a value or classify words in expressions.
+        var previous = "";
+        var inReference = false;
+        var arrayDepth = 0;
+        var hasType = false;
+        for (var i = 0; i < definition.Length;)
+        {
+            if (char.IsWhiteSpace(definition[i])) { i++; continue; }
+            if (definition[i] == '[') { arrayDepth++; i++; continue; }
+            if (definition[i] == ']' && arrayDepth > 0) { arrayDepth--; i++; continue; }
+            if (arrayDepth > 0) { i++; continue; }
+            if (definition[i] == '(')
+            {
+                var close = ClosingParenthesis(definition, i + 1);
+                if (close < 0) return;
+                // Shorthand computed columns omit GENERATED and can omit the type
+                // and storage modifier too. Nested CAST(... AS ...) is skipped as a unit.
+                if (previous == "as") kinds.Add("generated-column");
+                i = close + 1;
+                previous = "";
+                continue;
+            }
+            var start = i++;
+            if (char.IsAsciiLetterOrDigit(definition[start]) || definition[start] is '_' or '$')
+                while (i < definition.Length && (char.IsAsciiLetterOrDigit(definition[i]) || definition[i] is '_' or '$')) i++;
+            var token = definition[start..i];
+            // A type or qualified name can itself be spelled like a clause.
+            if (hasType && previous != ".")
+            {
+                switch (token)
+                {
+                    case "references": inReference = true; break;
+                    case "generated": kinds.Add("generated-column"); break;
+                    case "default" when previous is not ("by" or "set"): kinds.Add("column-default"); break;
+                    case "collate": kinds.Add("collation"); break;
+                    case "update" when previous == "on" && !inReference: kinds.Add("on-update"); break;
+                    case "auto_increment": kinds.Add("auto-increment"); break;
+                }
+            }
+            hasType = true;
+            previous = token;
+        }
     }
 
     private static bool TryAlterAddColumn(string sql, out string schema, out string table, out string column)
@@ -585,15 +667,15 @@ public static partial class PostgresSchemaMigrationExtractor
         return false;
     }
 
-    private static IReadOnlyList<string> SplitTopLevel(string value)
+    private static IReadOnlyList<string> SplitTopLevel(string value, bool includeArrays = false)
     {
         var parts = new List<string>();
         var depth = 0;
         var start = 0;
         for (var index = 0; index < value.Length; index++)
         {
-            if (value[index] == '(') depth++;
-            else if (value[index] == ')' && depth > 0) depth--;
+            if (value[index] == '(' || (includeArrays && value[index] == '[')) depth++;
+            else if ((value[index] == ')' || (includeArrays && value[index] == ']')) && depth > 0) depth--;
             else if (value[index] == ',' && depth == 0) { parts.Add(value[start..index]); start = index + 1; }
         }
         if (start < value.Length) parts.Add(value[start..]);
@@ -807,7 +889,8 @@ public static partial class PostgresSchemaMigrationExtractor
         int ordinal,
         string classification,
         string? snippetHash = null,
-        SqlEngineEvidence.Assessment? engine = null)
+        SqlEngineEvidence.Assessment? engine = null,
+        SortedSet<string>? clauseKinds = null)
     {
         var properties = Properties(
             ("classification", classification),
@@ -815,6 +898,7 @@ public static partial class PostgresSchemaMigrationExtractor
             ("coverageLabel", "reduced-static-evidence"),
             // The limitation names the surface the gap belongs to, also when no engine was assessed.
             ("limitations", gapRuleId == RuleIds.DatabaseSqlSchemaMigrationGap ? NeutralLimitation : Limitation));
+        if (clauseKinds is { Count: > 0 }) properties["clauseKinds"] = string.Join(",", clauseKinds);
         return FactFactory.Create(manifest, FactTypes.AnalysisGap, gapRuleId, EvidenceTiers.Tier4Unknown,
             new EvidenceSpan(path, start, end, snippetHash, nameof(PostgresSchemaMigrationExtractor), ScannerVersions.PostgresSchemaMigrationExtractor),
             properties: engine is null
@@ -893,7 +977,8 @@ public static partial class PostgresSchemaMigrationExtractor
     [GeneratedRegex(@"^CREATE\s+(?:UNIQUE\s+)?INDEX\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex CreateIndexPrefix();
     [GeneratedRegex(@"^CREATE\s+TYPE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex CreateEnumPrefix();
     [GeneratedRegex(@"^CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex CreateRoutinePrefix();
-    [GeneratedRegex(@"^CREATE\s+(?:UNLOGGED\s+|TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?<schema>[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>[A-Za-z_][A-Za-z0-9_$]*)\s*\((?<body>.*)\)\s*;?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline)] private static partial Regex CreateTable();
+    [GeneratedRegex(@"^CREATE\s+(?:UNLOGGED\s+|TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?<schema>[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>[A-Za-z_][A-Za-z0-9_$]*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex CreateTable();
+    [GeneratedRegex(@"\G\s*(?:(?<partition>partition\s+by\s+(?:range|list|hash))|(?<inherits>inherits)|with)\s*\(")] private static partial Regex TableOption();
     // Commit to optional keywords. Masked identifiers become "?" and must never
     // cause the matcher to reinterpret COLUMN or IF as the column name.
     [GeneratedRegex(@"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:(?<schema>[A-Za-z_][A-Za-z0-9_$]*)\.)?(?<table>[A-Za-z_][A-Za-z0-9_$]*)\s+ADD\s+(?>(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?)(?!(?:COLUMN|IF|CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE)\s)(?<column>[A-Za-z_][A-Za-z0-9_$]*)\s+(?!(?:NOT|NULL|DEFAULT|GENERATED|CONSTRAINT|PRIMARY|UNIQUE|CHECK|REFERENCES|COLLATE)\b)[A-Za-z_][A-Za-z0-9_$]*(?=\s|[.(\[]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex AlterAddColumn();
