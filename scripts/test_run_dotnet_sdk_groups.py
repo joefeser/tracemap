@@ -26,7 +26,7 @@ class SdkGroupsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(runner.filters(lane))
 
-    def run_pair(self, outcomes, lane="FullyQualifiedName~A"):
+    def run_pair(self, outcomes, lane="FullyQualifiedName~A", *, require_both=False):
         with tempfile.TemporaryDirectory() as temp:
             def run(command, *, cwd):
                 self.assertEqual(Path(__file__).resolve().parents[1], cwd)
@@ -40,11 +40,22 @@ class SdkGroupsTests(unittest.TestCase):
                         f'<TestRun><Results>{rows}</Results><ResultSummary><Counters total="{total}"/></ResultSummary></TestRun>')
                 return subprocess.CompletedProcess(command, code)
 
-            with patch("sys.argv", ["runner", "--filter", lane, "--results-directory", temp]), \
+            flags = ["--require-both"] if require_both else []
+            with patch("sys.argv", ["runner", "--filter", lane, "--results-directory", temp, *flags]), \
                     patch.object(runner.subprocess, "run", side_effect=run):
                 result = runner.main()
             self.assertFalse(outcomes)
             return result, sorted(p.name for p in Path(temp).glob("*.trx"))
+
+    def test_windows_sql_lane_requires_both_hosts(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/sql-database-compatibility.yml"
+        lane, = [line for line in workflow.read_text(encoding="utf-8").splitlines()
+                 if "FullyQualifiedName~SqlDatabaseMatrixTests" in line]
+        self.assertIn("python scripts/run_dotnet_sdk_groups.py --require-both --filter", lane)
+        expression = lane.split('"')[1]
+        for counts, expected in [((265, 28), 0), ((293, 0), 1), ((0, 293), 1)]:
+            self.assertEqual(expected, self.run_pair([(0, n) for n in counts], expression,
+                                                     require_both=True)[0])
 
     def test_empty_is_not_a_weight_receipt_or_a_full_pass(self):
         self.assertEqual((0, ["default.trx"]), self.run_pair([(0, 3), (0, 0)]))

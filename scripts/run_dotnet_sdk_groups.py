@@ -47,6 +47,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--filter", default="", help="filter from select_dotnet_test_lane.py")
     parser.add_argument("--results-directory", type=Path)
+    parser.add_argument("--require-both", action="store_true",
+                        help="fail if a known mixed lane loses either SDK group")
     args = parser.parse_args()
     results = args.results_directory or Path(tempfile.mkdtemp(prefix="tracemap-trx-"))
     results = results.resolve()
@@ -80,7 +82,7 @@ def main():
         if not count:
             # Empty halves are diagnostic only, never weight-generator inputs.
             receipt.rename(empty)
-            if not args.filter:
+            if not args.filter or args.require_both:
                 failed = True
     print(f"SDK groups: {total} cases in successful hosts; receipts: {results}")
     return 1 if failed or not total else 0
