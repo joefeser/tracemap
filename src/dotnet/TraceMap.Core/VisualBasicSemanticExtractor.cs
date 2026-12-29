@@ -134,7 +134,7 @@ public static partial class VisualBasicSemanticExtractor
                 ProtectedSourceSpans: []);
         }
 
-        if (!MsBuildRuntimeRegistration.TryRegister(out var registrationError))
+        if (!MsBuildRuntimeRegistration.TryRegister(repoPath, out var registrationError))
         {
             gaps.Add(CreateGap(
                 ".",

@@ -360,7 +360,7 @@ public sealed class MsBuildBinlogExtractorTests
 
     private static void PrepareBinlog(string path, string repo, bool succeeded, bool includeOutsideRoot, int extraMessages)
     {
-        Assert.True(MsBuildRuntimeRegistration.TryRegister(out var error), error);
+        Assert.True(MsBuildRuntimeRegistration.TryRegister(repo, out var error), error);
         WriteBinlog(path, repo, succeeded, includeOutsideRoot, extraMessages);
     }
 

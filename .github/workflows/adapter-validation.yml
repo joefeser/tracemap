@@ -59,6 +59,7 @@ jobs:
         run: |
           python3 scripts/test_select_dotnet_test_lane.py
           python3 scripts/test_generate_dotnet_test_class_weights.py
+          python3 scripts/test_run_dotnet_sdk_groups.py
           touch "$RUNNER_TEMP/changed-paths.txt"
           python3 scripts/select_dotnet_test_lane.py --event "$EVENT_NAME" --github-output "$GITHUB_OUTPUT" \
             < "$RUNNER_TEMP/changed-paths.txt" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -92,17 +93,10 @@ jobs:
       - name: Build and test (${{ needs.select.outputs.lane }} lane, ${{ matrix.name }})
         env:
           LANE_FILTER: ${{ matrix.filter }}
-          TRX_LOGGER: trx;LogFileName=${{ matrix.name }}.trx
-          TRX_DIR: ${{ runner.temp }}/trx
+          TRX_DIR: ${{ runner.temp }}/trx-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}
         run: |
           dotnet build src/dotnet/TraceMap.sln
-          if [ -n "$LANE_FILTER" ]; then
-            echo "shard filter: --filter \"$LANE_FILTER\""
-            dotnet test src/dotnet/TraceMap.sln --no-build --filter "$LANE_FILTER" \
-              --logger "$TRX_LOGGER" --results-directory "$TRX_DIR"
-          else
-            dotnet test src/dotnet/TraceMap.sln --no-build --logger "$TRX_LOGGER" --results-directory "$TRX_DIR"
-          fi
+          python3 scripts/run_dotnet_sdk_groups.py --filter "$LANE_FILTER" --results-directory "$TRX_DIR"
       # Every hosted shard leaves its trx, so the weights table can be regenerated from the
       # runner class that actually executes the shards: download the dotnet-trx-* artifacts
       # of a full-lane run and pass them all to scripts/generate_dotnet_test_class_weights.py.
@@ -112,7 +106,9 @@ jobs:
         if: always() && matrix.trx != ''
         with:
           name: ${{ matrix.trx }}
-          path: ${{ runner.temp }}/trx/*.trx
+          path: |
+            ${{ runner.temp }}/trx-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}/*.trx
+            ${{ runner.temp }}/trx-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}/*.empty
           if-no-files-found: warn
           retention-days: 30
       # Exactly one shard (the catch-all, which every lane keeps) produces the artifact the

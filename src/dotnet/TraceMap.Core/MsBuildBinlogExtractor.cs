@@ -83,7 +83,7 @@ public static partial class MsBuildBinlogExtractor
 
         var root = Path.GetFullPath(repoPath);
         var runtimeAvailable = runtimeAvailableOverride
-            ?? MsBuildRuntimeRegistration.TryRegister(out _);
+            ?? MsBuildRuntimeRegistration.TryRegister(root, out _);
         var facts = new List<CodeFact>();
         var inputPaths = new HashSet<string>(PathComparer());
         var invalidPathCount = 0;

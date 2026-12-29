@@ -202,7 +202,7 @@ public static class CSharpSemanticExtractor
             return new SemanticExtractionResult(facts, gaps, Attempted: false, ReducedCoverage: false, AnalyzedFiles: analyzedFiles);
         }
 
-        if (!TryRegisterMsBuild(gaps, progress))
+        if (!TryRegisterMsBuild(repoPath, gaps, progress))
         {
             return new SemanticExtractionResult(facts, gaps, Attempted: true, ReducedCoverage: true, AnalyzedFiles: analyzedFiles);
         }
@@ -430,10 +430,10 @@ public static class CSharpSemanticExtractor
             .ToArray();
     }
 
-    private static bool TryRegisterMsBuild(List<SemanticFactCandidate> gaps, ScanProgressReporter? progress)
+    private static bool TryRegisterMsBuild(string repoPath, List<SemanticFactCandidate> gaps, ScanProgressReporter? progress)
     {
         progress?.StartStage(ScanProgressReporter.ScanOperation, ScanProgressStages.MsBuildRegistration);
-        if (MsBuildRuntimeRegistration.TryRegister(out var error))
+        if (MsBuildRuntimeRegistration.TryRegister(repoPath, out var error))
         {
             progress?.FinishStage(ScanProgressReporter.ScanOperation, ScanProgressStages.MsBuildRegistration, "completed");
             return true;

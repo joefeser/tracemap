@@ -160,6 +160,7 @@ public sealed class SqlDatabaseMatrixTests
     }
 }
 
+[Trait("SdkGroup", "SqlMatrix")]
 public sealed class SqlDatabaseMatrixTestsNet20
 {
     public static IEnumerable<object[]> Cells() => SqlDatabaseMatrixCells.CellsFor("net20");
@@ -170,6 +171,7 @@ public sealed class SqlDatabaseMatrixTestsNet20
         SqlDatabaseMatrixCells.PublicOverloadsSurviveEveryApplicableModeAndRetainedReport(tfm, language);
 }
 
+[Trait("SdkGroup", "SqlMatrix")]
 public sealed class SqlDatabaseMatrixTestsNet35
 {
     public static IEnumerable<object[]> Cells() => SqlDatabaseMatrixCells.CellsFor("net35");
@@ -180,6 +182,7 @@ public sealed class SqlDatabaseMatrixTestsNet35
         SqlDatabaseMatrixCells.PublicOverloadsSurviveEveryApplicableModeAndRetainedReport(tfm, language);
 }
 
+[Trait("SdkGroup", "SqlMatrix")]
 public sealed class SqlDatabaseMatrixTestsNet40
 {
     public static IEnumerable<object[]> Cells() => SqlDatabaseMatrixCells.CellsFor("net40");
@@ -190,6 +193,7 @@ public sealed class SqlDatabaseMatrixTestsNet40
         SqlDatabaseMatrixCells.PublicOverloadsSurviveEveryApplicableModeAndRetainedReport(tfm, language);
 }
 
+[Trait("SdkGroup", "SqlMatrix")]
 public sealed class SqlDatabaseMatrixTestsNet45
 {
     public static IEnumerable<object[]> Cells() => SqlDatabaseMatrixCells.CellsFor("net45");
@@ -200,6 +204,7 @@ public sealed class SqlDatabaseMatrixTestsNet45
         SqlDatabaseMatrixCells.PublicOverloadsSurviveEveryApplicableModeAndRetainedReport(tfm, language);
 }
 
+[Trait("SdkGroup", "SqlMatrix")]
 public sealed class SqlDatabaseMatrixTestsNet452
 {
     public static IEnumerable<object[]> Cells() => SqlDatabaseMatrixCells.CellsFor("net452");
@@ -210,6 +215,7 @@ public sealed class SqlDatabaseMatrixTestsNet452
         SqlDatabaseMatrixCells.PublicOverloadsSurviveEveryApplicableModeAndRetainedReport(tfm, language);
 }
 
+[Trait("SdkGroup", "SqlMatrix")]
 public sealed class SqlDatabaseMatrixTestsNet472
 {
     public static IEnumerable<object[]> Cells() => SqlDatabaseMatrixCells.CellsFor("net472");
@@ -220,6 +226,7 @@ public sealed class SqlDatabaseMatrixTestsNet472
         SqlDatabaseMatrixCells.PublicOverloadsSurviveEveryApplicableModeAndRetainedReport(tfm, language);
 }
 
+[Trait("SdkGroup", "SqlMatrix")]
 public sealed class SqlDatabaseMatrixTestsNet48
 {
     public static IEnumerable<object[]> Cells() => SqlDatabaseMatrixCells.CellsFor("net48");
@@ -230,6 +237,7 @@ public sealed class SqlDatabaseMatrixTestsNet48
         SqlDatabaseMatrixCells.PublicOverloadsSurviveEveryApplicableModeAndRetainedReport(tfm, language);
 }
 
+[Trait("SdkGroup", "SqlMatrix")]
 public sealed class SqlDatabaseMatrixTestsNet100
 {
     public static IEnumerable<object[]> Cells() => SqlDatabaseMatrixCells.CellsFor("net10.0");

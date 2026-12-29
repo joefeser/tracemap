@@ -6,30 +6,42 @@ internal static class MsBuildRuntimeRegistration
 {
     private static readonly object RegistrationLock = new();
 
-    public static bool TryRegister(out string? error)
+    private static string? registeredPath;
+
+    public static bool TryRegister(string repoPath, out string? error)
     {
         lock (RegistrationLock)
         {
-            if (MSBuildLocator.IsRegistered)
-            {
-                error = null;
-                return true;
-            }
-
             try
             {
-                MSBuildLocator.RegisterDefaults();
+                // SDK selection follows the scan root, but registration is process-wide.
+                var instance = MSBuildLocator.QueryVisualStudioInstances(new VisualStudioInstanceQueryOptions
+                {
+                    DiscoveryTypes = DiscoveryType.DotNetSdk,
+                    WorkingDirectory = Path.GetFullPath(repoPath)
+                }).FirstOrDefault();
+                if (instance is null)
+                {
+                    error = "No compatible SDK was found for the scan root.";
+                    return false;
+                }
+
+                if (!MSBuildLocator.IsRegistered)
+                {
+                    MSBuildLocator.RegisterInstance(instance);
+                    registeredPath = instance.MSBuildPath;
+                }
+                else if (!string.Equals(registeredPath, instance.MSBuildPath,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                {
+                    error = "The registered MSBuild runtime cannot be verified for this scan root. Use a separate process.";
+                    return false;
+                }
                 error = null;
                 return true;
             }
             catch (Exception exception) when (exception is InvalidOperationException or FileNotFoundException)
             {
-                if (MSBuildLocator.IsRegistered)
-                {
-                    error = null;
-                    return true;
-                }
-
                 error = exception.Message;
                 return false;
             }

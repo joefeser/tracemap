@@ -8,6 +8,7 @@ namespace TraceMap.Tests;
 
 public sealed class SqlWrapperRouteTests
 {
+    [Trait("SdkGroup", "SqlMatrix")]
     [Theory]
     [InlineData("Direct", true, "none")]
     [InlineData("LocalWithFinally", true, "none")]
