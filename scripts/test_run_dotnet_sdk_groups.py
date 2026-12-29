@@ -30,6 +30,8 @@ class SdkGroupsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             def run(command, *, cwd):
                 self.assertEqual(Path(__file__).resolve().parents[1], cwd)
+                self.assertEqual(["dotnet", "test", "src/dotnet/TraceMap.sln", "--no-build"],
+                                 command[:4])
                 code, total = outcomes.pop(0)
                 name = command[command.index("--logger") + 1].split("=")[1]
                 if isinstance(total, str):

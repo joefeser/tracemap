@@ -24,7 +24,12 @@ class SqlOracleGuards(unittest.TestCase):
         self.assertIsNotNone(setup)
         self.assertIn('            '+sdk['version']+'\n',setup.group())
         self.assertIn('working-directory: samples/sql-database-matrix\n        run: dotnet --version',dotnet_job)
-        self.assertIn('dotnet test src/dotnet/TraceMap.sln --no-build',dotnet_job)
+        self.assertIn('            10.0.x\n',setup.group())
+        # The runner owns --no-build. A direct solution test mixes SDKs in one host.
+        self.assertRegex(dotnet_job, r'(?m)^          dotnet build src/dotnet/TraceMap\.sln\n'
+                                     r'          python3 scripts/run_dotnet_sdk_groups\.py '
+                                     r'--filter "\$LANE_FILTER" --results-directory "\$TRX_DIR"$')
+        self.assertNotRegex(dotnet_job,r'(?m)^\s*dotnet test\b')
         self.assertLess(dotnet_job.index('run: dotnet --version'),dotnet_job.index('dotnet build'))
 
     def test_optimized_validation_refuses_before_scanning(self):
