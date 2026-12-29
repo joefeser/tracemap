@@ -5,6 +5,7 @@ namespace TraceMap.Tests;
 
 public sealed class DatabaseCommandStateTests
 {
+    [Trait("SdkGroup", "SqlMatrix")]
     [Theory]
     [InlineData("csharp")]
     [InlineData("vb")]

@@ -2,9 +2,9 @@ name: SQL database public compatibility
 on:
   push:
     branches: [dev, main, codex/sql-database-matrix-864]
-    paths: ['.gitattributes', 'scripts/sqlserver-*-evidence/**', 'samples/sqlserver-*-evidence/**', 'scripts/dnn-sql-validation/**', 'src/dotnet/**', 'samples/sql-database-matrix/**', 'samples/*migration*/**', 'samples/projectless-sql-parameter-association/**', 'scripts/diagnostics/SqlReferenceMatrix/**', 'scripts/diagnostics/RecoverSqlCommandText/**', 'scripts/validation/*sql*', 'scripts/sql-wrapper-report.py', 'scripts/validate-adapter-artifacts.py', 'scripts/test_validate_adapter_artifacts.py', 'rules/**', 'prompts/*sql*', 'prompts/accept-integrated-migration-report.md', 'prompts/plan-backend-api-extraction.md', 'docs/validation/SQL_DATABASE_MATRIX.md', 'docs/validation/MIGRATION_REGRESSION_COVERAGE.md', '.github/workflows/sql-database-compatibility.yml']
+    paths: ['.gitattributes', 'scripts/sqlserver-*-evidence/**', 'samples/sqlserver-*-evidence/**', 'scripts/dnn-sql-validation/**', 'src/dotnet/**', 'samples/sql-database-matrix/**', 'samples/*migration*/**', 'samples/projectless-sql-parameter-association/**', 'scripts/diagnostics/SqlReferenceMatrix/**', 'scripts/diagnostics/RecoverSqlCommandText/**', 'scripts/validation/*sql*', 'scripts/run_dotnet_sdk_groups.py', 'scripts/test_run_dotnet_sdk_groups.py', 'scripts/sql-wrapper-report.py', 'scripts/validate-adapter-artifacts.py', 'scripts/test_validate_adapter_artifacts.py', 'rules/**', 'prompts/*sql*', 'prompts/accept-integrated-migration-report.md', 'prompts/plan-backend-api-extraction.md', 'docs/validation/SQL_DATABASE_MATRIX.md', 'docs/validation/MIGRATION_REGRESSION_COVERAGE.md', '.github/workflows/sql-database-compatibility.yml']
   pull_request:
-    paths: ['.gitattributes', 'scripts/sqlserver-*-evidence/**', 'samples/sqlserver-*-evidence/**', 'scripts/dnn-sql-validation/**', 'src/dotnet/**', 'samples/sql-database-matrix/**', 'samples/*migration*/**', 'samples/projectless-sql-parameter-association/**', 'scripts/diagnostics/SqlReferenceMatrix/**', 'scripts/diagnostics/RecoverSqlCommandText/**', 'scripts/validation/*sql*', 'scripts/sql-wrapper-report.py', 'scripts/validate-adapter-artifacts.py', 'scripts/test_validate_adapter_artifacts.py', 'rules/**', 'prompts/*sql*', 'prompts/accept-integrated-migration-report.md', 'prompts/plan-backend-api-extraction.md', 'docs/validation/SQL_DATABASE_MATRIX.md', 'docs/validation/MIGRATION_REGRESSION_COVERAGE.md', '.github/workflows/sql-database-compatibility.yml']
+    paths: ['.gitattributes', 'scripts/sqlserver-*-evidence/**', 'samples/sqlserver-*-evidence/**', 'scripts/dnn-sql-validation/**', 'src/dotnet/**', 'samples/sql-database-matrix/**', 'samples/*migration*/**', 'samples/projectless-sql-parameter-association/**', 'scripts/diagnostics/SqlReferenceMatrix/**', 'scripts/diagnostics/RecoverSqlCommandText/**', 'scripts/validation/*sql*', 'scripts/run_dotnet_sdk_groups.py', 'scripts/test_run_dotnet_sdk_groups.py', 'scripts/sql-wrapper-report.py', 'scripts/validate-adapter-artifacts.py', 'scripts/test_validate_adapter_artifacts.py', 'rules/**', 'prompts/*sql*', 'prompts/accept-integrated-migration-report.md', 'prompts/plan-backend-api-extraction.md', 'docs/validation/SQL_DATABASE_MATRIX.md', 'docs/validation/MIGRATION_REGRESSION_COVERAGE.md', '.github/workflows/sql-database-compatibility.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,12 +22,19 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: 10.0.302
+          dotnet-version: |
+            10.0.302
+            10.0.x
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
-      - name: Compile public fixtures and validate each source, IL and report case
-        run: dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj --filter "FullyQualifiedName~ProjectlessParameterCandidateTests|FullyQualifiedName~SqlDatabaseMatrixTests|FullyQualifiedName~SqlWrapperRouteTests|FullyQualifiedName~ProjectlessSqlReportingTests|FullyQualifiedName~DatabaseCommandStateTests|FullyQualifiedName~GroupedCompiledPathHandoffTests|FullyQualifiedName~BackendExtractionSampleTests|FullyQualifiedName~VisualBasicExternalBoundaryTests|FullyQualifiedName~VisualBasicDataBoundaryTests|FullyQualifiedName~FrameworkSignatureCandidateTests" -warnaserror
+      - name: Build public fixtures and check SDK partition guards
+        run: |
+          python scripts/test_run_dotnet_sdk_groups.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build src/dotnet/TraceMap.sln -warnaserror
+      - name: Validate each source, IL and report case in isolated SDK hosts
+        run: python scripts/run_dotnet_sdk_groups.py --require-both --filter "FullyQualifiedName~ProjectlessParameterCandidateTests|FullyQualifiedName~SqlDatabaseMatrixTests|FullyQualifiedName~SqlWrapperRouteTests|FullyQualifiedName~ProjectlessSqlReportingTests|FullyQualifiedName~DatabaseCommandStateTests|FullyQualifiedName~GroupedCompiledPathHandoffTests|FullyQualifiedName~BackendExtractionSampleTests|FullyQualifiedName~VisualBasicExternalBoundaryTests|FullyQualifiedName~VisualBasicDataBoundaryTests|FullyQualifiedName~FrameworkSignatureCandidateTests"
       - name: Independent named oracle mutation guards
         run: python scripts/validation/test_sql_matrix_expectations.py
       - name: Independent public acceptance per-case guards

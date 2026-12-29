@@ -62,6 +62,8 @@ FULL_SUITE_PREFIXES: tuple[str, ...] = (
     "src/dotnet/TraceMap.Reduction/",
     "rules/",
     "scripts/select_dotnet_test_lane.py",
+    "scripts/run_dotnet_sdk_groups.py",
+    "scripts/test_run_dotnet_sdk_groups.py",
     "scripts/test_select_dotnet_test_lane.py",
     "scripts/dotnet-test-class-weights.json",
     "scripts/generate_dotnet_test_class_weights.py",

@@ -587,8 +587,8 @@ Run these before opening or updating a PR that changes scanner behavior:
 The build must not introduce compiler or analyzer warnings. Resolve warnings before pushing the PR; narrowly suppress a proven tool false positive only at the affected call and protect the intended behavior with a test.
 
 ```bash
-dotnet build src/dotnet/TraceMap.sln
-dotnet test src/dotnet/TraceMap.sln
+dotnet build src/dotnet/TraceMap.sln -c Debug -warnaserror
+python3 scripts/run_dotnet_sdk_groups.py
 npm run check --prefix src/typescript
 JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home gradle -p src/jvm test
 python3 -m venv /tmp/tracemap-python-venv
@@ -598,6 +598,28 @@ PYTHON_BIN=/tmp/tracemap-python-venv/bin/python ./scripts/smoke-python-endpoints
 python3 scripts/test_validate_adapter_artifacts.py
 ./scripts/check-private-paths.sh
 ```
+
+### SDK isolation
+
+Install both the current .NET 10 SDK and the exact version in
+`samples/sql-database-matrix/global.json`, including targeting packs. Verify
+`dotnet --version` from that directory. MSBuild registration lasts for the
+process. Running all tests in one host can therefore make the first semantic
+scan choose the wrong toolset for later cases. Do not relax the fixture pin.
+
+The runner above starts two test hosts per shard, including the unfiltered
+local run. Mark a test that loads a project under the pinned SQL tree with
+`[Trait("SdkGroup", "SqlMatrix")]` at method or whole-class scope. Leave
+unrelated methods unmarked. Do not mix projects requiring different SDKs
+within a single test. Compiled-only and projectless inputs do not by
+themselves require the SQL SDK. New unmarked classes still run by default.
+
+For the minimal collision use
+`python3 scripts/run_dotnet_sdk_groups.py --filter 'FullyQualifiedName~MsBuildRuntimeRegistrationTests|FullyQualifiedName~SqlDatabaseMatrixTestsNet45.'`.
+Expect one default case and two pinned cases. The selector's OR arms are
+each intersected with the group predicate. Use a fresh results directory:
+`default.trx` and `sql.trx` are siblings for one shard, not separate shards.
+An empty filtered half is diagnostic only (`.empty`); an empty selection fails.
 
 ## WITS-reviewed merges
 

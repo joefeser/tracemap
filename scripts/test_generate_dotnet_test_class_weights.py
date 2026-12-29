@@ -115,6 +115,32 @@ class GenerateDotnetTestClassWeightsTests(unittest.TestCase):
                 GENERATOR.project_trx(self.write_trx(Path(temp), doctype))
         self.assertIn("document type declaration", str(refused.exception))
 
+    def test_sdk_hosts_may_split_methods_but_not_duplicate_them_or_span_shards(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            first, second = root / "default.trx", root / "sql.trx"
+            first.write_text(TRX, encoding="utf-8")
+            other = TRX.replace('<TestMethod className="TraceMap.Tests.Alpha" name="One"',
+                                '<TestMethod className="TraceMap.Tests.Alpha" name="Other"')
+            other = other.replace("TraceMap.Tests.Beta", "TraceMap.Tests.Gamma")
+            second.write_text(other, encoding="utf-8")
+            classes, run = GENERATOR.project_trx_files([second, first])
+            self.assertEqual({"seconds": 3.0, "tests": 2}, classes["TraceMap.Tests.Alpha"])
+            self.assertEqual(8, run["total"])
+            (root / "another").mkdir()
+            self.assertEqual((classes, run), GENERATOR.project_trx_files([first, root / "another/../sql.trx"]))
+            first.write_text(TRX.replace('name="One"', 'name="One(x: 1)"'), encoding="utf-8")
+            second.write_text(other.replace('name="Other"', 'name="One(x: 2)"'), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "overlap"):
+                GENERATOR.project_trx_files([first, second])
+            first.write_text(TRX, encoding="utf-8")
+            moved = root / "another/sql.trx"
+            moved.write_text(other, encoding="utf-8")
+            second.write_text(TRX, encoding="utf-8")
+            for duplicate in (moved, second):
+                with self.assertRaisesRegex(ValueError, "overlap"):
+                    GENERATOR.project_trx_files([first, duplicate])
+
     def test_shard_trx_files_merge_into_one_run(self) -> None:
         second = (TRX.replace("TraceMap.Tests.Alpha", "TraceMap.Tests.Gamma")
                   .replace("TraceMap.Tests.Beta", "TraceMap.Tests.Delta")

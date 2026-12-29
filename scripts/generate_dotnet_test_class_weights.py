@@ -59,7 +59,8 @@ def _tag(name: str) -> str:
     return f"{{{TRX_NAMESPACE}}}{name}"
 
 
-def project_trx(trx_path: Path) -> tuple[dict[str, dict[str, float | int]], dict[str, object]]:
+def project_trx(trx_path: Path, *, methods: dict[str, set[str]] | None = None
+                ) -> tuple[dict[str, dict[str, float | int]], dict[str, object]]:
     """Return (class map, run facts) from a trx; the class map is the bounded input."""
     data = trx_path.read_bytes()
     # A trx carries no DTD. Refusing one closes the external-entity and entity-expansion
@@ -74,6 +75,10 @@ def project_trx(trx_path: Path) -> tuple[dict[str, dict[str, float | int]], dict
         if method is None or not test_id or not method.get("className"):
             raise ValueError(f"trx UnitTest without a TestMethod className: {unit_test.attrib}")
         class_of[test_id] = method.get("className", "")
+        if methods is not None:
+            # Some receipts may include theory arguments; they do not
+            # establish a distinct method eligible for a second host.
+            methods.setdefault(class_of[test_id], set()).add(method.get("name", "").partition("(")[0].strip())
     seconds: dict[str, float] = {}
     tests: dict[str, int] = {}
     for result in root.iter(_tag("UnitTestResult")):
@@ -100,17 +105,28 @@ def project_trx(trx_path: Path) -> tuple[dict[str, dict[str, float | int]], dict
 def project_trx_files(trx_paths: list[Path]) -> tuple[dict[str, dict[str, float | int]], dict[str, object]]:
     """Merge the trx files of one run — the shards of a hosted run, or a single full run.
 
-    Shards partition the suite by class, so a class appearing in two files means the
-    shards overlapped; that is refused rather than summed.
+    Shards partition by class. Only sibling SDK hosts within the same shard
+    can split a class, and never a method (including its theory rows).
     """
     classes: dict[str, dict[str, float | int]] = {}
     run: dict[str, object] = {"started": None, "finished": None, **{key: 0 for key in COUNTERS}}
+    owners: dict[str, tuple[Path, set[str]]] = {}
     for trx_path in trx_paths:
-        file_classes, file_run = project_trx(trx_path)
-        overlap = sorted(set(classes) & set(file_classes))
-        if overlap:
-            raise ValueError(f"{trx_path.name}: {overlap[0]} already appears in another trx; the shards overlap")
-        classes.update(file_classes)
+        trx_path = trx_path.resolve()
+        methods: dict[str, set[str]] = {}
+        file_classes, file_run = project_trx(trx_path, methods=methods)
+        for name, stats in file_classes.items():
+            if name in owners:
+                prior, seen = owners[name]
+                if (prior.parent != trx_path.parent or {prior.name, trx_path.name} != {"default.trx", "sql.trx"}
+                        or "" in seen | methods[name] or seen & methods[name]):
+                    raise ValueError(f"{trx_path.name}: {name} already appears in another trx; the shards overlap")
+                classes[name]["seconds"] = round(classes[name]["seconds"] + stats["seconds"], 3)
+                classes[name]["tests"] += stats["tests"]
+                seen.update(methods[name])
+            else:
+                owners[name] = (trx_path, methods[name])
+                classes[name] = stats
         for key, pick in (("started", min), ("finished", max)):
             values = [value for value in (run[key], file_run[key]) if value is not None]
             run[key] = pick(values) if values else None  # type: ignore[type-var]
