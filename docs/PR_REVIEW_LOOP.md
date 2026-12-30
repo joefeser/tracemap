@@ -17,44 +17,24 @@ Codex freshness recovery allows at most six fix cycles. These limits do not incr
 review-request or local-fallback spend ceilings. Checks, threads, findings, merge state,
 risky-file gates and main/release promotion policy remain unchanged.
 
-After `FRESH_REVIEW_FIX_CYCLE_CEILING_REACHED`, the trusted lane may use the
-configured `claude-local` reviewer as a bounded fallback. This is a read-only
-Claude Opus 4.8 review whose artifact must prove the exact head, actual model,
-complete coverage, and a mutation-free worktree. Only `joefeser` may admit the
-result as an `owner_authorized_receipt` in the `trustedCodeReview` quorum. The
-receipt does not bypass checks, unresolved threads, findings, merge state,
-risky-file gates, or branch policy, and it cannot replace a hosted reviewer
-that never returned at least once.
-
-The fallback is bounded to two durable attempts and two fix cycles. Each
-provider invocation has a 30-minute timeout and a $4 ceiling, so the aggregate
-authorized spend is at most $8. A finding-bearing receipt follows the ordinary
-patch/disposition workflow; a changed head requires a new exact-head receipt.
+Direct Claude and its automatic local fallback are disabled. A typed reviewer
+ceiling requires a human decision. A PR cannot authorize its own fallback from
+head-only configuration. The owner must authorize an eligible reviewer on the
+trusted target before automatic execution is available.
 `main` remains human-mediated even when ACK returns `merge_ready`.
-
-This policy is authorized only when the same effective fallback contract is
-already present at the same lane path on the trusted target base. A PR cannot
-authorize its own fallback from head-only configuration. Therefore the first
-lane-authorization PR must be reviewed and merged manually before later PRs
-can use the fallback.
 
 Operational boundaries:
 
 - Codex review requests are policy-controlled and bounded.
 - Qodo is retired and disabled. Do not request or await it.
 - Baz re-reviews automatically after pushes; no manual trigger is sent.
-- Automatic local review is Claude-only, read-only, exact-head, and available
-  only after the configured Codex freshness ceiling.
-- During a typed hosted-review failure or non-return, Joe may explicitly invoke
-  the same trusted-base fallback with `--owner-authorized-local-review`; this
-  flag does not retag Codex or Qodo.
 - `main`, `master`, and `release/**` are not overnight auto-merge targets.
 - `dev`, `integration/**`, and `feature/**` may be owner-override eligible only
   when the mechanical gates are clean.
 - Merge-commit readback is the default; squash merge requires separate owner
   approval.
 
-The trusted Baz batch, bounded Codex recovery, and local-review fallback require
+The trusted Baz batch and bounded Codex recovery require
 verified capabilities. This example uses immutable Agent Control Kit `v0.5.6`
 at `d8a78c7e4a1c7157e64f8bfdb19946e1e18dec28`. Before a loop, verify the exact
 checkout, stable identity, release receipt, and consumer lane. The lane requires
