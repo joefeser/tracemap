@@ -23,10 +23,8 @@ lane:
     packet payload. Codex and the trusted exact-head Baz review must settle
     before agents process partial review findings. Qodo is retired and disabled;
     ACK observes Baz reviews without requesting them. Stale reviews cannot manufacture merge
-    readiness. After the bounded Codex freshness cycle is exhausted, ACK may
-    run the configured read-only Claude Opus reviewer and admit only its
-    exact-head owner-authorized receipt. Bounded timeouts produce typed
-    human-decision evidence instead of endless retags.
+    readiness. Direct Claude and its automatic fallback are disabled.
+    Bounded timeouts produce typed human-decision evidence.
 
 # agent-control lane config key; not an inter-agent coordination packet payload.
 prLoopPacket:
@@ -67,7 +65,7 @@ prLoopPacket:
   # manually before ACK can use it. Head-only policy cannot authorize itself.
   localReviewers:
     claude-local:
-      enabled: true
+      enabled: false
       provider: claude-code
       authority: owner_authorized_receipt
       requirement: try
@@ -85,10 +83,9 @@ prLoopPacket:
       maxBudgetUsd: 4
       allowDirty: false
   localReviewFallback:
-    enabled: true
+    enabled: false
     trigger: fresh_review_fix_cycle_ceiling
     reviewer: claude-local
-    # Two durable attempts at $4 each bound aggregate authorized spend to $8.
     maxAttempts: 2
     maxFixCycles: 2
     postTerminalComment: true
