@@ -1300,3 +1300,91 @@ def test_fx14b_split_settings_import_only_comprehension_lambda_and_setup_py_owne
         g.evidence.file_path == "apps/setup_only/sql/001.sql.tracemap-sql-ownership.json"
         for g in gaps
     )
+
+
+def test_fx14b_wildcard_only_split_settings_and_dynamic_namespace_mutations_fail_closed(tmp_path: Path) -> None:
+    """PR #1063 pass-3 regression: wildcard-only split settings and dynamic namespace mutations fail closed."""
+    repo = _init_repo(
+        tmp_path,
+        "fx14b-pass3-wildcard-ns",
+        {
+            # 1. Wildcard-only split-settings override: settings/base.py literal + settings/prod.py wildcard imports
+            "apps/split_wildcard/pyproject.toml": '[project]\nname = "split-wildcard"\nversion = "1.0.0"\n',
+            "apps/split_wildcard/settings/base.py": 'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n',
+            "apps/split_wildcard/settings/prod.py": (
+                "from .base import *\n"
+                "from deployment_settings import *\n"
+            ),
+            "apps/split_wildcard/sql/001.sql": "CREATE TABLE t1 (id INT);\n",
+            "apps/split_wildcard/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 2. Trailing globals().update(...) in settings.py
+            "apps/globals_update/pyproject.toml": '[project]\nname = "globals-update"\nversion = "1.0.0"\n',
+            "apps/globals_update/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "globals().update(load_prod_settings())\n"
+            ),
+            # 3. Trailing exec(...) in settings.py
+            "apps/exec_override/pyproject.toml": '[project]\nname = "exec-override"\nversion = "1.0.0"\n',
+            "apps/exec_override/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                'exec("DATABASES = {}")\n'
+            ),
+            # 4. Dynamic namespace write in split-settings prod.py without naming DATABASES
+            "apps/split_exec/pyproject.toml": '[project]\nname = "split-exec"\nversion = "1.0.0"\n',
+            "apps/split_exec/settings/base.py": 'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n',
+            "apps/split_exec/settings/prod.py": "globals().update(load_overrides())\n",
+            "apps/split_exec/sql/001.sql": "CREATE TABLE t2 (id INT);\n",
+            "apps/split_exec/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 5. Negative control: ordinary non-settings module with wildcard import stays PythonSource!
+            "apps/normal_star/pyproject.toml": '[project]\nname = "normal-star"\nversion = "1.0.0"\n',
+            "apps/normal_star/helpers.py": "from .utils import *\n\ndef run():\n    return 1\n",
+            # 6. Negative control: Pydantic settings.py without DATABASES, wildcard, or dynamic ns stays PythonSource!
+            "apps/pydantic_settings/pyproject.toml": '[project]\nname = "pydantic-settings"\nversion = "1.0.0"\n',
+            "apps/pydantic_settings/settings.py": (
+                "from pydantic import BaseModel\n\n"
+                "class AppSettings(BaseModel):\n"
+                "    debug: bool = False\n"
+            ),
+        },
+    )
+
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    resources = {r.evidence.file_path: r for r in _sql_resources(facts)}
+    gaps = _db_gaps(facts)
+
+    # 1. Wildcard-only split-settings prod.py emits gap and makes module unresolved!
+    assert any(
+        g.evidence.file_path == "apps/split_wildcard/settings/prod.py"
+        and g.properties.get("gapKind") == "dynamic-database-setting"
+        for g in gaps
+    )
+    r1 = resources["apps/split_wildcard/sql/001.sql"]
+    assert r1.evidence_tier == EvidenceTiers.TIER4
+    assert r1.properties["configuredSettingStatus"] == "ambiguous"
+    assert r1.properties["resolvedProviderFamily"] == "unknown"
+    assert r1.properties["resolvedProviderBasis"] == "conflicting-inference"
+
+    # 2, 3. Trailing globals().update / exec fail closed with zero DatabaseSettingDeclared!
+    for mod in ("apps/globals_update", "apps/exec_override"):
+        assert not any(s.properties["module"] == mod for s in _db_settings(facts)), f"unexpected setting for {mod}"
+        assert any(
+            g.properties.get("module") == mod and g.properties.get("gapKind") == "dynamic-database-setting"
+            for g in gaps
+        ), f"expected dynamic gap for {mod}"
+
+    # 4. Split-settings prod.py with globals().update makes module unresolved!
+    r2 = resources["apps/split_exec/sql/001.sql"]
+    assert r2.evidence_tier == EvidenceTiers.TIER4
+    assert r2.properties["configuredSettingStatus"] == "ambiguous"
+    assert r2.properties["resolvedProviderFamily"] == "unknown"
+
+    # 5, 6. Negative controls remain PythonSource with full AST facts and zero DB gaps!
+    for path_rel in ("apps/normal_star/helpers.py", "apps/pydantic_settings/settings.py"):
+        inv = next(f for f in facts if f.fact_type == FactTypes.FILE_INVENTORIED and f.evidence.file_path == path_rel)
+        assert inv.properties["kind"] == "PythonSource"
+    assert any(f.fact_type == FactTypes.METHOD_DECLARED and f.contract_element == "run" for f in facts)
+    assert any(f.fact_type == FactTypes.TYPE_DECLARED and f.contract_element == "AppSettings" for f in facts)

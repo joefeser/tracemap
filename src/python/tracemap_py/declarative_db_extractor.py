@@ -239,11 +239,12 @@ def is_django_settings_filename(relative_path: str) -> bool:
 
 def is_django_database_settings_text(relative_path: str, text: str) -> bool:
     """Return True if a Python source file statically declares or mutates Django DATABASES."""
+    is_settings_file = is_django_settings_filename(relative_path)
     try:
         tree = ast.parse(text, filename=relative_path)
     except SyntaxError:
-        return is_django_settings_filename(relative_path) or bool(_DATABASES_WORD_RE.search(text))
-    return _ast_touches_databases(tree)
+        return is_settings_file or bool(_DATABASES_WORD_RE.search(text))
+    return _ast_touches_databases(tree, is_settings_file=is_settings_file)
 
 
 def is_django_database_settings_file(path: Path, relative_path: str) -> bool:
@@ -796,9 +797,54 @@ def _find_module_databases_non_name_binding_lines(
     return lines
 
 
-def _ast_touches_databases(tree: ast.Module) -> bool:
+def _is_namespace_dict_call(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"globals", "locals", "vars"}
+        and len(node.args) == 0
+        and len(node.keywords) == 0
+    )
+
+
+def _find_dynamic_namespace_mutation_lines(stmts: list[ast.stmt]) -> list[int]:
+    """Detect module-scope dynamic namespace mutations (exec, globals()/locals()/vars() writes, sys.modules setattr)."""
+    lines: list[int] = []
+    for node in _iter_module_scope_nodes(stmts):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Subscript) and _is_namespace_dict_call(target.value):
+                    lines.append(getattr(node, "lineno", 1))
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                if isinstance(target, ast.Subscript) and _is_namespace_dict_call(target.value):
+                    lines.append(getattr(node, "lineno", 1))
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id == "exec":
+                lines.append(getattr(node, "lineno", 1))
+            elif (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "setattr"
+                and node.args
+                and isinstance(node.args[0], ast.Subscript)
+                and isinstance(node.args[0].value, ast.Attribute)
+                and node.args[0].value.attr == "modules"
+            ):
+                lines.append(getattr(node, "lineno", 1))
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"update", "setdefault", "pop", "popitem", "clear"}
+                and _is_namespace_dict_call(node.func.value)
+            ):
+                lines.append(getattr(node, "lineno", 1))
+    return lines
+
+
+def _ast_touches_databases(tree: ast.Module, *, is_settings_file: bool = False) -> bool:
     """Return True only when module-level code (or explicit `global DATABASES`) binds/mutates DATABASES."""
-    if _find_module_databases_non_name_binding_lines(tree.body, include_wildcard=False):
+    if _find_module_databases_non_name_binding_lines(tree.body, include_wildcard=is_settings_file):
+        return True
+    if is_settings_file and _find_dynamic_namespace_mutation_lines(tree.body):
         return True
     for stmt in _iter_module_scope_stmts(tree.body):
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -840,6 +886,7 @@ def _ast_touches_databases(tree: ast.Module) -> bool:
 def _find_trailing_databases_override_line(stmts: list[ast.stmt]) -> int | None:
     """Detect any module-level statement after DATABASES = {...} that can rebind DATABASES."""
     lines = _find_module_databases_non_name_binding_lines(stmts, include_wildcard=True)
+    lines.extend(_find_dynamic_namespace_mutation_lines(stmts))
     return min(lines) if lines else None
 
 
@@ -862,9 +909,11 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
             ),
         )
 
+    is_settings_file = is_django_settings_filename(relative_path)
     all_unshadowed_db_lines = _collect_unshadowed_databases_lines(tree, shadowed=False)
-    non_name_binding_lines = _find_module_databases_non_name_binding_lines(tree.body, include_wildcard=False)
-    if not all_unshadowed_db_lines and not non_name_binding_lines:
+    non_name_binding_lines = _find_module_databases_non_name_binding_lines(tree.body, include_wildcard=is_settings_file)
+    dynamic_ns_lines = _find_dynamic_namespace_mutation_lines(tree.body) if is_settings_file else []
+    if not all_unshadowed_db_lines and not non_name_binding_lines and not dynamic_ns_lines:
         return _DjangoParseResult(parse_error_line=None, entries=(), gaps=())
 
     top_level_assignments: list[tuple[int, ast.stmt, ast.Name, ast.expr]] = []
@@ -878,7 +927,7 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
                 top_level_assignments.append((idx, stmt, stmt.target, stmt.value))
 
     if len(top_level_assignments) == 0:
-        candidate_lines = all_unshadowed_db_lines + non_name_binding_lines
+        candidate_lines = all_unshadowed_db_lines + non_name_binding_lines + dynamic_ns_lines
         first_line = min(candidate_lines) if candidate_lines else 1
         return _DjangoParseResult(
             parse_error_line=None,
@@ -889,7 +938,7 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
                     configuration_key="django.databases.engine",
                     start_line=first_line,
                     end_line=first_line,
-                    message="Django DATABASES is imported, conditionally assigned, mutated, or lacks an unconditional top-level dict literal.",
+                    message="Django DATABASES is wildcard-imported, imported, dynamically written, conditionally assigned, mutated, or lacks an unconditional top-level dict literal.",
                 ),
             ),
         )
