@@ -1319,6 +1319,7 @@ public static partial class ProjectOwnershipExtractor
         public bool HasImportedIsTestProjectFalse { get; set; }
         public bool HasConditionalIsTestProject { get; set; }
         public bool HasUnresolvedImport { get; set; }
+        public bool IsItemLimitTruncated { get; set; }
         public bool IsStartupCandidate { get; set; }
         public string DspStatus { get; set; } = "missing";
         public string DspFamily { get; set; } = "unknown";
@@ -1374,6 +1375,26 @@ public static partial class ProjectOwnershipExtractor
                 VisitAutomatic(manifest, "Directory.Build.targets", facts);
             }
 
+            // Fail closed when item-cap truncation or unresolved imports prevented complete
+            // inspection: later Remove, IsTestProject, or DSP elements may have been skipped.
+            if (state.IsItemLimitTruncated || state.HasUnresolvedImport)
+            {
+                foreach (var membership in state.FileMemberships)
+                {
+                    if (membership.Eligibility == "included")
+                        membership.Eligibility = "guarded";
+                }
+                foreach (var pref in state.ProjectReferences)
+                {
+                    if (pref.Operation == "Include" && !pref.Removed)
+                        pref.GuardedByRemoval = true;
+                }
+                if (state.IsItemLimitTruncated)
+                    state.HasConditionalIsTestProject = true;
+                if (projectKind == "sqlproj")
+                    dspConditional = true;
+            }
+
             if (projectKind == "sqlproj")
             {
                 FinalizeDsp(manifest, facts);
@@ -1421,7 +1442,7 @@ public static partial class ProjectOwnershipExtractor
             {
                 if (totalItems >= MaxItemsPerProject)
                 {
-                    facts.Add(ProjectGap(manifest, currentPath, project.RelativePath, GetLine(element), GetLine(element), "project-item-limit-exceeded"));
+                    MarkItemLimitTruncated(manifest, currentPath, GetLine(element), facts);
                     return;
                 }
 
@@ -1510,15 +1531,22 @@ public static partial class ProjectOwnershipExtractor
 
                 if (local.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase))
                 {
-                    InspectProjectReference(element, currentPath, inheritedGuards);
+                    InspectProjectReference(element, currentPath, inheritedGuards, manifest, facts);
                     continue;
                 }
 
                 if (MembershipItemElements.Contains(local))
                 {
-                    InspectFileMembershipItem(element, local, currentPath, inheritedGuards);
+                    InspectFileMembershipItem(element, local, currentPath, inheritedGuards, manifest, facts);
                 }
             }
+        }
+
+        private void MarkItemLimitTruncated(ScanManifest manifest, string path, int line, List<CodeFact> facts)
+        {
+            if (state.IsItemLimitTruncated) return;
+            state.IsItemLimitTruncated = true;
+            facts.Add(ProjectGap(manifest, path, project.RelativePath, line, line, "project-item-limit-exceeded"));
         }
 
         private void InspectDspElement(XElement element, string inheritedGuards)
@@ -1582,7 +1610,7 @@ public static partial class ProjectOwnershipExtractor
             return null;
         }
 
-        private void InspectProjectReference(XElement element, string currentPath, string inheritedGuards)
+        private void InspectProjectReference(XElement element, string currentPath, string inheritedGuards, ScanManifest manifest, List<CodeFact> facts)
         {
             var (operation, rawValue) = ReadItemOperation(element);
             var guards = ComputeGuards(element, inheritedGuards);
@@ -1594,7 +1622,11 @@ public static partial class ProjectOwnershipExtractor
 
             foreach (var raw in entries)
             {
-                if (++totalItems > MaxItemsPerProject) return;
+                if (++totalItems > MaxItemsPerProject)
+                {
+                    MarkItemLimitTruncated(manifest, currentPath, startLine, facts);
+                    return;
+                }
                 var includeHash = FactFactory.Hash(raw, 32);
                 string status;
                 string? targetProject = null;
@@ -1653,7 +1685,7 @@ public static partial class ProjectOwnershipExtractor
             }
         }
 
-        private void InspectFileMembershipItem(XElement element, string itemType, string currentPath, string inheritedGuards)
+        private void InspectFileMembershipItem(XElement element, string itemType, string currentPath, string inheritedGuards, ScanManifest manifest, List<CodeFact> facts)
         {
             var (operation, rawValue) = ReadItemOperation(element);
             var guards = ComputeGuards(element, inheritedGuards);
@@ -1700,7 +1732,11 @@ public static partial class ProjectOwnershipExtractor
                 if (!affectsActiveRemoval && !ShouldRecordMembershipItem(itemType, raw, rawLink, rawExclude, targetFile))
                     continue;
 
-                if (++totalItems > MaxItemsPerProject) return;
+                if (++totalItems > MaxItemsPerProject)
+                {
+                    MarkItemLimitTruncated(manifest, currentPath, startLine, facts);
+                    return;
+                }
                 var includeHash = FactFactory.Hash(raw, 32);
 
                 var isUnderProjectDir = targetFile is not null

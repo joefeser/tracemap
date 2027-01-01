@@ -1123,6 +1123,68 @@ public sealed class StaticProjectOwnershipAndAttributionTests
         Assert.Equal(EvidenceTiers.Tier4Unknown, pref.EvidenceTier);
     }
 
+    [Fact]
+    public void Item_cap_truncation_and_unresolved_imports_fail_closed_and_never_promote_ownership()
+    {
+        using var repo = new TempDirectory();
+        using var output = new TempDirectory();
+
+        // Project 1: unconditional SQL include followed by >8,192 filler items and a late Build Remove beyond the cap.
+        var filler = string.Join(';', Enumerable.Range(0, 8200).Select(i => $"t{i}.sql"));
+        Write(repo.Path, "Truncated/Truncated.sqlproj", $"""
+            <Project DefaultTargets="Build">
+              <PropertyGroup>
+                <DSP>Microsoft.Data.Tools.Schema.Sql.Sql160DatabaseSchemaProvider</DSP>
+              </PropertyGroup>
+              <ItemGroup>
+                <Build Include="Tables/Orders.sql" />
+                <Build Include="{filler}" />
+                <Build Remove="Tables/Orders.sql" />
+              </ItemGroup>
+            </Project>
+            """);
+        Write(repo.Path, "Truncated/Tables/Orders.sql", PortableDdl);
+
+        // Project 2: unconditional SQL include alongside an unresolved <Import Project="$(MissingProps)" />.
+        Write(repo.Path, "UnresolvedImport/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+              <Import Project="$(MissingProps)" />
+              <ItemGroup>
+                <PackageReference Include="Npgsql" Version="9.0.3" />
+                <Content Include="Migrations/001.sql" />
+              </ItemGroup>
+            </Project>
+            """);
+        Write(repo.Path, "UnresolvedImport/Migrations/001.sql", PortableDdl);
+
+        var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+
+        // Truncated .sqlproj fails closed: ownership stays unowned, DSP stays conditional/unknown, item-limit gap recorded!
+        var truncOwn = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlFileOwnershipResolved
+            && f.Evidence.FilePath == "Truncated/Tables/Orders.sql");
+        Assert.Equal("unowned", truncOwn.Properties["ownershipStatus"]);
+        Assert.Equal(EvidenceTiers.Tier4Unknown, truncOwn.EvidenceTier);
+        Assert.Contains("guarded-project-inclusion", truncOwn.Properties["candidateReasons"]);
+        Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+            && f.RuleId == RuleIds.ProjectOwnershipGap
+            && f.ProjectPath == "Truncated/Truncated.sqlproj"
+            && f.Properties["gapKind"] == "project-item-limit-exceeded");
+        var truncAttr = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlProviderAttributionResolved
+            && f.Evidence.FilePath == "Truncated/Tables/Orders.sql");
+        Assert.Equal("unknown", truncAttr.Properties["configuredFamily"]);
+        Assert.Equal("unknown", truncAttr.Properties["resolvedProviderFamily"]);
+
+        // Unresolved import fails closed: ownership stays unowned and no dependency hint attaches!
+        var unresolvedOwn = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlFileOwnershipResolved
+            && f.Evidence.FilePath == "UnresolvedImport/Migrations/001.sql");
+        Assert.Equal("unowned", unresolvedOwn.Properties["ownershipStatus"]);
+        Assert.Equal(EvidenceTiers.Tier4Unknown, unresolvedOwn.EvidenceTier);
+        var unresolvedAttr = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlProviderAttributionResolved
+            && f.Evidence.FilePath == "UnresolvedImport/Migrations/001.sql");
+        Assert.Equal("unknown", unresolvedAttr.Properties["dependencyHintFamily"]);
+    }
+
     private static string[] BuildFixture(string root, string name, bool explicitlyMapped)
     {
         switch (name)
