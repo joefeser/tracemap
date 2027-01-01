@@ -515,7 +515,9 @@ public static partial class ProjectOwnershipExtractor
             // prove sole ownership on its own, but MUST still block another project from claiming sole
             // ownership of the same physical SQL file.
             var guardedIncludeOwners = (candidateItemsBySql.GetValueOrDefault(sqlPath) ?? [])
-                .Where(item => item.Record.Operation == "Include" && item.Record.Eligibility == "guarded")
+                .Where(item => item.Record.Operation == "Include"
+                    && item.Record.Eligibility == "guarded"
+                    && item.Record.ExcludeStatus != "literal-matched")
                 .Select(item => item.ProjectPath)
                 .ToArray();
             var competingOwnerSet = new SortedSet<string>(distinctOwners, StringComparer.Ordinal);
@@ -1359,6 +1361,7 @@ public static partial class ProjectOwnershipExtractor
         // Keyed by MSBuild itemType (OrdinalIgnoreCase) -> resolved targetFile (OrdinalIgnoreCase)
         // because MSBuild Remove operates strictly on items of the matching item type.
         private readonly Dictionary<string, Dictionary<string, List<FileMembershipRecord>>> activeIncludes = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Dictionary<string, List<FileMembershipRecord>>> guardedIncludes = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<ProjectReferenceRecord>> activeRefs = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> observedDspFamilies = new(StringComparer.Ordinal);
         private bool dspConditional;
@@ -1736,12 +1739,14 @@ public static partial class ProjectOwnershipExtractor
                     }
                 }
 
-                // Process wildcard/expression or literal removals affecting active includes of this
+                // Process wildcard/expression or literal removals affecting active or guarded includes of this
                 // item type BEFORE applying the SQL-path filter (e.g. <Content Remove="Migrations/**/*" />).
                 var hasActiveForType = activeIncludes.TryGetValue(itemType, out var activeForType) && activeForType.Count > 0;
-                var affectsActiveRemoval = operation == "Remove" && hasActiveForType
+                var hasGuardedForType = guardedIncludes.TryGetValue(itemType, out var guardedForType) && guardedForType.Count > 0;
+                var affectsActiveRemoval = operation == "Remove" && (hasActiveForType || hasGuardedForType)
                     && (targetFile is not null
-                        ? activeForType!.ContainsKey(targetFile)
+                        ? (hasActiveForType && activeForType!.ContainsKey(targetFile))
+                          || (hasGuardedForType && guardedForType!.ContainsKey(targetFile))
                         : pathStatus is "wildcard-unexpanded" or "unresolved-expression");
 
                 if (!affectsActiveRemoval && !ShouldRecordMembershipItem(itemType, raw, rawLink, rawExclude, targetFile))
@@ -1801,6 +1806,10 @@ public static partial class ProjectOwnershipExtractor
                     eligibility = "removed";
                 else if (operation != "Include")
                     eligibility = "unresolved";
+                else if (excludeStatus == "literal-matched")
+                    // A literal Exclude on the same element guarantees the file can never survive,
+                    // even inside a conditional group, so it is excluded rather than a guarded candidate.
+                    eligibility = "excluded";
                 else if (guards.Length > 0)
                     eligibility = "guarded";
                 else if (excluded)
@@ -1826,20 +1835,42 @@ public static partial class ProjectOwnershipExtractor
                         byPath[targetFile] = list = [];
                     list.Add(rec);
                 }
-                else if (operation == "Remove" && activeIncludes.TryGetValue(itemType, out var byPath))
+                else if (eligibility == "guarded" && operation == "Include" && targetFile is not null)
                 {
-                    if (targetFile is not null && byPath.TryGetValue(targetFile, out var list))
+                    if (!guardedIncludes.TryGetValue(itemType, out var byPath))
+                        guardedIncludes[itemType] = byPath = new Dictionary<string, List<FileMembershipRecord>>(StringComparer.OrdinalIgnoreCase);
+                    if (!byPath.TryGetValue(targetFile, out var list))
+                        byPath[targetFile] = list = [];
+                    list.Add(rec);
+                }
+                else if (operation == "Remove")
+                {
+                    if (activeIncludes.TryGetValue(itemType, out var byPath))
                     {
-                        var newStatus = string.IsNullOrEmpty(guards) ? "removed-by-subsequent-item" : "guarded";
-                        foreach (var prior in list) prior.Eligibility = newStatus;
-                        if (string.IsNullOrEmpty(guards)) byPath.Remove(targetFile);
+                        if (targetFile is not null && byPath.TryGetValue(targetFile, out var list))
+                        {
+                            var newStatus = string.IsNullOrEmpty(guards) ? "removed-by-subsequent-item" : "guarded";
+                            foreach (var prior in list) prior.Eligibility = newStatus;
+                            if (string.IsNullOrEmpty(guards)) byPath.Remove(targetFile);
+                        }
+                        else if (targetFile is null && pathStatus is "wildcard-unexpanded" or "unresolved-expression")
+                        {
+                            // Wildcard or expression Remove makes all prior active includes of THIS item type uncertain.
+                            foreach (var prior in byPath.Values.SelectMany(l => l))
+                                prior.Eligibility = "guarded";
+                            byPath.Clear();
+                        }
                     }
-                    else if (targetFile is null && pathStatus is "wildcard-unexpanded" or "unresolved-expression")
+
+                    // An unconditional literal Remove cancels any earlier guarded Include of the same item type,
+                    // ensuring a removed conditional Include cannot falsely trigger competing-owners.
+                    if (string.IsNullOrEmpty(guards)
+                        && targetFile is not null
+                        && guardedIncludes.TryGetValue(itemType, out var guardedByPath)
+                        && guardedByPath.Remove(targetFile, out var guardedList))
                     {
-                        // Wildcard or expression Remove makes all prior active includes of THIS item type uncertain.
-                        foreach (var prior in byPath.Values.SelectMany(l => l))
-                            prior.Eligibility = "guarded";
-                        byPath.Clear();
+                        foreach (var prior in guardedList)
+                            prior.Eligibility = "removed-by-subsequent-item";
                     }
                 }
             }

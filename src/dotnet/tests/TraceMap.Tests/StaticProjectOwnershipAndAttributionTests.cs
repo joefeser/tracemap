@@ -1203,14 +1203,23 @@ public sealed class StaticProjectOwnershipAndAttributionTests
         Write(repo.Path, "CleanApi/CleanApi.csproj", Project(Npgsql,
             "    <Content Include=\"../shared/001_unresolved_vs_clean.sql\" />\n" +
             "    <Content Include=\"../shared/002_cond_vs_clean.sql\" />\n" +
-            "    <Content Include=\"../shared/003_trunc_vs_clean.sql\" />"));
+            "    <Content Include=\"../shared/003_trunc_vs_clean.sql\" />\n" +
+            "    <Content Include=\"../shared/004_literal_excluded_vs_clean.sql\" />\n" +
+            "    <Content Include=\"../shared/005_cond_then_removed_vs_clean.sql\" />"));
 
         // Shared script 2: conditional ItemGroup inclusion in sibling csproj + unconditional CleanApi -> competing-owners!
+        // Shared script 4: conditional Include with literal Exclude matching the same file -> MUST NOT block CleanApi!
+        // Shared script 5: conditional Include followed by unconditional Remove -> MUST NOT block CleanApi!
         Write(repo.Path, "CondApi/CondApi.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
               <ItemGroup Condition="'$(IncludeShared)' == 'true'">
                 <Content Include="../shared/002_cond_vs_clean.sql" />
+                <Content Include="../shared/004_literal_excluded_vs_clean.sql" Exclude="../shared/004_literal_excluded_vs_clean.sql" />
+                <Content Include="../shared/005_cond_then_removed_vs_clean.sql" />
+              </ItemGroup>
+              <ItemGroup>
+                <Content Remove="../shared/005_cond_then_removed_vs_clean.sql" />
               </ItemGroup>
             </Project>
             """);
@@ -1229,6 +1238,8 @@ public sealed class StaticProjectOwnershipAndAttributionTests
         Write(repo.Path, "shared/001_unresolved_vs_clean.sql", PortableDdl);
         Write(repo.Path, "shared/002_cond_vs_clean.sql", PortableDdl);
         Write(repo.Path, "shared/003_trunc_vs_clean.sql", PortableDdl);
+        Write(repo.Path, "shared/004_literal_excluded_vs_clean.sql", PortableDdl);
+        Write(repo.Path, "shared/005_cond_then_removed_vs_clean.sql", PortableDdl);
 
         var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
 
@@ -1246,6 +1257,22 @@ public sealed class StaticProjectOwnershipAndAttributionTests
             var attr = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlProviderAttributionResolved && f.Evidence.FilePath == path);
             Assert.Equal("unknown", attr.Properties["dependencyHintFamily"]);
             Assert.Equal("unknown", attr.Properties["resolvedProviderFamily"]);
+        }
+
+        // Literal-excluded guarded Include and unconditionally-removed guarded Include MUST NOT block CleanApi's sole ownership!
+        foreach (var solePath in new[]
+                 {
+                     "shared/004_literal_excluded_vs_clean.sql",
+                     "shared/005_cond_then_removed_vs_clean.sql"
+                 })
+        {
+            var own = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlFileOwnershipResolved && f.Evidence.FilePath == solePath);
+            Assert.Equal("owned", own.Properties["ownershipStatus"]);
+            Assert.Equal(EvidenceTiers.Tier2Structural, own.EvidenceTier);
+            Assert.Equal("CleanApi/CleanApi.csproj", own.Properties["ownerProject"]);
+            var attr = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlProviderAttributionResolved && f.Evidence.FilePath == solePath);
+            Assert.Equal("postgresql", attr.Properties["dependencyHintFamily"]);
+            Assert.Equal("false", attr.Properties["useProven"]);
         }
     }
 
