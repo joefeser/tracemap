@@ -1010,6 +1010,185 @@ final class DeclarativeDatabaseSettingsTest {
     }
 
     @Test
+    void failsClosedOnSpringPropertiesProfileActivationMultiDocPropertiesAndNonObjectYamlParentDuplicates() throws Exception {
+        Path repo = createGitRepo(Map.ofEntries(
+            // 1. application.properties with spring.config.activate.on-profile (before and after driver)
+            Map.entry("mod-prop-on-profile/pom.xml", pom("mod-prop-on-profile")),
+            Map.entry("mod-prop-on-profile/src/main/resources/application.properties", """
+                spring.datasource.driver-class-name=org.postgresql.Driver
+                spring.config.activate.on-profile=dev
+                """),
+            Map.entry("mod-prop-on-profile/sql/001.sql", "CREATE TABLE p1 (id INT);\n"),
+            Map.entry("mod-prop-on-profile/sql/001.sql.tracemap-sql-ownership.json", """
+                {"schemaVersion":"sql-ownership/v1","ownerProject":"../pom.xml","migrationSetId":"p1-set"}
+                """),
+
+            // 2. application.properties with spring.config.activate.on-cloud-platform
+            Map.entry("mod-prop-cloud/pom.xml", pom("mod-prop-cloud")),
+            Map.entry("mod-prop-cloud/src/main/resources/application.properties", """
+                spring.config.activate.on-cloud-platform=kubernetes
+                spring.datasource.driver-class-name=org.postgresql.Driver
+                """),
+
+            // 3. Multi-document application.properties with #--- and profile-guarded doc 2
+            Map.entry("mod-prop-multidoc/pom.xml", pom("mod-prop-multidoc")),
+            Map.entry("mod-prop-multidoc/src/main/resources/application.properties", """
+                spring.datasource.driver-class-name=org.postgresql.Driver
+                #---
+                spring.config.activate.on-profile=mysql
+                spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver
+                """),
+            Map.entry("mod-prop-multidoc/sql/001.sql", "CREATE TABLE p2 (id INT);\n"),
+            Map.entry("mod-prop-multidoc/sql/001.sql.tracemap-sql-ownership.json", """
+                {"schemaVersion":"sql-ownership/v1","ownerProject":"../pom.xml","migrationSetId":"p2-set"}
+                """),
+
+            // 4. Multi-document application.properties with !--- unguarded override
+            Map.entry("mod-prop-bang-multidoc/pom.xml", pom("mod-prop-bang-multidoc")),
+            Map.entry("mod-prop-bang-multidoc/src/main/resources/application.properties", """
+                spring.datasource.driver-class-name=org.postgresql.Driver
+                !---
+                spring.datasource.driver-class-name=org.postgresql.Driver
+                """),
+
+            // 5. Positive control: #--- doc 2 has profile guard + logging only (no DB keys)
+            Map.entry("mod-prop-multidoc-clean/pom.xml", pom("mod-prop-multidoc-clean")),
+            Map.entry("mod-prop-multidoc-clean/src/main/resources/application.properties", """
+                spring.datasource.driver-class-name=org.postgresql.Driver
+                #---
+                spring.config.activate.on-profile=prod
+                logging.level.root=INFO
+                """),
+            Map.entry("mod-prop-multidoc-clean/sql/001.sql", "CREATE TABLE p3 (id INT);\n"),
+            Map.entry("mod-prop-multidoc-clean/sql/001.sql.tracemap-sql-ownership.json", """
+                {"schemaVersion":"sql-ownership/v1","ownerProject":"../pom.xml","migrationSetId":"p3-set"}
+                """),
+
+            // 6. Duplicate YAML parent with null value (`spring: null`)
+            Map.entry("mod-yaml-dup-null/pom.xml", pom("mod-yaml-dup-null")),
+            Map.entry("mod-yaml-dup-null/src/main/resources/application.yml", """
+                spring:
+                  datasource:
+                    driver-class-name: org.postgresql.Driver
+                spring: null
+                """),
+            Map.entry("mod-yaml-dup-null/sql/001.sql", "CREATE TABLE y1 (id INT);\n"),
+            Map.entry("mod-yaml-dup-null/sql/001.sql.tracemap-sql-ownership.json", """
+                {"schemaVersion":"sql-ownership/v1","ownerProject":"../pom.xml","migrationSetId":"y1-set"}
+                """),
+
+            // 7. Duplicate YAML parent with scalar value (`spring: "overwritten"`)
+            Map.entry("mod-yaml-dup-scalar/pom.xml", pom("mod-yaml-dup-scalar")),
+            Map.entry("mod-yaml-dup-scalar/src/main/resources/application.yml", """
+                spring:
+                  datasource:
+                    driver-class-name: org.postgresql.Driver
+                spring: "overwritten"
+                """),
+
+            // 8. Duplicate YAML parent with array value (`spring: [1, 2]`)
+            Map.entry("mod-yaml-dup-array/pom.xml", pom("mod-yaml-dup-array")),
+            Map.entry("mod-yaml-dup-array/src/main/resources/application.yml", """
+                spring:
+                  datasource:
+                    driver-class-name: org.postgresql.Driver
+                spring: [1, 2]
+                """),
+
+            // 9. Non-object parent BEFORE nested object (`spring: null` first)
+            Map.entry("mod-yaml-null-first/pom.xml", pom("mod-yaml-null-first")),
+            Map.entry("mod-yaml-null-first/src/main/resources/application.yml", """
+                spring: null
+                spring:
+                  datasource:
+                    driver-class-name: org.postgresql.Driver
+                """),
+
+            // 10. Dotted leaf + non-object parent (`spring.datasource.driver-class-name` + `spring: null`)
+            Map.entry("mod-yaml-dotted-null/pom.xml", pom("mod-yaml-dotted-null")),
+            Map.entry("mod-yaml-dotted-null/src/main/resources/application.yml", """
+                spring.datasource.driver-class-name: org.postgresql.Driver
+                spring: null
+                """),
+
+            // 11. Nested + dotted non-object child prefix (`spring.datasource: null`)
+            Map.entry("mod-yaml-nested-dotted-null/pom.xml", pom("mod-yaml-nested-dotted-null")),
+            Map.entry("mod-yaml-nested-dotted-null/src/main/resources/application.yml", """
+                spring:
+                  datasource:
+                    driver-class-name: org.postgresql.Driver
+                spring.datasource: null
+                """)
+        ));
+
+        ScanResult result = scan(repo, temp.resolve("invariant-out"));
+        List<CodeFact> settings = result.facts().stream()
+            .filter(f -> FactTypes.DATABASE_SETTING_DECLARED.equals(f.factType()))
+            .toList();
+        List<CodeFact> gaps = dbGaps(result);
+
+        // NONE of the 10 fail-closed modules may emit DatabaseSettingDeclared!
+        for (String failClosedMod : List.of(
+            "mod-prop-on-profile",
+            "mod-prop-cloud",
+            "mod-prop-multidoc",
+            "mod-prop-bang-multidoc",
+            "mod-yaml-dup-null",
+            "mod-yaml-dup-scalar",
+            "mod-yaml-dup-array",
+            "mod-yaml-null-first",
+            "mod-yaml-dotted-null",
+            "mod-yaml-nested-dotted-null")) {
+            assertFalse(settings.stream().anyMatch(s -> failClosedMod.equals(s.properties().get("module"))),
+                "Expected zero DatabaseSettingDeclared for fail-closed module: " + failClosedMod);
+        }
+
+        // Properties profile & multi-doc gaps + Tier4Unknown owned SQL
+        assertTrue(gaps.stream().anyMatch(g -> "mod-prop-on-profile".equals(g.properties().get("module"))
+            && "profile-specific-database-setting".equals(g.properties().get("gapKind"))));
+        CodeFact p1Sql = sqlResource(result, "mod-prop-on-profile/sql/001.sql");
+        assertEquals(EvidenceTiers.TIER4_UNKNOWN, p1Sql.evidenceTier());
+        assertEquals("unknown", p1Sql.properties().get("resolvedProviderFamily"));
+
+        assertTrue(gaps.stream().anyMatch(g -> "mod-prop-cloud".equals(g.properties().get("module"))
+            && "profile-specific-database-setting".equals(g.properties().get("gapKind"))));
+
+        assertTrue(gaps.stream().anyMatch(g -> "mod-prop-multidoc".equals(g.properties().get("module"))
+            && "multi-document-properties-database-conflict".equals(g.properties().get("gapKind"))));
+        assertTrue(gaps.stream().anyMatch(g -> "mod-prop-multidoc".equals(g.properties().get("module"))
+            && "profile-specific-database-setting".equals(g.properties().get("gapKind"))));
+        CodeFact p2Sql = sqlResource(result, "mod-prop-multidoc/sql/001.sql");
+        assertEquals(EvidenceTiers.TIER4_UNKNOWN, p2Sql.evidenceTier());
+        assertEquals("unknown", p2Sql.properties().get("resolvedProviderFamily"));
+
+        assertTrue(gaps.stream().anyMatch(g -> "mod-prop-bang-multidoc".equals(g.properties().get("module"))
+            && "multi-document-properties-database-conflict".equals(g.properties().get("gapKind"))));
+
+        // Positive control: clean doc 1 + non-DB doc 2 resolves to postgresql at Tier2Structural!
+        assertTrue(settings.stream().anyMatch(s -> "mod-prop-multidoc-clean".equals(s.properties().get("module"))
+            && "postgresql".equals(s.properties().get("providerFamily"))));
+        CodeFact p3Sql = sqlResource(result, "mod-prop-multidoc-clean/sql/001.sql");
+        assertEquals(EvidenceTiers.TIER2_STRUCTURAL, p3Sql.evidenceTier());
+        assertEquals("postgresql", p3Sql.properties().get("resolvedProviderFamily"));
+
+        // All 6 YAML non-object/duplicate parent cases emit duplicate-database-setting and fail closed!
+        for (String yamlDupMod : List.of(
+            "mod-yaml-dup-null",
+            "mod-yaml-dup-scalar",
+            "mod-yaml-dup-array",
+            "mod-yaml-null-first",
+            "mod-yaml-dotted-null",
+            "mod-yaml-nested-dotted-null")) {
+            assertTrue(gaps.stream().anyMatch(g -> yamlDupMod.equals(g.properties().get("module"))
+                && "duplicate-database-setting".equals(g.properties().get("gapKind"))),
+                "Expected duplicate-database-setting gap for: " + yamlDupMod);
+        }
+        CodeFact y1Sql = sqlResource(result, "mod-yaml-dup-null/sql/001.sql");
+        assertEquals(EvidenceTiers.TIER4_UNKNOWN, y1Sql.evidenceTier());
+        assertEquals("unknown", y1Sql.properties().get("resolvedProviderFamily"));
+    }
+
+    @Test
     void emitsZeroDbSettingOrSqlResourceFactsWhenRepoHasNoDbConfigsOrSqlFiles() throws Exception {
         Path repo = createGitRepo(Map.of(
             "pom.xml", pom("plain-app"),

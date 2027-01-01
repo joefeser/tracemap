@@ -268,6 +268,7 @@ public final class DeclarativeDatabaseSettingsExtractor {
         String parseErrorGapKind,
         boolean multiDocConflict,
         int multiDocConflictLine,
+        String multiDocConflictGapKind,
         int datasourceUnitCount,
         List<ParsedEntry> entries) {
     }
@@ -403,6 +404,7 @@ public final class DeclarativeDatabaseSettingsExtractor {
         root.put("parseErrorGapKind", parsed.parseErrorGapKind());
         root.put("multiDocConflict", parsed.multiDocConflict());
         root.put("multiDocConflictLine", parsed.multiDocConflictLine());
+        root.put("multiDocConflictGapKind", parsed.multiDocConflictGapKind());
         root.put("datasourceUnitCount", parsed.datasourceUnitCount());
         List<Map<String, Object>> entryNodes = new ArrayList<>();
         List<ParsedEntry> sorted = new ArrayList<>(parsed.entries());
@@ -549,7 +551,7 @@ public final class DeclarativeDatabaseSettingsExtractor {
                     parsed.multiDocConflictLine(),
                     parsed.multiDocConflictLine(),
                     scope,
-                    "multi-document-yaml-database-conflict",
+                    parsed.multiDocConflictGapKind(),
                     "spring.datasource",
                     kind.settingSource(),
                     null,
@@ -888,16 +890,46 @@ public final class DeclarativeDatabaseSettingsExtractor {
     private static FileParseResult parsePropertiesContent(boolean isProfileFile, String text) {
         String[] rawLines = text.split("\r\n|\n|\r", -1);
         List<ParsedEntry> entries = new ArrayList<>();
-        Set<String> seenKeys = new HashSet<>();
         boolean parseError = false;
         int parseErrorLine = 1;
+        boolean multiDocConflict = false;
+        int multiDocConflictLine = 1;
+        int docsWithDbKeys = 0;
+
+        List<ParsedEntry> docEntries = new ArrayList<>();
+        Set<String> seenKeysInDoc = new HashSet<>();
+        Set<String> duplicateKeysInDoc = new HashSet<>();
+        boolean docHasProfileGuard = false;
+        int docStartLine = 1;
 
         int i = 0;
         while (i < rawLines.length) {
             int startLine = i + 1;
             String first = rawLines[i];
             int trimmedStart = skipLeadingSpaces(first);
-            if (trimmedStart >= first.length() || first.charAt(trimmedStart) == '#' || first.charAt(trimmedStart) == '!') {
+            if (trimmedStart >= first.length()) {
+                i++;
+                continue;
+            }
+            char firstChar = first.charAt(trimmedStart);
+            if (firstChar == '#' || firstChar == '!') {
+                // Spring Boot 2.4+ multi-document properties separator (`#---` or `!---`).
+                String trimmedComment = first.substring(trimmedStart).trim();
+                if ("#---".equals(trimmedComment) || "!---".equals(trimmedComment)) {
+                    if (!docEntries.isEmpty()) {
+                        docsWithDbKeys++;
+                        if (docsWithDbKeys > 1 && !multiDocConflict) {
+                            multiDocConflict = true;
+                            multiDocConflictLine = docStartLine;
+                        }
+                        appendFinalizedDocumentEntries(entries, docEntries, duplicateKeysInDoc, docHasProfileGuard);
+                    }
+                    docEntries = new ArrayList<>();
+                    seenKeysInDoc = new HashSet<>();
+                    duplicateKeysInDoc = new HashSet<>();
+                    docHasProfileGuard = false;
+                    docStartLine = startLine;
+                }
                 i++;
                 continue;
             }
@@ -928,11 +960,15 @@ public final class DeclarativeDatabaseSettingsExtractor {
             try {
                 key = unescapePropertiesToken(rawKey);
             } catch (IllegalArgumentException exception) {
-                // Only flag parse error if key prefix looks like an allowlisted DB prefix?
-                // Even safer: ignore malformed non-DB keys without inspecting values.
                 continue;
             }
-            MatchedKey matched = matchPropertiesOrYamlKey(key);
+            String trimmedKey = key.trim();
+            // Track Spring Boot conditional document activation guards without reading their values.
+            if (isProfileActivationGuardKey(trimmedKey)) {
+                docHasProfileGuard = true;
+                continue;
+            }
+            MatchedKey matched = matchPropertiesOrYamlKey(trimmedKey);
             if (matched == null) {
                 // Non-allowlisted key (including url, username, password, etc.) — NEVER inspect value!
                 continue;
@@ -954,13 +990,14 @@ public final class DeclarativeDatabaseSettingsExtractor {
             }
 
             if (matched.profileSpecific()) {
-                entries.add(new ParsedEntry(
+                docEntries.add(new ParsedEntry(
                     matched.canonicalKey(), startLine, endLine, "profile-specific", null, null, matched.datasourceName()));
                 continue;
             }
 
-            if (!seenKeys.add(matched.canonicalKey())) {
-                entries.add(new ParsedEntry(
+            if (!seenKeysInDoc.add(matched.canonicalKey())) {
+                duplicateKeysInDoc.add(matched.canonicalKey());
+                docEntries.add(new ParsedEntry(
                     matched.canonicalKey(), startLine, endLine, "duplicate", null, null, matched.datasourceName()));
                 continue;
             }
@@ -974,7 +1011,16 @@ public final class DeclarativeDatabaseSettingsExtractor {
                 continue;
             }
 
-            entries.add(classifyAllowlistedValue(matched, value, startLine, endLine));
+            docEntries.add(classifyAllowlistedValue(matched, value, startLine, endLine));
+        }
+
+        if (!docEntries.isEmpty()) {
+            docsWithDbKeys++;
+            if (docsWithDbKeys > 1 && !multiDocConflict) {
+                multiDocConflict = true;
+                multiDocConflictLine = docStartLine;
+            }
+            appendFinalizedDocumentEntries(entries, docEntries, duplicateKeysInDoc, docHasProfileGuard);
         }
 
         return new FileParseResult(
@@ -983,8 +1029,9 @@ public final class DeclarativeDatabaseSettingsExtractor {
             parseError,
             parseErrorLine,
             parseError ? "properties-config-parse-error" : "",
-            false,
-            1,
+            multiDocConflict,
+            multiDocConflictLine,
+            multiDocConflict ? "multi-document-properties-database-conflict" : "",
             0,
             entries);
     }
@@ -1004,9 +1051,20 @@ public final class DeclarativeDatabaseSettingsExtractor {
                 List<ParsedEntry> docEntries = new ArrayList<>();
                 boolean[] docHasProfileGuard = new boolean[] { false };
                 Set<String> seenKeysInDoc = new HashSet<>();
+                Set<String> duplicateKeysInDoc = new HashSet<>();
+                Set<String> seenExplicitPrefixesInDoc = new HashSet<>();
+                Map<String, Integer> duplicateOrNonObjectPrefixes = new LinkedHashMap<>();
 
                 if (rootToken == JsonToken.START_OBJECT) {
-                    walkYamlObject(parser, "", docEntries, seenKeysInDoc, docHasProfileGuard);
+                    walkYamlObject(
+                        parser,
+                        "",
+                        docEntries,
+                        seenKeysInDoc,
+                        duplicateKeysInDoc,
+                        seenExplicitPrefixesInDoc,
+                        duplicateOrNonObjectPrefixes,
+                        docHasProfileGuard);
                 } else {
                     parser.skipChildren();
                 }
@@ -1017,20 +1075,23 @@ public final class DeclarativeDatabaseSettingsExtractor {
                         multiDocConflict = true;
                         multiDocConflictLine = docLine;
                     }
-                    if (docHasProfileGuard[0]) {
-                        for (ParsedEntry e : docEntries) {
-                            entries.add(new ParsedEntry(
-                                e.configurationKey(),
-                                e.startLine(),
-                                e.endLine(),
-                                "profile-specific",
-                                null,
-                                null,
-                                e.datasourceName()));
+                    // Fail closed if any ancestor prefix of a DB key was duplicated or assigned a non-object value.
+                    for (ParsedEntry e : new ArrayList<>(docEntries)) {
+                        for (Map.Entry<String, Integer> badPrefix : duplicateOrNonObjectPrefixes.entrySet()) {
+                            if (isAncestorPrefix(badPrefix.getKey(), e.configurationKey())) {
+                                duplicateKeysInDoc.add(e.configurationKey());
+                                docEntries.add(new ParsedEntry(
+                                    badPrefix.getKey(),
+                                    badPrefix.getValue(),
+                                    badPrefix.getValue(),
+                                    "duplicate",
+                                    null,
+                                    null,
+                                    null));
+                            }
                         }
-                    } else {
-                        entries.addAll(docEntries);
                     }
+                    appendFinalizedDocumentEntries(entries, docEntries, duplicateKeysInDoc, docHasProfileGuard[0]);
                 }
                 rootToken = parser.nextToken();
             }
@@ -1048,8 +1109,52 @@ public final class DeclarativeDatabaseSettingsExtractor {
             parseError ? "yaml-config-parse-error" : "",
             multiDocConflict,
             multiDocConflictLine,
+            multiDocConflict ? "multi-document-yaml-database-conflict" : "",
             0,
             entries);
+    }
+
+    private static void appendFinalizedDocumentEntries(
+        List<ParsedEntry> target,
+        List<ParsedEntry> docEntries,
+        Set<String> duplicateKeysInDoc,
+        boolean docHasProfileGuard) {
+        Set<String> emittedDuplicates = new HashSet<>();
+        for (ParsedEntry e : docEntries) {
+            if ("duplicate".equals(e.outcome())) {
+                String dupKey = e.configurationKey() + ":" + e.startLine();
+                if (emittedDuplicates.add(dupKey)) {
+                    target.add(e);
+                }
+                continue;
+            }
+            // Suppress shadowed/duplicated literal entries so they never emit Tier2Structural.
+            if (duplicateKeysInDoc.contains(e.configurationKey())) {
+                continue;
+            }
+            if (docHasProfileGuard) {
+                target.add(new ParsedEntry(
+                    e.configurationKey(),
+                    e.startLine(),
+                    e.endLine(),
+                    "profile-specific",
+                    null,
+                    null,
+                    e.datasourceName()));
+            } else {
+                target.add(e);
+            }
+        }
+    }
+
+    private static boolean isProfileActivationGuardKey(String key) {
+        return "spring.config.activate.on-profile".equals(key)
+            || "spring.config.activate.on-cloud-platform".equals(key)
+            || "spring.profiles".equals(key);
+    }
+
+    private static boolean isAncestorPrefix(String prefix, String key) {
+        return key.equals(prefix) || key.startsWith(prefix + ".");
     }
 
     private static void walkYamlObject(
@@ -1057,6 +1162,9 @@ public final class DeclarativeDatabaseSettingsExtractor {
         String prefix,
         List<ParsedEntry> docEntries,
         Set<String> seenKeysInDoc,
+        Set<String> duplicateKeysInDoc,
+        Set<String> seenExplicitPrefixesInDoc,
+        Map<String, Integer> duplicateOrNonObjectPrefixes,
         boolean[] docHasProfileGuard) throws IOException {
         Set<String> seenFieldsInObject = new HashSet<>();
         while (true) {
@@ -1077,8 +1185,9 @@ public final class DeclarativeDatabaseSettingsExtractor {
             }
             int line = Math.max(1, parser.currentTokenLocation().getLineNr());
 
-            // Check profile activation guard presence ONLY (never store profile values).
+            // Check profile/cloud activation guard presence ONLY (never store values).
             if ("spring.config.activate.on-profile".equals(fullPath)
+                || "spring.config.activate.on-cloud-platform".equals(fullPath)
                 || ("spring.profiles".equals(fullPath) && valueToken != JsonToken.START_OBJECT)) {
                 docHasProfileGuard[0] = true;
                 parser.skipChildren();
@@ -1095,6 +1204,7 @@ public final class DeclarativeDatabaseSettingsExtractor {
                 }
                 if (duplicateInMapping || !seenKeysInDoc.add(matched.canonicalKey())) {
                     parser.skipChildren();
+                    duplicateKeysInDoc.add(matched.canonicalKey());
                     docEntries.add(new ParsedEntry(
                         matched.canonicalKey(), line, line, "duplicate", null, null, matched.datasourceName()));
                     continue;
@@ -1110,18 +1220,29 @@ public final class DeclarativeDatabaseSettingsExtractor {
                 continue;
             }
 
-            if (valueToken == JsonToken.START_OBJECT) {
-                if (isRelevantYamlPrefix(fullPath)) {
-                    if (duplicateInMapping) {
-                        docEntries.add(new ParsedEntry(fullPath, line, line, "duplicate", null, null, null));
-                    }
-                    walkYamlObject(parser, fullPath, docEntries, seenKeysInDoc, docHasProfileGuard);
+            // Track relevant YAML parent prefixes independently of the value token type!
+            // A repeated relevant parent (whether object, null, scalar, or array) or a non-object
+            // replacement (e.g. `spring: null` or `spring.datasource: []`) must fail closed.
+            if (isRelevantYamlPrefix(fullPath)) {
+                boolean duplicateExplicitPrefix = duplicateInMapping || !seenExplicitPrefixesInDoc.add(fullPath);
+                if (duplicateExplicitPrefix || valueToken != JsonToken.START_OBJECT) {
+                    duplicateOrNonObjectPrefixes.putIfAbsent(fullPath, line);
+                }
+                if (valueToken == JsonToken.START_OBJECT) {
+                    walkYamlObject(
+                        parser,
+                        fullPath,
+                        docEntries,
+                        seenKeysInDoc,
+                        duplicateKeysInDoc,
+                        seenExplicitPrefixesInDoc,
+                        duplicateOrNonObjectPrefixes,
+                        docHasProfileGuard);
                 } else {
-                    // Never descend into unrelated/secret subtrees (e.g. credentials, hikari.data-source-properties).
                     parser.skipChildren();
                 }
             } else {
-                // Non-allowlisted scalar/array (including url, username, password) — skip without reading text!
+                // Non-allowlisted subtree or scalar (including url, username, password) — skip without reading text!
                 parser.skipChildren();
             }
         }
@@ -1166,13 +1287,15 @@ public final class DeclarativeDatabaseSettingsExtractor {
 
         if (XML_ENTITY_DECL.matcher(text).find()) {
             return new FileParseResult(
-                ConfigFileKind.PERSISTENCE_XML, false, true, 1, "xml-config-parse-error", false, 1, 0, List.of());
+                ConfigFileKind.PERSISTENCE_XML, false, true, 1, "xml-config-parse-error", false, 1, "", 0, List.of());
         }
 
+        List<Set<String>> unitSeenKeys = new ArrayList<>();
+        List<Set<String>> unitDuplicateKeys = new ArrayList<>();
+        List<List<ParsedEntry>> unitEntries = new ArrayList<>();
         try {
             SAXParser parser = createSafeXmlParser();
             Deque<String> stack = new ArrayDeque<>();
-            List<Set<String>> unitSeenKeys = new ArrayList<>();
             DefaultHandler handler = new DefaultHandler() {
                 private Locator locator;
 
@@ -1188,6 +1311,8 @@ public final class DeclarativeDatabaseSettingsExtractor {
                     if ("persistence-unit".equals(local)) {
                         unitCount[0]++;
                         unitSeenKeys.add(new HashSet<>());
+                        unitDuplicateKeys.add(new HashSet<>());
+                        unitEntries.add(new ArrayList<>());
                     } else if ("property".equals(local) && stack.contains("persistence-unit") && stack.contains("properties")) {
                         String propName = attributes.getValue("name");
                         if (propName == null) {
@@ -1201,12 +1326,15 @@ public final class DeclarativeDatabaseSettingsExtractor {
                         }
                         int line = locator == null ? 1 : Math.max(1, locator.getLineNumber());
                         Set<String> seen = unitSeenKeys.getLast();
+                        Set<String> dupes = unitDuplicateKeys.getLast();
+                        List<ParsedEntry> currentUnitEntries = unitEntries.getLast();
                         if (!seen.add(matched.canonicalKey())) {
-                            entries.add(new ParsedEntry(matched.canonicalKey(), line, line, "duplicate", null, null, null));
+                            dupes.add(matched.canonicalKey());
+                            currentUnitEntries.add(new ParsedEntry(matched.canonicalKey(), line, line, "duplicate", null, null, null));
                             return;
                         }
                         String rawVal = attributes.getValue("value");
-                        entries.add(classifyAllowlistedValue(matched, rawVal == null ? "" : rawVal.trim(), line, line));
+                        currentUnitEntries.add(classifyAllowlistedValue(matched, rawVal == null ? "" : rawVal.trim(), line, line));
                     }
                 }
 
@@ -1218,6 +1346,9 @@ public final class DeclarativeDatabaseSettingsExtractor {
                 }
             };
             parser.parse(new InputSource(new ByteArrayInputStream(rawBytes)), handler);
+            for (int idx = 0; idx < unitEntries.size(); idx++) {
+                appendFinalizedDocumentEntries(entries, unitEntries.get(idx), unitDuplicateKeys.get(idx), false);
+            }
         } catch (Exception exception) {
             parseError = true;
             parseErrorLine = 1;
@@ -1231,6 +1362,7 @@ public final class DeclarativeDatabaseSettingsExtractor {
             parseError ? "xml-config-parse-error" : "",
             false,
             1,
+            "",
             unitCount[0],
             entries);
     }
@@ -1243,13 +1375,15 @@ public final class DeclarativeDatabaseSettingsExtractor {
 
         if (XML_ENTITY_DECL.matcher(text).find()) {
             return new FileParseResult(
-                ConfigFileKind.HIBERNATE_CFG_XML, false, true, 1, "xml-config-parse-error", false, 1, 0, List.of());
+                ConfigFileKind.HIBERNATE_CFG_XML, false, true, 1, "xml-config-parse-error", false, 1, "", 0, List.of());
         }
 
+        List<Set<String>> factorySeenKeys = new ArrayList<>();
+        List<Set<String>> factoryDuplicateKeys = new ArrayList<>();
+        List<List<ParsedEntry>> factoryEntries = new ArrayList<>();
         try {
             SAXParser parser = createSafeXmlParser();
             Deque<String> stack = new ArrayDeque<>();
-            List<Set<String>> factorySeenKeys = new ArrayList<>();
             DefaultHandler handler = new DefaultHandler() {
                 private Locator locator;
                 private MatchedKey activeKey;
@@ -1268,6 +1402,8 @@ public final class DeclarativeDatabaseSettingsExtractor {
                     if ("session-factory".equals(local)) {
                         factoryCount[0]++;
                         factorySeenKeys.add(new HashSet<>());
+                        factoryDuplicateKeys.add(new HashSet<>());
+                        factoryEntries.add(new ArrayList<>());
                     } else if ("property".equals(local) && stack.contains("session-factory")) {
                         String propName = attributes.getValue("name");
                         if (propName == null) {
@@ -1297,11 +1433,14 @@ public final class DeclarativeDatabaseSettingsExtractor {
                     if ("property".equals(local) && activeKey != null) {
                         int endLine = locator == null ? activeStartLine : Math.max(activeStartLine, locator.getLineNumber());
                         Set<String> seen = factorySeenKeys.getLast();
+                        Set<String> dupes = factoryDuplicateKeys.getLast();
+                        List<ParsedEntry> currentFactoryEntries = factoryEntries.getLast();
                         if (!seen.add(activeKey.canonicalKey())) {
-                            entries.add(new ParsedEntry(activeKey.canonicalKey(), activeStartLine, endLine, "duplicate", null, null, null));
+                            dupes.add(activeKey.canonicalKey());
+                            currentFactoryEntries.add(new ParsedEntry(activeKey.canonicalKey(), activeStartLine, endLine, "duplicate", null, null, null));
                         } else {
                             String rawVal = activeValue == null ? "" : activeValue.toString().trim();
-                            entries.add(classifyAllowlistedValue(activeKey, rawVal, activeStartLine, endLine));
+                            currentFactoryEntries.add(classifyAllowlistedValue(activeKey, rawVal, activeStartLine, endLine));
                         }
                         activeKey = null;
                         activeValue = null;
@@ -1312,6 +1451,9 @@ public final class DeclarativeDatabaseSettingsExtractor {
                 }
             };
             parser.parse(new InputSource(new ByteArrayInputStream(rawBytes)), handler);
+            for (int idx = 0; idx < factoryEntries.size(); idx++) {
+                appendFinalizedDocumentEntries(entries, factoryEntries.get(idx), factoryDuplicateKeys.get(idx), false);
+            }
         } catch (Exception exception) {
             parseError = true;
             parseErrorLine = 1;
@@ -1325,6 +1467,7 @@ public final class DeclarativeDatabaseSettingsExtractor {
             parseError ? "xml-config-parse-error" : "",
             false,
             1,
+            "",
             factoryCount[0],
             entries);
     }
