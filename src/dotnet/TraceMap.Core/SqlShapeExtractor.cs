@@ -271,11 +271,21 @@ public static class SqlShapeExtractor
                 i += length - 1;
                 result.Append(' ');
             }
-            else if (c == '$' && (i == 0 || !IsWord(text[i - 1])))
+            else if (c == '$')
             {
                 var end = i + 1;
-                while (end < text.Length && IsWord(text[end]) && text[end] != '$') end++;
-                if (end == text.Length || text[end] != '$')
+                var validTag = true;
+                while (end < text.Length && text[end] != '$' && end - i <= 64)
+                {
+                    var ch = text[end];
+                    if (end == i + 1 ? !(char.IsLetter(ch) || ch == '_') : !(char.IsLetterOrDigit(ch) || ch == '_'))
+                    {
+                        validTag = false;
+                        break;
+                    }
+                    end++;
+                }
+                if (!validTag || end == text.Length || text[end] != '$')
                 {
                     result.Append(c);
                     previous = text.AsSpan(i, 1);
