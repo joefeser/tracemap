@@ -666,9 +666,10 @@ final class MavenDependencyScopingTest {
             </project>
             """);
 
-        // Prefixed child sections under unprefixed <project> must still be extracted.
+        // Prefixed child sections under unprefixed <project> must still be extracted for Maven POM namespace,
+        // while foreign namespaces must NOT fabricate dependency facts.
         Files.writeString(repo.resolve("prefixed-children/pom.xml"), """
-            <project xmlns:m="http://maven.apache.org/POM/4.0.0">
+            <project xmlns:m="http://maven.apache.org/POM/4.0.0" xmlns:x="http://example.invalid/foreign">
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.example</groupId>
               <artifactId>prefixed-child-app</artifactId>
@@ -680,8 +681,36 @@ final class MavenDependencyScopingTest {
                   <m:version>2.0.13</m:version>
                 </m:dependency>
               </m:dependencies>
+              <x:dependencies>
+                <x:dependency>
+                  <x:groupId>com.example</x:groupId>
+                  <x:artifactId>foreign-phantom</x:artifactId>
+                  <x:version>1.0.0</x:version>
+                </x:dependency>
+              </x:dependencies>
             </project>
             """);
+
+        // BOM-less UTF-16LE POM must decode cleanly and keep accurate opening-tag line spans.
+        Files.createDirectories(repo.resolve("utf16le-nobom"));
+        String utf16LePom = """
+            <?xml version="1.0" encoding="UTF-16LE"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>utf16le-app</artifactId>
+              <version>1.0.0</version>
+              <dependencies>
+                <dependency
+                  xmlns:k="http://example.invalid/k">
+                  <groupId>com.example</groupId>
+                  <artifactId>utf16le-dep</artifactId>
+                  <version>1.0.0</version>
+                </dependency>
+              </dependencies>
+            </project>
+            """;
+        Files.write(repo.resolve("utf16le-nobom/pom.xml"), utf16LePom.getBytes(java.nio.charset.StandardCharsets.UTF_16LE));
 
         // Standalone CR line endings must slice per-dependency snippets instead of hashing the whole POM.
         String crPom = "<project>\r<modelVersion>4.0.0</modelVersion>\r<groupId>com.example</groupId>\r<artifactId>cr-app</artifactId>\r<version>1.0.0</version>\r<dependencies>\r<dependency>\r<groupId>com.example</groupId>\r<artifactId>cr-a</artifactId>\r<version>1.0.0</version>\r</dependency>\r<dependency>\r<groupId>com.example</groupId>\r<artifactId>cr-b</artifactId>\r<version>2.0.0</version>\r</dependency>\r</dependencies>\r</project>\r";
@@ -717,6 +746,15 @@ final class MavenDependencyScopingTest {
         assertTrue(packages(result).stream().anyMatch(f ->
             "prefixed-children/pom.xml".equals(f.evidence().filePath())
                 && "org.slf4j:slf4j-api".equals(f.properties().get("packageName"))));
+        assertFalse(packages(result).stream().anyMatch(f ->
+            "com.example:foreign-phantom".equals(f.properties().get("packageName"))));
+
+        CodeFact utf16LeDep = packages(result).stream()
+            .filter(f -> "utf16le-nobom/pom.xml".equals(f.evidence().filePath()))
+            .findFirst().orElseThrow();
+        assertEquals("com.example:utf16le-dep", utf16LeDep.properties().get("packageName"));
+        assertEquals(8, utf16LeDep.evidence().startLine());
+        assertEquals(13, utf16LeDep.evidence().endLine());
 
         List<CodeFact> crDeps = packages(result).stream()
             .filter(f -> "cr-only/pom.xml".equals(f.evidence().filePath()))

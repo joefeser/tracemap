@@ -107,6 +107,7 @@ public final class BuildFileExtractor {
     }
 
     private static final Pattern XML_ENCODING_DECL = Pattern.compile("<\\?xml\\b[^>]*\\bencoding\\s*=\\s*['\"]([^'\"]+)['\"]");
+    private static final String MAVEN_POM_NS = "http://maven.apache.org/POM/4.0.0";
 
     private static void extractMaven(
         ScanManifest manifest,
@@ -518,6 +519,17 @@ public final class BuildFileExtractor {
             if (rawBytes.length >= 3 && b0 == 0xEF && b1 == 0xBB && (rawBytes[2] & 0xFF) == 0xBF) {
                 return StandardCharsets.UTF_8;
             }
+            if (rawBytes.length >= 4) {
+                int b2 = rawBytes[2] & 0xFF;
+                int b3 = rawBytes[3] & 0xFF;
+                // XML 1.0 Appendix F BOM-less UTF-16BE / UTF-16LE auto-detection ("<?" or "<p").
+                if (b0 == 0x00 && b1 == 0x3C && b2 == 0x00 && b3 != 0x00) {
+                    return StandardCharsets.UTF_16BE;
+                }
+                if (b0 == 0x3C && b1 == 0x00 && b2 != 0x00 && b3 == 0x00) {
+                    return StandardCharsets.UTF_16LE;
+                }
+            }
         }
         int prologLen = Math.min(rawBytes.length, 512);
         String prolog = new String(rawBytes, 0, prologLen, StandardCharsets.ISO_8859_1);
@@ -534,11 +546,12 @@ public final class BuildFileExtractor {
 
     private static Document parseXmlWithLines(byte[] rawBytes, String decodedText) throws Exception {
         DocumentBuilderFactory docFactory = DocumentBuilderFactory.newInstance();
+        docFactory.setNamespaceAware(true);
         docFactory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         Document document = docFactory.newDocumentBuilder().newDocument();
 
         SAXParserFactory saxFactory = SAXParserFactory.newInstance();
-        saxFactory.setNamespaceAware(false);
+        saxFactory.setNamespaceAware(true);
         saxFactory.setXIncludeAware(false);
         saxFactory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         saxFactory.setFeature("http://xml.org/sax/features/external-general-entities", false);
@@ -558,9 +571,17 @@ public final class BuildFileExtractor {
 
             @Override
             public void startElement(String uri, String localName, String qName, Attributes attributes) {
-                Element element = document.createElement(qName);
+                String effectiveUri = (uri == null || uri.isEmpty()) ? null : uri;
+                String effectiveQName = (qName == null || qName.isEmpty()) ? localName : qName;
+                Element element = document.createElementNS(effectiveUri, effectiveQName);
                 for (int i = 0; i < attributes.getLength(); i++) {
-                    element.setAttribute(attributes.getQName(i), attributes.getValue(i));
+                    String attrUri = attributes.getURI(i);
+                    String attrQName = attributes.getQName(i);
+                    if (attrUri != null && !attrUri.isEmpty()) {
+                        element.setAttributeNS(attrUri, attrQName, attributes.getValue(i));
+                    } else {
+                        element.setAttribute(attrQName, attributes.getValue(i));
+                    }
                 }
                 int endOfOpenLine = locator == null ? 1 : Math.max(1, locator.getLineNumber());
                 int endOfOpenCol = locator == null ? -1 : locator.getColumnNumber();
@@ -676,6 +697,18 @@ public final class BuildFileExtractor {
         return slash < 0 ? "." : relativePath.substring(0, slash);
     }
 
+    private static boolean isMavenElement(Element element, String expectedLocalName) {
+        String local = element.getLocalName();
+        if (local == null || local.isEmpty()) {
+            local = localTagName(element);
+        }
+        if (!expectedLocalName.equals(local)) {
+            return false;
+        }
+        String ns = element.getNamespaceURI();
+        return ns == null || ns.isEmpty() || MAVEN_POM_NS.equals(ns);
+    }
+
     private static String localTagName(Element element) {
         String tagName = element.getTagName();
         int colon = tagName.indexOf(':');
@@ -690,7 +723,7 @@ public final class BuildFileExtractor {
         NodeList children = parent.getChildNodes();
         for (int i = 0; i < children.getLength(); i++) {
             Node child = children.item(i);
-            if (child instanceof Element element && tag.equals(localTagName(element))) {
+            if (child instanceof Element element && isMavenElement(element, tag)) {
                 result.add(element);
             }
         }
@@ -788,7 +821,7 @@ public final class BuildFileExtractor {
         NodeList children = parent.getChildNodes();
         for (int i = 0; i < children.getLength(); i++) {
             Node child = children.item(i);
-            if (child instanceof Element element && tag.equals(localTagName(element))) {
+            if (child instanceof Element element && isMavenElement(element, tag)) {
                 return element;
             }
         }
