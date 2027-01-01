@@ -61,3 +61,45 @@ The standalone and project regression fixtures on `5cb64f165` retained a
 valid sibling call with zero import-resolution gaps. Both now report four
 unassessed import statements and one parsed source out of three. Both retain
 `FailedOrPartial` coverage.
+
+### Package roots, unsupported layouts, and identity compatibility
+
+`python-adapter/0.5.0` (`python-inventory/0.2.0`, `python-ast/0.6.0`) resolves
+package roots per nearest enclosing manifest directory using conventional `src/`
+roots (when `src/__init__.py` is absent) and bounded static packaging metadata
+from `pyproject.toml` and `setup.cfg` only:
+
+- Setuptools (`[tool.setuptools.package-dir]`, `[tool.setuptools] packages`,
+  `[tool.setuptools.packages.find]`, and `setup.cfg` `[options] package_dir`,
+  `[options.package_dir]`, `packages`, `find:`, `find_namespace:`)
+- Poetry (`[tool.poetry] packages` with `include` / `from`)
+- Hatch (`[tool.hatch.build.targets.wheel]` `sources` prefix stripping and
+  `packages`)
+- PDM (`[tool.pdm.build] package-dir`)
+- Flit (`[tool.flit.module] name`)
+
+Unsupported or unproven layouts never execute `setup.py` or build backends and
+emit explicit `Tier4Unknown` `AnalysisGap` facts under
+`python.ast.dynamic-boundary.v1` (plus manifest `knownGaps`):
+
+- `PythonAmbiguousPackageRoot`: nested `__init__.py` package below a manifest or
+  repo root (such as `ns/alpha/__init__.py` with a bare `pyproject.toml`, a
+  `setup.py`-only project, `setup.cfg` `packages = find:` without namespace
+  discovery, `--no-metadata`, or a skipped/unparseable manifest) where static
+  evidence cannot distinguish a flat PEP 420 namespace from a custom source
+  root.
+- `PythonConflictingPackageRoot`: incompatible static root declarations across
+  `pyproject.toml`/`setup.cfg`/tool tables or a declared source root that itself
+  contains `__init__.py`.
+- `PythonUnsupportedPackageRoot`: non-identity `package-dir` mappings (such as
+  `"demo" = "renamed_dir"`), Poetry `to=` or Hatch non-empty `sources`
+  relocations, missing/excluded/repo-escaping declared roots, or malformed
+  static root config.
+
+Identity compatibility: `src/` layouts, regular flat packages, nested projects,
+and custom `package-dir` roots (`lib/demo` -> `demo`) retain identical symbol
+IDs across `python-adapter/0.3.0`–`0.5.0`. Flat namespace packages with positive
+static packaging evidence change from dropped-prefix IDs (`alpha.util.run`) to
+namespace-qualified IDs (`ns.alpha.util.run`) so declaration IDs and
+import-derived targets agree; rescan both revisions with `python-adapter/0.5.0`
+before diffing snapshots for affected repositories.

@@ -243,21 +243,31 @@ class AstVisitor(ast.NodeVisitor):
         for alias in node.names:
             root = alias.name.split(".")[0]
             self.ctx.imports.add(root)
-            self.ctx.import_aliases[alias.asname or root] = alias.name
+            if alias.asname:
+                self.ctx.import_aliases[alias.asname] = alias.name
+            else:
+                self.ctx.import_aliases[root] = root
             if root == "sqlalchemy":
                 self.ctx.sqlalchemy_imported = True
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         self._record_import_limit(node)
-        if node.module:
-            root = node.module.split(".")[0]
-            self.ctx.imports.add(root)
+        resolved_module = _resolve_import_from_module(
+            self.module,
+            self.rel.endswith("/__init__.py") or self.rel == "__init__.py",
+            node.level,
+            node.module,
+        )
+        if resolved_module:
+            root = resolved_module.split(".")[0]
+            if node.level == 0:
+                self.ctx.imports.add(root)
+                if root == "sqlalchemy":
+                    self.ctx.sqlalchemy_imported = True
             for alias in node.names:
                 if alias.name != "*":
-                    self.ctx.import_aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
-            if root == "sqlalchemy":
-                self.ctx.sqlalchemy_imported = True
+                    self.ctx.import_aliases[alias.asname or alias.name] = f"{resolved_module}.{alias.name}"
         self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -756,13 +766,14 @@ class AstVisitor(ast.NodeVisitor):
             return
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
-                local = alias.asname or alias.name.split(".")[0]
+                root = alias.name.split(".")[0]
+                local = alias.asname or root
                 if local in frame.global_names or local in frame.nonlocal_names:
                     continue
                 if unreachable or local in frame.sticky_non_imports:
                     continue
                 frame.non_import_bindings.discard(local)
-                frame.import_aliases[local] = alias.name
+                frame.import_aliases[local] = alias.name if alias.asname else root
             return
         if isinstance(stmt, ast.ImportFrom):
             if stmt.module and stmt.level == 0:
@@ -1372,7 +1383,7 @@ def _prepass_python_files(files: list[ParsedPythonFile]) -> PythonPrepass:
     local_flask_vars: set[str] = set()
     include_prefixes: dict[str, str] = {}
     for item in files:
-        aliases = _import_aliases(item.root)
+        aliases = _import_aliases(item.root, item.module, item.path.name == "__init__.py")
         aliases_by_file[item.rel] = aliases
         for node in ast.walk(item.root):
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Call):
@@ -1447,17 +1458,44 @@ def _symbols_match(left: str, right: str) -> bool:
     return left == right or left.endswith("." + right) or right.endswith("." + left)
 
 
-def _import_aliases(root: ast.Module) -> dict[str, str]:
+def _resolve_import_from_module(
+    current_module: str,
+    is_package_init: bool,
+    level: int,
+    module: str | None,
+) -> str | None:
+    if level == 0:
+        return module
+    if not current_module or current_module == "__init__":
+        return None
+    package_parts = current_module.split(".") if is_package_init else current_module.split(".")[:-1]
+    ascend = level - 1
+    if ascend > len(package_parts):
+        return None
+    base_parts = package_parts[: len(package_parts) - ascend]
+    if module:
+        full_parts = [*base_parts, *module.split(".")]
+    else:
+        full_parts = base_parts
+    return ".".join(full_parts) if full_parts else None
+
+
+def _import_aliases(root: ast.Module, current_module: str = "", is_package_init: bool = False) -> dict[str, str]:
     aliases: dict[str, str] = {}
     for node in root.body:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 root_name = alias.name.split(".")[0]
-                aliases[alias.asname or root_name] = alias.name
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            for alias in node.names:
-                if alias.name != "*":
-                    aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+                if alias.asname:
+                    aliases[alias.asname] = alias.name
+                else:
+                    aliases[root_name] = root_name
+        elif isinstance(node, ast.ImportFrom):
+            resolved_module = _resolve_import_from_module(current_module, is_package_init, node.level, node.module)
+            if resolved_module:
+                for alias in node.names:
+                    if alias.name != "*":
+                        aliases[alias.asname or alias.name] = f"{resolved_module}.{alias.name}"
     return aliases
 
 

@@ -6706,9 +6706,10 @@ rules:
       - ParameterDeclared
     limitations:
       - Python MVP does not run a type checker or import user code.
-      - Module names derive from top-level package roots (`src/` layout when `src` is not itself a package, top-level `__init__.py` parents, or repo root for namespace/flat layouts) and local classes/functions are qualified by enclosing lexical scopes (`<locals>`, `python-adapter/0.3.0`, `python-ast/0.5.0`); duplicate module names across roots or root-level `__init__.py` emit explicit `Tier4Unknown` gaps.
+      - Module names derive from bounded static package-root resolution (`python-adapter/0.5.0`, `python-inventory/0.2.0`, `python-ast/0.6.0`): conventional `src/` roots (when `src` is not itself a package), bounded static `pyproject.toml`/`setup.cfg` packaging declarations (setuptools `package-dir`/`packages`/`packages.find`, `setup.cfg` `package_dir`/`packages`/`find:`/`find_namespace:`, Poetry `packages`, Hatch `sources`/`packages`, PDM `package-dir`, Flit `module.name`) scoped per nearest enclosing manifest directory, top-level `__init__.py` parents directly under a manifest or repo root, or repo root for flat namespace layouts without `__init__.py`; local classes/functions are qualified by enclosing lexical scopes (`<locals>`).
+      - Dynamic `setup.py` and build backends are never executed; non-identity `package-dir` or Poetry/Hatch remappings, repo-escaping/missing/malformed static root declarations, conflicting static metadata, duplicate module names across roots, root-level `__init__.py`, and nested `__init__.py` directories lacking positive static packaging evidence emit explicit `Tier4Unknown` gaps (`PythonAmbiguousPackageRoot`, `PythonConflictingPackageRoot`, `PythonUnsupportedPackageRoot`, `PythonAmbiguousModuleRoot`, `PythonRootPackageInitAmbiguous`) rather than claiming a proven mapping.
       - Parameters retain positional-only, positional-or-keyword, variadic (`*args`/`**kwargs`), and keyword-only declarations with `parameterKind`, `hasDefault`, `isReceiver`, and declaration-order ordinals.
-      - Symbol IDs from `python-adapter/0.3.0` are not cross-comparable with `python-adapter/0.1.0`/`0.2.0` graph snapshots; rescan both revisions with the same scanner version before diffing edges or paths.
+      - Symbol IDs from `python-adapter/0.3.0`+ are not cross-comparable with `python-adapter/0.1.0`/`0.2.0` graph snapshots; `python-adapter/0.5.0` preserves existing IDs for `src/`, regular flat packages, and `package-dir`-mapped custom roots while restoring namespace prefixes on flat namespace packages with positive static packaging evidence, so rescan both revisions with the same scanner version before diffing flat-namespace repositories.
       - Dynamic class creation, monkey patching, decorators that add members, and runtime annotations are not expanded.
 
   - id: python.ast.imports.v1
@@ -6797,7 +6798,7 @@ rules:
       - AnalysisGap
       - HttpRouteBinding
     limitations:
-      - Dynamic routes, dynamic SQL, dynamic config keys, importlib targets, and unparsable files remain review evidence rather than resolved facts.
+      - Dynamic routes, dynamic SQL, dynamic config keys, importlib targets, unparsable files, and unproven, conflicting, or unsupported static package-root layouts remain `Tier4Unknown` review evidence rather than resolved facts.
 
   - id: python.integration.fastapi.v1
     name: Python FastAPI integration

@@ -13,7 +13,7 @@ from .constants import EvidenceTiers, FactTypes, RuleIds, ScannerVersions
 from .fact_factory import create_fact, evidence
 from .git_metadata import read_git_metadata
 from .hashes import sha256_hex
-from .inventory import create_scan_id, discover_inventory, package_roots, source_snapshot_digest
+from .inventory import PackageRootGap, create_scan_id, discover_inventory, resolve_package_roots, source_snapshot_digest
 from .lockfiles import read_lockfiles
 from .metadata import read_package_metadata
 from .models import CodeFact, FileInventoryItem, ScanManifest, ScanOptions
@@ -47,7 +47,8 @@ def scan(
         ScannerVersions.TRACE_MAP_PY,
         sha256_hex,
     )
-    roots = package_roots(repo, inventory)
+    root_resolution = resolve_package_roots(repo, inventory, read_metadata=not options.no_metadata)
+    roots = root_resolution.roots
     base_manifest = ScanManifest(
         scan_id,
         git.repo_name,
@@ -71,6 +72,7 @@ def scan(
     facts: list[CodeFact] = []
     facts.extend(_repo_facts(base_manifest))
     facts.extend(_inventory_facts(base_manifest, inventory, gaps))
+    facts.extend(_package_root_gap_facts(base_manifest, root_resolution.gaps, gaps))
     usable = [Path(item.absolute_path) for item in inventory if not item.skipped]
     metadata_files = [path for path in usable if _kind(path, inventory) == "PythonMetadata"]
     lockfile_files = [path for path in usable if _kind(path, inventory) == "PythonLockfile"]
@@ -219,6 +221,37 @@ def _inventory_facts(manifest: ScanManifest, inventory: list[FileInventoryItem],
         )
         if item.skipped:
             gaps.append(f"FileSkippedMaxSize: {item.relative_path}")
+    return facts
+
+
+def _package_root_gap_facts(
+    manifest: ScanManifest,
+    root_gaps: tuple[PackageRootGap, ...],
+    gaps: list[str],
+) -> list[CodeFact]:
+    facts: list[CodeFact] = []
+    for root_gap in root_gaps:
+        summary = f"{root_gap.gap_kind}: {root_gap.file_path} ({root_gap.reason})"
+        gaps.append(summary)
+        props: dict[str, object | None] = {
+            "gapKind": root_gap.gap_kind,
+            "reason": root_gap.reason,
+        }
+        if root_gap.candidate_roots:
+            props["candidateRoots"] = ";".join(root_gap.candidate_roots)
+        if root_gap.package_path:
+            props["packagePath"] = root_gap.package_path
+        facts.append(
+            create_fact(
+                manifest,
+                FactTypes.ANALYSIS_GAP,
+                RuleIds.PY_BOUNDARY,
+                EvidenceTiers.TIER4,
+                evidence(root_gap.file_path, 1, 1, "PythonInventoryExtractor", ScannerVersions.INVENTORY),
+                target_symbol=root_gap.file_path,
+                properties=props,
+            )
+        )
     return facts
 
 
