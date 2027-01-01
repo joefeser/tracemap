@@ -510,6 +510,21 @@ public static partial class ProjectOwnershipExtractor
             foreach (var (proj, _) in inclusions) distinctOwners.Add(proj);
             foreach (var claim in explicitClaims) distinctOwners.Add(claim.OwnerProject);
 
+            // Fail closed on conflict detection: a guarded Include (conditional ItemGroup/Import/TFM,
+            // unresolved import, item-cap truncation, or wildcard/conditional Remove uncertainty) cannot
+            // prove sole ownership on its own, but MUST still block another project from claiming sole
+            // ownership of the same physical SQL file.
+            var guardedIncludeOwners = (candidateItemsBySql.GetValueOrDefault(sqlPath) ?? [])
+                .Where(item => item.Record.Operation == "Include" && item.Record.Eligibility == "guarded")
+                .Select(item => item.ProjectPath)
+                .ToArray();
+            var competingOwnerSet = new SortedSet<string>(distinctOwners, StringComparer.Ordinal);
+            if (distinctOwners.Count > 0)
+            {
+                foreach (var guardedOwner in guardedIncludeOwners)
+                    competingOwnerSet.Add(guardedOwner);
+            }
+
             string ownershipStatus;
             string ownerProject = "unknown";
             string ownershipBasis = "none";
@@ -543,12 +558,12 @@ public static partial class ProjectOwnershipExtractor
                 explicitIntentEngine = concreteMappingEngines[0];
             }
 
-            if (distinctOwners.Count > 1)
+            if (competingOwnerSet.Count > 1)
             {
                 ownershipStatus = "competing-owners";
-                competingOwnersCsv = string.Join(',', distinctOwners);
-                foreach (var comp in distinctOwners) candidateOwners.Add(comp);
-                if (inclusions.Select(i => i.ProjectPath).Distinct(StringComparer.Ordinal).Count() > 1)
+                competingOwnersCsv = string.Join(',', competingOwnerSet);
+                foreach (var comp in competingOwnerSet) candidateOwners.Add(comp);
+                if (inclusions.Select(i => i.ProjectPath).Concat(guardedIncludeOwners).Distinct(StringComparer.Ordinal).Count() > 1)
                     candidateReasons.Add("shared-script-competing-owner");
                 facts.Add(SqlOwnershipGap(
                     manifest,

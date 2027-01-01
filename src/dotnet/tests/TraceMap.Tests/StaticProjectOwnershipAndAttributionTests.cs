@@ -1185,6 +1185,70 @@ public sealed class StaticProjectOwnershipAndAttributionTests
         Assert.Equal("unknown", unresolvedAttr.Properties["dependencyHintFamily"]);
     }
 
+    [Fact]
+    public void Guarded_unresolved_import_and_truncated_inclusions_still_trigger_competing_owners_against_another_project()
+    {
+        using var repo = new TempDirectory();
+        using var output = new TempDirectory();
+
+        // Shared script 1: legacy sqlproj with unresolved import + unconditional csproj -> competing-owners!
+        Write(repo.Path, "LegacyDb/LegacyDb.sqlproj", """
+            <Project DefaultTargets="Build">
+              <Import Project="$(SqlTargetsPath)" />
+              <ItemGroup>
+                <Build Include="../shared/001_unresolved_vs_clean.sql" />
+              </ItemGroup>
+            </Project>
+            """);
+        Write(repo.Path, "CleanApi/CleanApi.csproj", Project(Npgsql,
+            "    <Content Include=\"../shared/001_unresolved_vs_clean.sql\" />\n" +
+            "    <Content Include=\"../shared/002_cond_vs_clean.sql\" />\n" +
+            "    <Content Include=\"../shared/003_trunc_vs_clean.sql\" />"));
+
+        // Shared script 2: conditional ItemGroup inclusion in sibling csproj + unconditional CleanApi -> competing-owners!
+        Write(repo.Path, "CondApi/CondApi.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+              <ItemGroup Condition="'$(IncludeShared)' == 'true'">
+                <Content Include="../shared/002_cond_vs_clean.sql" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        // Shared script 3: item-cap truncated sqlproj + unconditional CleanApi -> competing-owners!
+        var filler = string.Join(';', Enumerable.Range(0, 8200).Select(i => $"x{i}.sql"));
+        Write(repo.Path, "TruncDb/TruncDb.sqlproj", $"""
+            <Project DefaultTargets="Build">
+              <ItemGroup>
+                <Build Include="../shared/003_trunc_vs_clean.sql" />
+                <Build Include="{filler}" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        Write(repo.Path, "shared/001_unresolved_vs_clean.sql", PortableDdl);
+        Write(repo.Path, "shared/002_cond_vs_clean.sql", PortableDdl);
+        Write(repo.Path, "shared/003_trunc_vs_clean.sql", PortableDdl);
+
+        var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+
+        foreach (var (path, expectedCompetitors) in new[]
+                 {
+                     ("shared/001_unresolved_vs_clean.sql", "CleanApi/CleanApi.csproj,LegacyDb/LegacyDb.sqlproj"),
+                     ("shared/002_cond_vs_clean.sql", "CleanApi/CleanApi.csproj,CondApi/CondApi.csproj"),
+                     ("shared/003_trunc_vs_clean.sql", "CleanApi/CleanApi.csproj,TruncDb/TruncDb.sqlproj")
+                 })
+        {
+            var own = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlFileOwnershipResolved && f.Evidence.FilePath == path);
+            Assert.Equal("competing-owners", own.Properties["ownershipStatus"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, own.EvidenceTier);
+            Assert.Equal(expectedCompetitors, own.Properties["competingOwners"]);
+            var attr = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlProviderAttributionResolved && f.Evidence.FilePath == path);
+            Assert.Equal("unknown", attr.Properties["dependencyHintFamily"]);
+            Assert.Equal("unknown", attr.Properties["resolvedProviderFamily"]);
+        }
+    }
+
     private static string[] BuildFixture(string root, string name, bool explicitlyMapped)
     {
         switch (name)
