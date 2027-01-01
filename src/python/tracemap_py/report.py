@@ -66,18 +66,30 @@ def render_report(manifest: ScanManifest, facts: list[CodeFact]) -> str:
             lines.append(f"- {gap}")
     else:
         lines.append("- None recorded.")
-    lines.extend(
-        [
-            "",
-            "## Python Limitations",
-            "",
-            "- Target modules were not imported or executed.",
-            "- Decorators, framework startup, runtime dependency injection, branch feasibility, and dynamic dispatch were not evaluated.",
-            "- Real Python MVP facts do not emit Tier1 `PropertyAccessed` or `MethodInvoked`.",
-            "- No-match reducer outcomes are expected to be `NoEvidenceReducedCoverage` for MVP Python indexes.",
-            "",
-        ]
-    )
+    db_settings = [fact for fact in facts if fact.fact_type == FactTypes.DATABASE_SETTING_DECLARED]
+    sql_resources = [fact for fact in facts if fact.fact_type == FactTypes.SQL_RESOURCE_DECLARED]
+    if db_settings:
+        lines.extend(["", "## Declarative Database Settings", ""])
+        lines.extend(_declarative_setting_lines(db_settings))
+    if sql_resources:
+        lines.extend(["", "## Standalone SQL Resources", ""])
+        lines.extend(_sql_resource_lines(sql_resources))
+    limitations = [
+        "",
+        "## Python Limitations",
+        "",
+        "- Target modules were not imported or executed.",
+        "- Decorators, framework startup, runtime dependency injection, branch feasibility, and dynamic dispatch were not evaluated.",
+        "- Real Python MVP facts do not emit Tier1 `PropertyAccessed` or `MethodInvoked`.",
+        "- No-match reducer outcomes are expected to be `NoEvidenceReducedCoverage` for MVP Python indexes.",
+    ]
+    if db_settings or sql_resources:
+        limitations.append(
+            "- Declarative database settings and standalone SQL resource facts use closed allowlisted non-secret tokens only, "
+            "never inspect connection strings/URLs/credentials/env values, never execute settings modules, and never prove runtime database selection or SQL dialect execution."
+        )
+    limitations.append("")
+    lines.extend(limitations)
     return "\n".join(lines)
 
 
@@ -104,3 +116,31 @@ def _format_sql_query_pattern(fact: CodeFact) -> str:
 def _prop(fact: CodeFact, key: str) -> str:
     value = fact.properties.get(key)
     return str(value).strip() if value is not None else ""
+
+
+def _declarative_setting_lines(settings: list[CodeFact]) -> list[str]:
+    ordered = sorted(
+        settings,
+        key=lambda f: (f.evidence.file_path, f.evidence.start_line, f.contract_element or ""),
+    )[:50]
+    return [
+        f"- `{_prop(fact, 'configurationKey') or 'unknown'}` provider `{_prop(fact, 'providerFamily') or 'unknown'}` "
+        f"(token `{_prop(fact, 'providerToken') or 'unknown'}`, module `{_prop(fact, 'module') or '.'}`, "
+        f"scope `{_prop(fact, 'scope') or 'unknown'}`, runtimeUseProven=`{_prop(fact, 'runtimeUseProven') or 'false'}`, "
+        f"rule `{fact.rule_id}`, {fact.evidence_tier}) at `{fact.evidence.file_path}:{fact.evidence.start_line}`"
+        for fact in ordered
+    ]
+
+
+def _sql_resource_lines(resources: list[CodeFact]) -> list[str]:
+    ordered = sorted(
+        resources,
+        key=lambda f: (f.evidence.file_path, f.evidence.start_line, f.contract_element or ""),
+    )[:50]
+    return [
+        f"- `{fact.evidence.file_path}` ownership `{_prop(fact, 'ownershipStatus') or 'unowned'}` "
+        f"(`{_prop(fact, 'ownershipBasis') or 'unowned'}`) provider `{_prop(fact, 'resolvedProviderFamily') or 'unknown'}` "
+        f"via `{_prop(fact, 'resolvedProviderBasis') or 'unknown'}` (module `{_prop(fact, 'module') or 'unowned'}`, "
+        f"runtimeUseProven=`{_prop(fact, 'runtimeUseProven') or 'false'}`, rule `{fact.rule_id}`, {fact.evidence_tier})"
+        for fact in ordered
+    ]

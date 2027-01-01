@@ -11,6 +11,12 @@ import re
 import stat
 import tomllib
 
+from .declarative_db_extractor import (
+    django_settings_snapshot_projection,
+    is_django_database_settings_file,
+    is_django_settings_filename,
+    is_ownership_path,
+)
 from .models import FileInventoryItem, ScanOptions
 from .pathing import matches_any, relative_to
 
@@ -36,7 +42,7 @@ EXCLUDED_DIRS = {
     "node_modules",
 }
 
-CONFIG_EXTENSIONS = {".env", ".ini", ".cfg", ".toml", ".yaml", ".yml", ".json"}
+CONFIG_EXTENSIONS = {".ini", ".cfg", ".toml", ".yaml", ".yml", ".json"}
 SQL_EXTENSIONS = {".sql"}
 METADATA_NAMES = {"pyproject.toml", "setup.cfg", "setup.py", "Pipfile"}
 LOCKFILE_NAMES = {"uv.lock", "poetry.lock"}
@@ -76,7 +82,13 @@ def discover_inventory(repo: Path, options: ScanOptions) -> list[FileInventoryIt
             if not kind:
                 continue
             size = path.stat().st_size
-            items.append(FileInventoryItem(rel, str(resolved), kind, size, size > options.max_file_byte_size))
+            skipped = size > options.max_file_byte_size
+            if kind == "PythonSource":
+                if skipped and is_django_settings_filename(rel):
+                    kind = "DjangoSettings"
+                elif not skipped and is_django_database_settings_file(resolved, rel):
+                    kind = "DjangoSettings"
+            items.append(FileInventoryItem(rel, str(resolved), kind, size, skipped))
     by_rel = {item.relative_path: item for item in items}
     if not options.no_metadata:
         _discover_requirements_include_targets(repo, output, options, roots, by_rel)
@@ -175,7 +187,13 @@ def _extract_raw_include_targets(text: str) -> list[str]:
 
 def classify(path: Path) -> str | None:
     name = path.name
+    lower_name = name.lower()
     suffix = path.suffix.lower()
+    # Secret-safety boundary (#1031): .env files are never inventoried, parsed, or hashed.
+    if lower_name == ".env" or lower_name.startswith(".env.") or suffix == ".env":
+        return None
+    if is_ownership_path(name):
+        return "SqlOwnership"
     if suffix == ".py":
         return "PythonSource"
     if suffix == ".pyi":
@@ -186,7 +204,7 @@ def classify(path: Path) -> str | None:
         return "PythonMetadata"
     if suffix in SQL_EXTENSIONS:
         return "SqlFile"
-    if suffix in CONFIG_EXTENSIONS or name == ".env":
+    if suffix in CONFIG_EXTENSIONS:
         return "ConfigFile"
     return None
 
@@ -195,6 +213,21 @@ def source_snapshot_digest(inventory: list[FileInventoryItem]) -> str:
     digest = hashlib.sha256()
     digest.update(b"scan-truth-source-snapshot/v1\0")
     for item in sorted(inventory, key=lambda value: value.relative_path):
+        if item.kind == "DjangoSettings":
+            if item.skipped:
+                values = (item.relative_path, item.kind, "skipped-before-analysis")
+            else:
+                try:
+                    text = Path(item.absolute_path).read_text(encoding="utf-8-sig")
+                    projection = django_settings_snapshot_projection(item.relative_path, text)
+                    proj_hash = hashlib.sha256(projection.encode("utf-8")).hexdigest()
+                except (OSError, UnicodeDecodeError):
+                    proj_hash = "unreadable-django-settings"
+                values = (item.relative_path, item.kind, "secret-safe-projection", proj_hash)
+            for value in values:
+                digest.update(value.encode("utf-8"))
+                digest.update(b"\0")
+            continue
         if item.skipped:
             byte_length = item.size_bytes
             content_hash = "skipped-before-analysis"

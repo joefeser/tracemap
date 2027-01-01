@@ -98,8 +98,43 @@ emit explicit `Tier4Unknown` `AnalysisGap` facts under
 
 Identity compatibility: `src/` layouts, regular flat packages, nested projects,
 and custom `package-dir` roots (`lib/demo` -> `demo`) retain identical symbol
-IDs across `python-adapter/0.3.0`–`0.5.0`. Flat namespace packages with positive
+IDs across `python-adapter/0.3.0`–`0.6.0`. Flat namespace packages with positive
 static packaging evidence change from dropped-prefix IDs (`alpha.util.run`) to
 namespace-qualified IDs (`ns.alpha.util.run`) so declaration IDs and
-import-derived targets agree; rescan both revisions with `python-adapter/0.5.0`
+import-derived targets agree; rescan both revisions with `python-adapter/0.5.0`+
 before diffing snapshots for affected repositories.
+
+### Secret-safe declarative database settings (`FX-14b`)
+
+`python-adapter/0.6.0` (`python-inventory/0.3.0`,
+`python-declarative-db-settings/0.1.0`) implements the shared cross-adapter
+contract in `docs/DECLARATIVE_DATABASE_SETTINGS.md`:
+
+- Emits `DatabaseSettingDeclared` (`python.database.declarative-settings.v1`)
+  for exact allowlisted literal Django `DATABASES['<alias>']['ENGINE']` tokens
+  (`django.db.backends.postgresql`, `django.db.backends.postgresql_psycopg2`,
+  `django.contrib.gis.db.backends.postgis`, `django.db.backends.mysql`,
+  `django.contrib.gis.db.backends.mysql`, `django.db.backends.sqlite3`,
+  `django.contrib.gis.db.backends.spatialite`, `django.db.backends.oracle`,
+  `django.contrib.gis.db.backends.oracle`, `mssql`, `sql_server.pyodbc`) parsed
+  strictly via static Python AST without importing or executing settings
+  modules.
+- Emits `SqlResourceDeclared` (`python.database.sql-resource.v1`) for
+  standalone `.sql` files, requiring explicit `sql-ownership/v1` manifests
+  (`tracemap-sql-ownership.json`) or per-file sidecars
+  (`*.sql.tracemap-sql-ownership.json`) for `ownershipStatus="owned"`. Unmapped
+  `.sql` files remain `unowned` at `Tier4Unknown`.
+- Emits `AnalysisGap` (`python.database.declarative-settings.gap.v1`) at
+  `Tier4Unknown` for dynamic expressions, f-strings, variables, function calls,
+  dict unpacking, mutated dicts, conditional branches, trailing wildcard
+  imports, unsupported tokens, parse/size failures, conflicting aliases,
+  setting-vs-dependency conflicts, competing ownership, and invalid ownership
+  mappings.
+- Coordinates with `#1028` requirement scoping so dev/test/lint/docs/optional/
+  constraint/ambiguous requirements and lockfile entries never bleed into
+  production driver hints.
+- Enforces secret-safety and secret-rotation invariance: `.env` files are never
+  inventoried or parsed; `NAME`, `USER`, `PASSWORD`, `HOST`, `PORT`, `OPTIONS`,
+  `DATABASE_URL`, and connection URLs are never inspected, stored, logged, or
+  hashed; and Django `DATABASES` modules use a secret-safe snapshot projection
+  with `sizeBytesRedacted="true"`.
