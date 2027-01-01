@@ -8096,6 +8096,43 @@ rules:
       - Gap messages and properties must use closed vocabulary, counts, status fields, or hashes only; raw SQL, query dictionaries, values, snippets, paths, remotes, URLs, hosts, credentials, tokens, and private labels must not be rendered.
       - Conservative gaps may be replaced by future SourceKit/compiler, data-flow, wrapper, or metadata-specific slices; runtime-only behavior remains out of scope.
 
+  - id: swift.database.declarative-settings.v1
+    name: Swift secret-safe declarative database settings
+    description: Extracts exact allowlisted non-secret Vapor/Fluent dialect factory tokens from static SwiftSyntax ASTs (`databases.use(.postgres|.mysql|.sqlite|.mongo(...))`) scoped to the owning non-test SwiftPM target or package.
+    evidenceTier: Tier2Structural or Tier3SyntaxOrTextual
+    emits:
+      - DatabaseSettingDeclared
+    limitations:
+      - Only exact allowlisted non-secret Fluent dialect factory tokens are admitted (postgres, mysql, sqlite, mongo) with closed safe alias labels (psql, postgres, mysql, sqlite, mongo, default, or custom).
+      - Configuration constructors and arguments (SQLPostgresConfiguration, PostgresConfiguration, MySQLConfiguration, SQLiteConfiguration, MongoConfiguration, DatabaseConfigurationFactory), connection strings, URLs, URL prefixes/schemes, credentials, hosts, ports, environment values, and secret-derived digests are never inspected, stored, logged, or hashed.
+      - Swift files are parsed strictly as bounded static SwiftSyntax ASTs and are never built or executed.
+      - Test targets (`.testTarget` and `Tests/` directories) are isolated and never establish production provider attribution.
+      - Declarative database settings carry runtimeUseProven=false, useProven=false, and parserSwitchAllowed=false; they never prove runtime provider selection, deployment configuration, or database connectivity.
+      - Conditional compilation (`#if`), runtime branching (`if`, `switch`, `guard else`, ternary), dynamic factory expressions, unsupported tokens, syntax parse errors, multiple aliases, and cross-source conflicts emit swift.database.declarative-settings.gap.v1 at Tier4Unknown and never silently pick a winner.
+
+  - id: swift.database.sql-resource.v1
+    name: Swift neutral standalone SQL resource attribution
+    description: Emits neutral standalone .sql resource attribution facts scoped strictly to explicitly linked Swift targets or packages (`sql-ownership/v1` manifests/sidecars), combining layered explicit intent, target-scoped Vapor/Fluent declarative settings, and non-test target-scoped Package.swift driver product hints without cross-target bleed.
+    evidenceTier: Tier2Structural, Tier3SyntaxOrTextual, or Tier4Unknown
+    emits:
+      - SqlResourceDeclared
+    limitations:
+      - Unmapped standalone Vapor SQL files (including files under `Migrations/` or inside a target directory without explicit `sql-ownership/v1` linkage) remain neutral and unowned at Tier4Unknown with no configured provider candidate (#1024).
+      - Neither an adjacent `import FluentPostgresDriver`, nor a file name, nor package-level `.package(url: ...)` declarations establish a standalone SQL resource's engine.
+      - `.testTarget` dependencies and sibling targets never bleed across targets or establish production provider hints; multi-target `Package.swift` package-level ownership without target-specific linkage fails closed at Tier4Unknown.
+      - Explicit conflicts between declarative settings, multiple database aliases, target-scoped driver product dependencies, or invalid explicit intent fail closed to Tier4Unknown.
+      - Neutral standalone SQL resource attribution does not read raw SQL comments or bodies into facts, does not add dedicated SQLite/MySQL/Oracle/T-SQL DDL parsing (#1021), and never proves runtime selection or SQL execution.
+
+  - id: swift.database.declarative-settings.gap.v1
+    name: Swift declarative database settings and SQL resource gap
+    description: Records dynamic or conditional Vapor/Fluent registrations, unsupported dialect tokens, multiple database aliases, conflicting target settings or Package.swift driver dependencies, parse failures, invalid ownership mappings, competing ownership, explicit-intent lower-layer disagreements, and unowned standalone SQL resources.
+    evidenceTier: Tier4Unknown
+    emits:
+      - AnalysisGap
+    limitations:
+      - Gap rows record categorical classifications, configuration keys, target/package scope, and bounded spans only; rejected tokens, raw expressions, configuration arguments, connection strings, URLs, credentials, environment values, and secret-derived digests are never emitted or hashed.
+      - Extraction failures and unresolved conflicts reduce manifest coverage and keep unresolved settings unknown rather than guessing or falling through.
+
   - id: swift.toolchain.diagnostic.v1
     name: Swift toolchain diagnostic
     description: Emits bounded non-mutating availability diagnostics for Swift, SourceKit/sourcekit-lsp, Xcode, CocoaPods, and Carthage tooling.
