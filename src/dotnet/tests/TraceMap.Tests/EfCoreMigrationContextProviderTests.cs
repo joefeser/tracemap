@@ -2152,6 +2152,195 @@ public sealed class EfCoreMigrationContextProviderTests
     }
 
     [Fact]
+    public void Fail_closed_invariant_propagates_generic_wrapper_gaps_to_callers_and_tracks_untyped_field_property_and_return_origins()
+    {
+        // 1. PRRT_kwDOS4xeu87LNCH2: Generic helper Register<TContext>(services) calling AddDbContext<TContext>(UseSqlServer)
+        // invoked as Register<OrdersContext>(services) alongside AddDbContext<OrdersContext>(UseNpgsql) -> MUST stay unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn, string sqlConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                        Register<OrdersContext>(services, sqlConn);
+                    }
+                    private static void Register<TContext>(IServiceCollection services, string conn) where TContext : DbContext
+                        => services.AddDbContext<TContext>(o => o.UseSqlServer(conn, b => b.MigrationsAssembly("Orders.Migrations")));
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.RuleId == RuleIds.DatabaseEfCoreProviderConfig
+                && f.Properties.GetValueOrDefault("gapKind") == "ProviderConfigurationWrapperUnavailable"
+                && !string.IsNullOrWhiteSpace(f.Properties.GetValueOrDefault("contextTypeSymbolId")));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 2. Sibling of PRRT_kwDOS4xeu87LNCH2: Generic wrapper TYPE DbRegistrar<OrdersContext>.Register(services) -> MUST stay unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class DbRegistrar<TContext> where TContext : DbContext
+                {
+                    public static void Register(IServiceCollection services, string conn)
+                        => services.AddDbContext<TContext>(o => o.UseSqlServer(conn));
+                }
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn, string sqlConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                        DbRegistrar<OrdersContext>.Register(services, sqlConn);
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+        }
+
+        // 3. Positive control for PRRT_kwDOS4xeu87LNCH2: Generic wrapper invoked ONLY for OtherContext + unrelated generic Log<OrdersContext>()
+        // MUST NOT block OrdersContext from resolving postgresql!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn, string sqlConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                        Register<OtherContext>(services, sqlConn);
+                        _ = LogContext<OrdersContext>();
+                    }
+                    private static void Register<TContext>(IServiceCollection services, string conn) where TContext : DbContext
+                        => services.AddDbContext<TContext>(o => o.UseSqlServer(conn));
+                    private static string LogContext<TContext>() where TContext : DbContext => typeof(TContext).Name;
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("postgresql", resolved.Properties["providerScope"]);
+            Assert.Equal("resolved", resolved.Properties["resolutionStatus"]);
+        }
+
+        // 4. PRRT_kwDOS4xeu87LNCH6: Untyped static field initializer `static DbContextOptionsBuilder shared = new DbContextOptionsBuilder<OrdersContext>();`
+        // + `shared.UseSqlServer(sqlConn)` alongside AddDbContext<OrdersContext>(UseNpgsql) -> MUST stay unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    private static DbContextOptionsBuilder shared = new DbContextOptionsBuilder<OrdersContext>();
+                    public static void Configure(IServiceCollection services, string pgConn, string sqlConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                        shared.UseSqlServer(sqlConn, b => b.MigrationsAssembly("Orders.Migrations"));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 5. Sibling of PRRT_kwDOS4xeu87LNCH6: Cross-file untyped field initializer mutated in another file -> MUST stay unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path,
+                extraApiFileName: "SharedHolder.cs",
+                extraApiSource: """
+                    using Microsoft.EntityFrameworkCore;
+                    using Orders.Data;
+                    namespace Orders.Api;
+                    public static class SharedHolder
+                    {
+                        public static DbContextOptionsBuilder Shared = new DbContextOptionsBuilder<OrdersContext>();
+                    }
+                    """);
+            Write(repo.Path, "Orders.Api/Mutator.cs", """
+                using Microsoft.EntityFrameworkCore;
+                namespace Orders.Api;
+                public static class Mutator
+                {
+                    public static void Mutate(string sqlConn) => SharedHolder.Shared.UseSqlServer(sqlConn);
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.RuleId == RuleIds.DatabaseEfCoreProviderConfig
+                && f.Properties.GetValueOrDefault("gapKind") == "ProviderConfigurationWrapperUnavailable");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+        }
+
+        // 6. Sibling of PRRT_kwDOS4xeu87LNCH6: Untyped property initializer and type-erased method return -> MUST stay unknown!
+        var erasedBodies = new[]
+        {
+            """
+            private static DbContextOptionsBuilder Shared { get; } = new DbContextOptionsBuilder<OrdersContext>();
+            public static void Configure(IServiceCollection services, string pgConn, string sqlConn)
+            {
+                services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                Shared.UseSqlServer(sqlConn);
+            }
+            """,
+            """
+            private static DbContextOptionsBuilder CreateErased() => new DbContextOptionsBuilder<OrdersContext>();
+            public static void Configure(IServiceCollection services, string pgConn, string sqlConn)
+            {
+                services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                CreateErased().UseSqlServer(sqlConn);
+            }
+            """
+        };
+        foreach (var members in erasedBodies)
+        {
+            using var repo = new TempDirectory();
+            using var output = new TempDirectory();
+            BuildFx11Repo(repo.Path, customProgramSource: $$"""
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    {{members}}
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+    }
+
+    [Fact]
     public async Task Reporting_consumers_validate_provenance_for_efcore_linkage_facts_and_reject_stale_or_mismatched_rows()
     {
         using var repo = new TempDirectory();
