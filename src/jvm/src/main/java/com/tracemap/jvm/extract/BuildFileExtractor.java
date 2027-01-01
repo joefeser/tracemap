@@ -248,7 +248,7 @@ public final class BuildFileExtractor {
     private static String pluginCoordinate(Element plugin) {
         String pg = firstDirectText(plugin, "groupId");
         String pa = firstDirectText(plugin, "artifactId");
-        return (pg == null ? "unspecified" : pg) + ":" + safe(pa);
+        return (pg == null ? "org.apache.maven.plugins" : pg) + ":" + safe(pa);
     }
 
     private static String profileActivationKind(Element activation) {
@@ -323,7 +323,7 @@ public final class BuildFileExtractor {
             }
 
             String dependencyName = depGroup + ":" + depArtifact;
-            String resolvedScope = mavenEffectiveScope(effectiveRole, depScope, isOptional);
+            String resolvedScope = mavenEffectiveScope(effectiveRole, depScope);
             String legacyDependencyGroup = "direct-dependency".equals(effectiveRole) ? safe(depScope) : effectiveRole;
             String versionState = depVersion == null
                 ? "omitted-or-managed"
@@ -392,9 +392,9 @@ public final class BuildFileExtractor {
         }
     }
 
-    private static String mavenEffectiveScope(String role, String declaredScope, boolean isOptional) {
+    private static String mavenEffectiveScope(String role, String declaredScope) {
         return switch (role) {
-            case "direct-dependency" -> isOptional ? "optional" : mavenScope(declaredScope);
+            case "direct-dependency" -> mavenScope(declaredScope);
             case "dependency-management", "bom-import" -> "dependencyManagement";
             case "plugin-dependency" -> "build";
             case "plugin-management-dependency" -> "pluginManagement";

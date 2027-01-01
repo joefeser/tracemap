@@ -280,7 +280,7 @@ final class MavenDependencyScopingTest {
         assertEquals("jar", normalizedPayloads.get("direct-jar").get("type"));
         assertEquals("pom", normalizedPayloads.get("direct-pom").get("type"));
         assertEquals("true", normalizedPayloads.get("optional").get("optional"));
-        assertEquals("optional", normalizedPayloads.get("optional").get("dependencyScope"));
+        assertEquals("runtime", normalizedPayloads.get("optional").get("dependencyScope"));
         assertEquals("dependency-management", normalizedPayloads.get("managed").get("declarationRole"));
         assertEquals("profile-dependency", normalizedPayloads.get("inactive-profile").get("declarationRole"));
         assertEquals("unverified", normalizedPayloads.get("inactive-profile").get("profileActivationState"));
@@ -566,6 +566,64 @@ final class MavenDependencyScopingTest {
         assertEquals("com.h2database:h2", utf16Dep.properties().get("packageName"));
         assertEquals(8, utf16Dep.evidence().startLine());
         assertEquals(12, utf16Dep.evidence().endLine());
+    }
+
+    @Test
+    void preservesOptionalScopedDependenciesAndDefaultMavenPluginGroupId() throws Exception {
+        Path repo = Files.createDirectory(temp.resolve("optional-and-default-plugin"));
+        Files.writeString(repo.resolve("pom.xml"), """
+            <project>
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>opt-plugin</artifactId>
+              <version>1.0.0</version>
+              <dependencies>
+                <dependency>
+                  <groupId>com.example</groupId>
+                  <artifactId>opt-test</artifactId>
+                  <version>1.0.0</version>
+                  <scope>test</scope>
+                  <optional>true</optional>
+                </dependency>
+                <dependency>
+                  <groupId>com.example</groupId>
+                  <artifactId>opt-provided</artifactId>
+                  <version>1.0.0</version>
+                  <scope>provided</scope>
+                  <optional>true</optional>
+                </dependency>
+              </dependencies>
+              <build>
+                <plugins>
+                  <plugin>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <dependencies>
+                      <dependency>
+                        <groupId>com.example</groupId>
+                        <artifactId>compiler-helper</artifactId>
+                        <version>1.0.0</version>
+                      </dependency>
+                    </dependencies>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+            """);
+        initGit(repo);
+
+        List<CodeFact> pkgs = packages(scan(repo, temp.resolve("opt-plugin-out")));
+        CodeFact optTest = pkgs.stream().filter(f -> "opt-test".equals(f.properties().get("artifactId"))).findFirst().orElseThrow();
+        assertEquals("true", optTest.properties().get("optional"));
+        assertEquals("test", optTest.properties().get("dependencyScope"));
+        assertEquals("test", optTest.properties().get("declaredScope"));
+
+        CodeFact optProvided = pkgs.stream().filter(f -> "opt-provided".equals(f.properties().get("artifactId"))).findFirst().orElseThrow();
+        assertEquals("true", optProvided.properties().get("optional"));
+        assertEquals("build", optProvided.properties().get("dependencyScope"));
+        assertEquals("provided", optProvided.properties().get("declaredScope"));
+
+        CodeFact helper = pkgs.stream().filter(f -> "compiler-helper".equals(f.properties().get("artifactId"))).findFirst().orElseThrow();
+        assertEquals("org.apache.maven.plugins:maven-compiler-plugin", helper.properties().get("pluginCoordinate"));
     }
 
     private static List<CodeFact> packages(ScanResult result) {
