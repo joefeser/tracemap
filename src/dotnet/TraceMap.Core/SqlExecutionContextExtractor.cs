@@ -1901,23 +1901,19 @@ public static partial class SqlExecutionContextExtractor
     private static bool TryReadDollarTag(string text, int index, out string tag)
     {
         tag = string.Empty;
-        var end = text.IndexOf('$', index + 1);
-        if (end < 0 || end - index > 64)
+        var end = index + 1;
+        while (end < text.Length && text[end] != '$')
         {
-            return false;
-        }
-
-        var inner = text.AsSpan(index + 1, end - index - 1);
-        if (inner.Length > 0 && (!char.IsLetter(inner[0]) && inner[0] != '_'))
-        {
-            return false;
-        }
-        foreach (var ch in inner)
-        {
-            if (!char.IsLetterOrDigit(ch) && ch != '_')
+            var ch = text[end];
+            if (end == index + 1 ? !(char.IsLetter(ch) || ch == '_') : !(char.IsLetterOrDigit(ch) || ch == '_'))
             {
                 return false;
             }
+            end++;
+        }
+        if (end >= text.Length || text[end] != '$')
+        {
+            return false;
         }
 
         tag = text[index..(end + 1)];

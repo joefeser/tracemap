@@ -275,7 +275,7 @@ public static class SqlShapeExtractor
             {
                 var end = i + 1;
                 var validTag = true;
-                while (end < text.Length && text[end] != '$' && end - i <= 64)
+                while (end < text.Length && text[end] != '$')
                 {
                     var ch = text[end];
                     if (end == i + 1 ? !(char.IsLetter(ch) || ch == '_') : !(char.IsLetterOrDigit(ch) || ch == '_'))

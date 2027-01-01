@@ -194,6 +194,27 @@ public sealed class SqlDollarLexerRegressionTests
             "SELECT id FROM invoices WHERE a = $1 + $2 AND b = $1$2");
         Assert.Equal("SELECT", paramShape.OperationName);
         Assert.Contains("invoices", paramShape.TableNames);
+
+        var longTag = "$" + new string('a', 65) + "$";
+        var longShape = SqlShapeExtractor.QueryShape(
+            $"SELECT {longTag} FROM phantom {longTag} AS payload FROM orders");
+        Assert.Equal("SELECT", longShape.OperationName);
+        Assert.Contains("orders", longShape.TableNames);
+        Assert.DoesNotContain("phantom", longShape.TableNames);
+
+        using var repo = new TempDirectory();
+        File.WriteAllText(Path.Combine(repo.Path, "long_tag.sql"),
+            $"CREATE FUNCTION public.long_fn() RETURNS void LANGUAGE plpgsql AS {longTag}\n" +
+            "BEGIN\n" +
+            "    DROP TABLE hidden_long_table;\n" +
+            "END;\n" +
+            $"{longTag};\n" +
+            "CREATE TABLE after_long_fn (id int);\n");
+        var longFacts = ExtractSchema(repo.Path);
+        Assert.DoesNotContain("hidden_long_table", JsonSerializer.Serialize(longFacts), StringComparison.Ordinal);
+        Assert.Single(longFacts, f =>
+            f.FactType is FactTypes.SqlSchemaTableDeclared or FactTypes.PostgresSchemaTableDeclared
+            && f.Properties.GetValueOrDefault("tableName") == "after_long_fn");
     }
 
     private static IReadOnlyList<CodeFact> ExtractSchema(string root) =>
