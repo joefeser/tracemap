@@ -15,7 +15,6 @@ import com.tracemap.jvm.util.Hashes;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,10 +29,26 @@ public final class ConfigExtractor {
             if (file.skipped()) {
                 continue;
             }
+            if (DeclarativeDatabaseSettingsExtractor.isOwnershipFile(file.relativePath())) {
+                continue;
+            }
+            boolean secretBearingDbConfig = DeclarativeDatabaseSettingsExtractor.isDeclarativeDbConfigFile(file.relativePath());
             switch (file.kind()) {
-                case "PropertiesConfig" -> extractProperties(manifest, file, facts, gaps);
+                case "PropertiesConfig" -> {
+                    if (secretBearingDbConfig) {
+                        facts.add(configFile(manifest, file, "properties"));
+                    } else {
+                        extractProperties(manifest, file, facts, gaps);
+                    }
+                }
                 case "JsonConfig" -> extractJson(manifest, file, facts, gaps);
-                case "YamlConfig" -> extractYaml(manifest, file, facts, gaps);
+                case "YamlConfig" -> {
+                    if (secretBearingDbConfig) {
+                        facts.add(configFile(manifest, file, "yaml"));
+                    } else {
+                        extractYaml(manifest, file, facts, gaps);
+                    }
+                }
                 case "XmlConfig" -> facts.add(configFile(manifest, file, "xml"));
                 default -> {
                 }
@@ -87,9 +102,7 @@ public final class ConfigExtractor {
             return;
         }
         if (node.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> entry = fields.next();
+            for (Map.Entry<String, JsonNode> entry : node.properties()) {
                 String next = path.isBlank() ? entry.getKey() : path + "." + entry.getKey();
                 if (entry.getValue().isValueNode()) {
                     facts.add(configKey(manifest, file, next, entry.getValue().asText(), 1, "json"));

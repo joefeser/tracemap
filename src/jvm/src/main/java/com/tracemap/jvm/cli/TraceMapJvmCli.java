@@ -2,6 +2,7 @@ package com.tracemap.jvm.cli;
 
 import com.tracemap.jvm.model.ScanOptions;
 import com.tracemap.jvm.model.ScanResult;
+import com.tracemap.jvm.model.ScannerVersions;
 import com.tracemap.jvm.scan.ScanEngine;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -29,7 +30,7 @@ public final class TraceMapJvmCli {
             return 0;
         }
         if (has(args, "--version")) {
-            System.out.println("tracemap-jvm-mvp");
+            System.out.println(ScannerVersions.TRACEMAP_JVM);
             return 0;
         }
         if (!"scan".equals(args[0])) {

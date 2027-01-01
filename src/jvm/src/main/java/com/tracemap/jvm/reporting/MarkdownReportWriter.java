@@ -80,6 +80,54 @@ public final class MarkdownReportWriter {
             }
             builder.append("\n- Query-pattern rows are static shape evidence. They do not prove runtime execution, database schema existence, SQL dialect validity, generated SQL equivalence, or branch feasibility.\n");
         }
+        List<CodeFact> dbSettings = facts.stream()
+            .filter(fact -> FactTypes.DATABASE_SETTING_DECLARED.equals(fact.factType()))
+            .sorted(Comparator
+                .comparing((CodeFact fact) -> safePath(fact.evidence().filePath()))
+                .thenComparing(fact -> fact.evidence().startLine())
+                .thenComparing(fact -> valueOrDefault(fact.properties().get("configurationKey"), ""))
+                .thenComparing(CodeFact::factId))
+            .limit(50)
+            .toList();
+        if (!dbSettings.isEmpty()) {
+            builder.append("\n## Declarative Database Settings\n\n");
+            for (CodeFact fact : dbSettings) {
+                builder.append("- `").append(displayCodeValue(valueOrDefault(fact.properties().get("configurationKey"), "unknown")))
+                    .append("` provider `").append(displayCodeValue(valueOrDefault(fact.properties().get("providerFamily"), "unknown")))
+                    .append("` (token `").append(displayCodeValue(valueOrDefault(fact.properties().get("providerToken"), "unknown")))
+                    .append("`, module `").append(safePath(valueOrDefault(fact.properties().get("module"), ".")))
+                    .append("`, scope `").append(displayCodeValue(valueOrDefault(fact.properties().get("scope"), "unknown")))
+                    .append("`, runtimeUseProven=`").append(displayCodeValue(valueOrDefault(fact.properties().get("runtimeUseProven"), "false")))
+                    .append("`, rule `").append(fact.ruleId())
+                    .append("`, ").append(fact.evidenceTier())
+                    .append(") at `").append(safePath(fact.evidence().filePath())).append(':').append(fact.evidence().startLine()).append("`\n");
+            }
+        }
+        List<CodeFact> sqlResources = facts.stream()
+            .filter(fact -> FactTypes.SQL_RESOURCE_DECLARED.equals(fact.factType()))
+            .sorted(Comparator
+                .comparing((CodeFact fact) -> safePath(fact.evidence().filePath()))
+                .thenComparing(fact -> fact.evidence().startLine())
+                .thenComparing(CodeFact::factId))
+            .limit(50)
+            .toList();
+        if (!sqlResources.isEmpty()) {
+            builder.append("\n## Standalone SQL Resources\n\n");
+            for (CodeFact fact : sqlResources) {
+                builder.append("- `").append(safePath(fact.evidence().filePath()))
+                    .append("` ownership `").append(displayCodeValue(valueOrDefault(fact.properties().get("ownershipStatus"), "unowned")))
+                    .append("` (`").append(displayCodeValue(valueOrDefault(fact.properties().get("ownershipBasis"), "unowned")))
+                    .append("`) provider `").append(displayCodeValue(valueOrDefault(fact.properties().get("resolvedProviderFamily"), "unknown")))
+                    .append("` via `").append(displayCodeValue(valueOrDefault(fact.properties().get("resolvedProviderBasis"), "unknown")))
+                    .append("` (module `").append(safePath(valueOrDefault(fact.properties().get("module"), "unowned")))
+                    .append("`, runtimeUseProven=`").append(displayCodeValue(valueOrDefault(fact.properties().get("runtimeUseProven"), "false")))
+                    .append("`, rule `").append(fact.ruleId())
+                    .append("`, ").append(fact.evidenceTier()).append(")\n");
+            }
+        }
+        if (!dbSettings.isEmpty() || !sqlResources.isEmpty()) {
+            builder.append("\n- Declarative database settings and standalone SQL resource facts use closed allowlisted non-secret tokens only, never inspect JDBC URLs/credentials/env values, never execute config files, and never prove runtime database selection or SQL dialect execution.\n");
+        }
         builder.append("\nJVM scans are static evidence only. They do not prove runtime dependency injection, reflection targets, generated source output, or route/serializer runtime configuration.\n");
         Files.writeString(path, builder.toString());
     }
