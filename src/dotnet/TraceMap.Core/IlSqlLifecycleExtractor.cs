@@ -471,6 +471,69 @@ internal static partial class IlSqlLifecycleExtractor
             var type = encoded.IndexOf("type(", StringComparison.Ordinal);
             return type >= 0 ? encoded.Substring(type) : encoded;
         }
+        private bool IsTrackedReferenceCustomType(string bareElement)
+        {
+            foreach (var candidate in bodies)
+            {
+                if (candidate.Observation.ObjectBody is not { } candidateMeta) continue;
+                if (BareTypeText(candidateMeta.OwnerType) != bareElement) continue;
+                if (candidateMeta.BaseType is null) return false;
+                return !candidateMeta.BaseType.EndsWith("type(namespace:6:System|names:9:ValueType)", StringComparison.Ordinal)
+                    && !candidateMeta.BaseType.EndsWith("type(namespace:6:System|names:4:Enum)", StringComparison.Ordinal);
+            }
+            return false;
+        }
+        private bool IsCompatibleArrayStore(ObjectState array, Value value)
+        {
+            // Covariant reference-type array stores validate the stored value
+            // against the array's allocated element type (#926); incompatible
+            // stores throw ArrayTypeMismatchException at runtime and must
+            // refuse instead of continuing into unreachable SQL.
+            if (array.Type.Kind != "type") return false;
+            if (value.Kind is "local-address" or "field-address") return false;
+            var bareElement = BareTypeText(array.Type.Text);
+            var elementOperand = "t:" + bareElement;
+            if (IlSqlLifecycleApis.TypeOperand(elementOperand, "Object"))
+                return value.Kind is "null" or "string" or "computed-string" or "int" or "computed-int"
+                    or "boxed-bool" or "dbnull" or "object" or "input" or "opaque-initializer"
+                    or "read" or "external-exception" or "runtime-type" or "stack-trace"
+                    or "stack-frame" or "stack-method" or "unknown";
+            if (IlSqlLifecycleApis.TypeOperand(elementOperand, "String"))
+                return value.Kind == "null"
+                    || value.Kind is "string" or "computed-string"
+                    || value.Kind is "input" or "opaque-initializer"
+                        && value.DeclaredType == "type(namespace:6:System|names:6:String)";
+            if (IlSqlLifecycleApis.DataTypeOperand(elementOperand, "System.Data.SqlClient", "SqlParameter")
+                || IlSqlLifecycleApis.DataTypeOperand(elementOperand, "System.Data.Common", "DbParameter"))
+                return value.Kind == "null"
+                    || value.Kind == "object" && heap.TryGetValue(value.Text, out var paramState) && paramState.Kind == "parameter";
+            if (IlSqlLifecycleApis.DataTypeOperand(elementOperand, "System.Data", "DataSet"))
+                return value.Kind == "null"
+                    || value.Kind == "object" && heap.TryGetValue(value.Text, out var setState) && setState.Kind == "dataset";
+            if (IlSqlLifecycleApis.DataTypeOperand(elementOperand, "System.Data", "DataTable"))
+                return value.Kind == "null"
+                    || value.Kind == "object" && heap.TryGetValue(value.Text, out var tableState) && tableState.Kind == "table";
+            if (IlSqlLifecycleApis.DataTypeOperand(elementOperand, "System.Data", "DataRow"))
+                return value.Kind == "null"
+                    || value.Kind == "object" && heap.TryGetValue(value.Text, out var rowState) && rowState.Kind == "row";
+            if (IlSqlLifecycleApis.DataTypeOperand(elementOperand, "System.Data.SqlClient", "SqlCommand")
+                || IlSqlLifecycleApis.DataTypeOperand(elementOperand, "System.Data.Common", "DbCommand"))
+                return value.Kind == "null"
+                    || value.Kind == "object" && heap.TryGetValue(value.Text, out var cmdState) && cmdState.Kind == "command";
+            if (IlSqlLifecycleApis.DataTypeOperand(elementOperand, "System.Data.SqlClient", "SqlConnection")
+                || IlSqlLifecycleApis.DataTypeOperand(elementOperand, "System.Data.Common", "DbConnection"))
+                return value.Kind == "null"
+                    || value.Kind == "object" && heap.TryGetValue(value.Text, out var connState) && connState.Kind == "sql-connection";
+            if (IlSqlLifecycleApis.CoreTypeOperand(elementOperand, "System.Collections", "ArrayList"))
+                return value.Kind == "null"
+                    || value.Kind == "object" && heap.TryGetValue(value.Text, out var listState) && listState.Kind == "arraylist";
+            if (value.Kind == "object" && heap.TryGetValue(value.Text, out var customState)
+                && customState.Kind == "custom" && !string.IsNullOrEmpty(customState.Owner))
+                return BareTypeText(customState.Owner) == bareElement && IsTrackedReferenceCustomType(bareElement);
+            if (value.Kind == "null")
+                return IsTrackedReferenceCustomType(bareElement);
+            return false;
+        }
         private static bool IsLiteralDigest(string text)
             => text.Length > 4 && text.StartsWith("str:", StringComparison.Ordinal)
             && text.AsSpan(4).Contains(':');
@@ -1110,8 +1173,12 @@ internal static partial class IlSqlLifecycleExtractor
                     if (op == "unbox.any")
                     {
                         // A typed foreach over boxed struct items lowers Current through
-                        // unbox.any; the tracked allocation identity is preserved.
+                        // unbox.any; the tracked allocation identity is preserved. Unboxing
+                        // a boxed Boolean recovers its payload (0 or 1) only for System.Boolean (#927).
                         var unboxed = Pop();
+                        if (unboxed.Kind == "boxed-bool" && IlSqlLifecycleApis.TypeOperand(operand, "Boolean")
+                            && unboxed.Text is "0" or "1")
+                        { stack.Add(new("int", unboxed.Text)); continue; }
                         if (unboxed.Kind == "object" && heap.TryGetValue(unboxed.Text, out var unboxedState)
                             && unboxedState.Kind is ("custom" or "parameter"))
                         { stack.Add(unboxed); continue; }
@@ -1149,6 +1216,7 @@ internal static partial class IlSqlLifecycleExtractor
                     {
                         var value = Pop(); var index = Number(Pop()); var array = Get(Deref(Pop()), "array");
                         if (index < 0 || index >= array.Slots.Count) throw new Refusal("lifecycle-array-index");
+                        if (!IsCompatibleArrayStore(array, value)) throw new Refusal("lifecycle-array-store-type");
                         array.Slots[index] = value; continue;
                     }
                     if (op is "castclass" or "isinst")
@@ -1848,33 +1916,39 @@ internal static partial class IlSqlLifecycleExtractor
                     // unbound operand the result is a runtime fact carried as a
                     // hypothetical that only a bounded fork may resolve. Identical
                     // exact operands are equal under any culture: concrete, no fork.
-                    if (args.Length != 3 || args[2].Kind != "int") throw new Refusal("lifecycle-vb-compare-shape");
+                    if (args.Length != 3
+                        || args[2].Kind is not ("int" or "unknown" or "computed-int" or "state-test" or "string-compare-bool")
+                            && !(args[2].Kind == "input" && args[2].DeclaredType is null or "type(namespace:6:System|names:7:Boolean)"))
+                        throw new Refusal("lifecycle-vb-compare-shape");
+                    var binaryCompare = args[2].Kind == "int" && Number(args[2]) == 0;
                     if (args[0].Kind == "string" && args[1].Kind == "string")
                     {
-                        // Identical texts are equal under any culture or compare mode.
+                        // Identical texts (including identical literal digests) are
+                        // equal under any culture or compare mode.
                         if (args[0].Text == args[1].Text) return Int(0);
                         // A derived exact string against an ldstr LITERAL (stored as
                         // a digest by body evidence) compares by reconstructing the
-                        // digest: equality is decidable without the literal's text.
-                        // A digest MISMATCH establishes inequality only — never an
-                        // ordering (the digest hides order). The unequal result is
-                        // the equality-only nonzero marker: equality consumers and
-                        // the nonzero test resolve; ordering consumers refuse.
+                        // digest: exact matches are equal under any mode, while a
+                        // digest MISMATCH establishes inequality only under BINARY
+                        // compare — Option Compare Text (or an unknown compare mode)
+                        // may fold case-different texts equal, so non-binary modes
+                        // fall through to the string-compare hypothetical (#928).
+                        // Under binary compare, the unequal result is the equality-only
+                        // nonzero marker: equality consumers and the nonzero test
+                        // resolve; ordering consumers refuse.
                         var literal = LiteralEquality(args[0], args[1]);
-                        if (literal is { } equal) return equal ? Int(0) : new("int-nonzero", "");
-                        // Two literals: identical digests are the same interned
-                        // literal (equal under any mode). DIFFERENT digests prove
-                        // inequality only under BINARY compare — Option Compare
-                        // Text may fold case-equivalent literals equal, so text
-                        // mode keeps the hypothetical marker (#928's class).
-                        if (IsLiteralDigest(args[0].Text) && IsLiteralDigest(args[1].Text)
-                            && (args[0].Text == args[1].Text || args[2].Text == "0"))
-                            return args[0].Text == args[1].Text ? Int(0) : new("int-nonzero", "");
+                        if (literal == true) return Int(0);
+                        if (literal == false && binaryCompare) return new("int-nonzero", "");
+                        // Two different literal digests prove inequality only under
+                        // BINARY compare — Option Compare Text (or an unknown compare
+                        // mode) may fold case-equivalent literals equal (#928).
+                        if (binaryCompare && IsLiteralDigest(args[0].Text) && IsLiteralDigest(args[1].Text))
+                            return new("int-nonzero", "");
                         // The ordinal shortcut is sound only under BINARY compare and
                         // within ONE form (both plain texts); it never runs across
                         // the plain and digest forms or between two unknown-order
                         // literals.
-                        if (args[2].Text == "0" && !IsLiteralDigest(args[0].Text) && !IsLiteralDigest(args[1].Text)
+                        if (binaryCompare && !IsLiteralDigest(args[0].Text) && !IsLiteralDigest(args[1].Text)
                             && args[0].Text.All(char.IsAscii) && args[1].Text.All(char.IsAscii))
                             return Int(string.CompareOrdinal(args[0].Text, args[1].Text));
                     }

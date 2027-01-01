@@ -1079,6 +1079,248 @@ public sealed class IlSqlClosureShapeTests
         Assert.Same(instructions[branchIndex + 3], instructions[branchIndex].Operand);
     }
 
+    [Fact]
+    public void Covariant_array_stores_refuse_incompatible_elements()
+    {
+        // #926: storing an incompatible reference through a covariant object[]
+        // alias throws ArrayTypeMismatchException at runtime — refuse by name
+        // instead of emitting gap-free lifecycle evidence for unreachable SQL.
+        var bodies = IlSqlLifecycleExtractorTests.Bodies("csharp");
+
+        var paramIntoString = Extract(bodies, "ClosureCovariantStoreProduce");
+        Assert.Equal("lifecycle-array-store-type", Assert.Single(paramIntoString.Gaps));
+        Assert.Empty(paramIntoString.Executions);
+
+        var wrongCustomIntoCustom = Extract(bodies, "ClosureCovariantCustomStoreProduce");
+        Assert.Equal("lifecycle-array-store-type", Assert.Single(wrongCustomIntoCustom.Gaps));
+        Assert.Empty(wrongCustomIntoCustom.Executions);
+
+        // Positive control: compatible stores (string/null into string[],
+        // matching custom/null into ClosureParameter[], SqlParameter/null into
+        // SqlParameter[], and mixed boxed/ref values into object[]) succeed.
+        var compatible = Extract(bodies, "ClosureCompatibleArrayStoreProduce");
+        Assert.True(compatible.Gaps.Count == 0, "GAPS->> " + string.Join(" <<OR>> ", compatible.Gaps) + " <<-");
+        Assert.Single(compatible.Executions);
+        Assert.NotNull(compatible.Entry);
+        Assert.Single(Assert.Single(compatible.Entry!.Commands).Parameters);
+    }
+
+    [Fact]
+    public void Boxed_boolean_branches_test_reference_until_explicit_unbox()
+    {
+        // #927: brfalse on a boxed false must NOT branch (non-null reference is
+        // truthy); after explicit unbox.any System.Boolean, payload false IS
+        // respected by both brtrue (falls through) and brfalse (branches), and
+        // unbox.any System.Int32 on a boxed Boolean refuses lifecycle-unbox-type.
+        var boxedFalseBrfalseBodies = IlSqlLifecycleExtractorTests.Bodies("csharp", bytes =>
+            RewriteBoxedBoolGuard(bytes, value: false, unboxType: null, branchOnTrue: false));
+        Assert.Contains(Completing(boxedFalseBrfalseBodies, "ClosureBoxedTypeProduce"),
+            completion => completion.Entry is { Kind: "dataset-return", Commands.Count: 1 }
+                && completion.Executions.Count == 1);
+
+        var unboxedFalseBrtrueBodies = IlSqlLifecycleExtractorTests.Bodies("csharp", bytes =>
+            RewriteBoxedBoolGuard(bytes, value: false, unboxType: "Boolean", branchOnTrue: true));
+        var unboxedFalseBrtrue = Extract(unboxedFalseBrtrueBodies, "ClosureBoxedTypeProduce");
+        Assert.Equal("lifecycle-entry-no-sql-execution", Assert.Single(unboxedFalseBrtrue.Gaps));
+
+        var unboxedTrueBrtrueBodies = IlSqlLifecycleExtractorTests.Bodies("csharp", bytes =>
+            RewriteBoxedBoolGuard(bytes, value: true, unboxType: "Boolean", branchOnTrue: true));
+        Assert.Contains(Completing(unboxedTrueBrtrueBodies, "ClosureBoxedTypeProduce"),
+            completion => completion.Entry is { Kind: "dataset-return", Commands.Count: 1 }
+                && completion.Executions.Count == 1);
+
+        var unboxedFalseBrfalseBodies = IlSqlLifecycleExtractorTests.Bodies("csharp", bytes =>
+            RewriteBoxedBoolGuard(bytes, value: false, unboxType: "Boolean", branchOnTrue: false));
+        var unboxedFalseBrfalse = Extract(unboxedFalseBrfalseBodies, "ClosureBoxedTypeProduce");
+        Assert.Equal("lifecycle-entry-no-sql-execution", Assert.Single(unboxedFalseBrfalse.Gaps));
+
+        var mismatchedUnboxBodies = IlSqlLifecycleExtractorTests.Bodies("csharp", bytes =>
+            RewriteBoxedBoolGuard(bytes, value: false, unboxType: "Int32", branchOnTrue: true));
+        var mismatchedUnbox = Extract(mismatchedUnboxBodies, "ClosureBoxedTypeProduce");
+        Assert.Equal("lifecycle-unbox-type", Assert.Single(mismatchedUnbox.Gaps));
+    }
+
+    private static byte[] RewriteBoxedBoolGuard(byte[] bytes, bool value, string? unboxType, bool branchOnTrue)
+    {
+        using var input = new System.IO.MemoryStream(bytes);
+        using var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(input);
+        var method = assembly.MainModule.Types.SelectMany(type => type.Methods)
+            .SingleOrDefault(candidate => candidate.Name == "ClosureBoxedTypeProduce");
+        if (method is null) return bytes;
+
+        var firstProducerInstruction = method.Body.Instructions.First();
+        var dataSetConstructor = method.Body.Instructions
+            .Select(instruction => instruction.Operand as Mono.Cecil.MethodReference)
+            .FirstOrDefault(candidate => candidate is
+                { Name: ".ctor", HasThis: true, Parameters.Count: 0 }
+                && candidate.DeclaringType.FullName == "System.Data.DataSet");
+        Assert.NotNull(dataSetConstructor);
+
+        var il = method.Body.GetILProcessor();
+        var emptyReturn = il.Create(Mono.Cecil.Cil.OpCodes.Newobj, dataSetConstructor!);
+        var emptyRet = il.Create(Mono.Cecil.Cil.OpCodes.Ret);
+
+        il.InsertBefore(firstProducerInstruction,
+            il.Create(value ? Mono.Cecil.Cil.OpCodes.Ldc_I4_1 : Mono.Cecil.Cil.OpCodes.Ldc_I4_0));
+        il.InsertBefore(firstProducerInstruction,
+            il.Create(Mono.Cecil.Cil.OpCodes.Box, assembly.MainModule.TypeSystem.Boolean));
+        if (unboxType is not null)
+        {
+            var targetType = unboxType == "Boolean"
+                ? assembly.MainModule.TypeSystem.Boolean
+                : assembly.MainModule.TypeSystem.Int32;
+            il.InsertBefore(firstProducerInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Unbox_Any, targetType));
+        }
+
+        if (branchOnTrue)
+        {
+            // brtrue -> producer; fall-through -> empty DataSet return.
+            il.InsertBefore(firstProducerInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Brtrue, firstProducerInstruction));
+            il.InsertBefore(firstProducerInstruction, emptyReturn);
+            il.InsertBefore(firstProducerInstruction, emptyRet);
+        }
+        else
+        {
+            // brfalse -> empty DataSet return; fall-through -> producer.
+            il.InsertBefore(firstProducerInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Brfalse, emptyReturn));
+            var jumpToProducer = il.Create(Mono.Cecil.Cil.OpCodes.Br, firstProducerInstruction);
+            il.InsertBefore(firstProducerInstruction, jumpToProducer);
+            il.InsertBefore(firstProducerInstruction, emptyReturn);
+            il.InsertBefore(firstProducerInstruction, emptyRet);
+        }
+
+        using var output = new System.IO.MemoryStream();
+        assembly.Write(output);
+        return output.ToArray();
+    }
+
+    [Fact]
+    public void Digest_mismatch_folding_respects_option_compare_text()
+    {
+        // #928: under Option Compare Text (TextCompare = true) or an unknown
+        // compare mode, a digest mismatch between a derived exact string and an
+        // ldstr literal (or between two literals) must NOT fold to the
+        // inequality marker — case-different strings can compare equal, so the
+        // comparison returns the string-compare hypothetical instead. Under
+        // binary compare (TextCompare = false), digest mismatch still folds.
+        var lowerDigest = IlBodyEvidenceExtractor.UserStringDigest("system.boolean");
+
+        // 1. Binary compare (args[2] = 0) + case-different literal -> concrete fold to unequal (empty DataSet).
+        var binaryBodies = IlSqlLifecycleExtractorTests.Bodies("vb", bytes =>
+            RewriteVbCompareStringGuard(bytes, rightLiteral: "system.boolean", compareMode: "binary", leftLiteral: null));
+        var binary = Extract(binaryBodies, "ClosureNullFoldProduce");
+        Assert.Equal("lifecycle-entry-no-sql-execution", Assert.Single(binary.Gaps));
+        Assert.Null(binary.StateAlternatives);
+
+        // 2. Text compare (args[2] = 1) + case-different literal -> forks string-compare hypothetical.
+        var textBodies = IlSqlLifecycleExtractorTests.Bodies("vb", bytes =>
+            RewriteVbCompareStringGuard(bytes, rightLiteral: "system.boolean", compareMode: "text", leftLiteral: null));
+        var text = Extract(textBodies, "ClosureNullFoldProduce");
+        Assert.True(text.Gaps.Count == 0, "GAPS->> " + string.Join(" <<OR>> ", text.Gaps) + " <<-");
+        Assert.NotNull(text.StateAlternatives);
+        Assert.Contains(text.StateAlternatives!, alt => alt.Completion?.Entry is not null
+            && alt.Decisions.Any(d => d.Connection.Contains(lowerDigest, StringComparison.Ordinal) && d.EqualAssumed));
+        Assert.Contains(text.StateAlternatives!, alt => alt.Outcome == "normal-completion-without-entry-evidence"
+            && alt.Decisions.Any(d => d.Connection.Contains(lowerDigest, StringComparison.Ordinal) && !d.EqualAssumed));
+
+        // 3. Unknown compare mode (args[2] = Boolean input parameter) + case-different literal -> forks hypothetical.
+        var unknownBodies = IlSqlLifecycleExtractorTests.Bodies("vb", bytes =>
+            RewriteVbCompareStringGuard(bytes, rightLiteral: "system.boolean", compareMode: "unknown", leftLiteral: null));
+        var unknown = Extract(unknownBodies, "ClosureNullFoldProduce");
+        Assert.True(unknown.Gaps.Count == 0, "GAPS->> " + string.Join(" <<OR>> ", unknown.Gaps) + " <<-");
+        Assert.NotNull(unknown.StateAlternatives);
+        Assert.Contains(unknown.StateAlternatives!, alt => alt.Completion?.Entry is not null
+            && alt.Decisions.Any(d => d.Connection.Contains(lowerDigest, StringComparison.Ordinal) && d.EqualAssumed));
+
+        // 4. Positive control: Text compare + exact-case match ("System.Boolean") folds equal without forking on it.
+        var exactDigest = IlBodyEvidenceExtractor.UserStringDigest("System.Boolean");
+        var exactTextBodies = IlSqlLifecycleExtractorTests.Bodies("vb", bytes =>
+            RewriteVbCompareStringGuard(bytes, rightLiteral: "System.Boolean", compareMode: "text", leftLiteral: null));
+        var exactText = Extract(exactTextBodies, "ClosureNullFoldProduce");
+        Assert.True(exactText.Gaps.Count == 0, "GAPS->> " + string.Join(" <<OR>> ", exactText.Gaps) + " <<-");
+        Assert.Contains(exactText.StateAlternatives!, alt => alt.Completion?.Entry is not null);
+        Assert.DoesNotContain(exactText.StateAlternatives!.SelectMany(a => a.Decisions),
+            d => d.Connection.Contains(exactDigest, StringComparison.Ordinal));
+
+        // 5. Two-literal digest mismatch under unknown compare mode also preserves hypothetical (never folds).
+        var alphaDigest = IlBodyEvidenceExtractor.UserStringDigest("alpha");
+        var twoLiteralUnknownBodies = IlSqlLifecycleExtractorTests.Bodies("vb", bytes =>
+            RewriteVbCompareStringGuard(bytes, rightLiteral: "alpha", compareMode: "unknown", leftLiteral: "Alpha"));
+        var twoLiteralUnknown = Extract(twoLiteralUnknownBodies, "ClosureNullFoldProduce");
+        Assert.True(twoLiteralUnknown.Gaps.Count == 0, "GAPS->> " + string.Join(" <<OR>> ", twoLiteralUnknown.Gaps) + " <<-");
+        Assert.Contains(twoLiteralUnknown.StateAlternatives!, alt => alt.Completion?.Entry is not null
+            && alt.Decisions.Any(d => d.Connection.Contains(alphaDigest, StringComparison.Ordinal) && d.EqualAssumed));
+    }
+
+    private static byte[] RewriteVbCompareStringGuard(byte[] bytes, string rightLiteral, string compareMode, string? leftLiteral)
+    {
+        using var input = new System.IO.MemoryStream(bytes);
+        using var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(input);
+        var method = assembly.MainModule.Types.SelectMany(type => type.Methods)
+            .SingleOrDefault(candidate => candidate.Name == "ClosureNullFoldProduce");
+        if (method is null) return bytes;
+
+        var allRefs = assembly.MainModule.Types.SelectMany(t => t.Methods)
+            .Where(m => m.HasBody)
+            .SelectMany(m => m.Body.Instructions)
+            .Select(instruction => instruction.Operand as Mono.Cecil.MethodReference)
+            .Where(reference => reference is not null)
+            .ToArray();
+
+        var compareString = allRefs.FirstOrDefault(r =>
+            r!.Name == "CompareString"
+            && r.DeclaringType.FullName == "Microsoft.VisualBasic.CompilerServices.Operators"
+            && r.Parameters.Count == 3);
+        var getTypeMethod = allRefs.FirstOrDefault(r =>
+            r!.Name == "GetType"
+            && r.DeclaringType.FullName == "System.Object"
+            && r.Parameters.Count == 0);
+        var toStringMethod = allRefs.FirstOrDefault(r =>
+            r!.Name == "ToString"
+            && r.DeclaringType.FullName is "System.Type" or "System.Object"
+            && r.Parameters.Count == 0);
+        var dataSetConstructor = allRefs.FirstOrDefault(r =>
+            r!.Name == ".ctor" && r.HasThis && r.Parameters.Count == 0
+            && r.DeclaringType.FullName == "System.Data.DataSet");
+        Assert.NotNull(compareString);
+        Assert.NotNull(getTypeMethod);
+        Assert.NotNull(toStringMethod);
+        Assert.NotNull(dataSetConstructor);
+
+        var firstInstruction = method.Body.Instructions.First();
+        var il = method.Body.GetILProcessor();
+
+        if (leftLiteral is not null)
+        {
+            il.InsertBefore(firstInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Ldstr, leftLiteral));
+        }
+        else
+        {
+            il.InsertBefore(firstInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Ldc_I4_1));
+            il.InsertBefore(firstInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Box, assembly.MainModule.TypeSystem.Boolean));
+            il.InsertBefore(firstInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Callvirt, getTypeMethod!));
+            il.InsertBefore(firstInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Callvirt, toStringMethod!));
+        }
+
+        il.InsertBefore(firstInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Ldstr, rightLiteral));
+        il.InsertBefore(firstInstruction, compareMode switch
+        {
+            "binary" => il.Create(Mono.Cecil.Cil.OpCodes.Ldc_I4_0),
+            "text" => il.Create(Mono.Cecil.Cil.OpCodes.Ldc_I4_1),
+            "unknown" => il.Create(Mono.Cecil.Cil.OpCodes.Ldarg_2), // ClosureNullFoldProduce(this, connection, convert: Boolean)
+            _ => throw new ArgumentOutOfRangeException(nameof(compareMode))
+        });
+        il.InsertBefore(firstInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Call, compareString!));
+        // CompareString returns 0 when equal -> brfalse proceeds to SQL producer.
+        il.InsertBefore(firstInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Brfalse, firstInstruction));
+        il.InsertBefore(firstInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Newobj, dataSetConstructor!));
+        il.InsertBefore(firstInstruction, il.Create(Mono.Cecil.Cil.OpCodes.Ret));
+
+        using var output = new System.IO.MemoryStream();
+        assembly.Write(output);
+        return output.ToArray();
+    }
+
     [Theory]
     [InlineData("csharp")]
     [InlineData("vb")]

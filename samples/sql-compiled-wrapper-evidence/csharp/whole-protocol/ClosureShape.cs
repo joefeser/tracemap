@@ -763,5 +763,62 @@ namespace PublicSql.CSharp
             int wrapped = checked(big + 1);
             return new DataSet(wrapped.ToString());
         }
+        public DataSet ClosureCovariantStoreProduce(string connection)
+        {
+            // #926 negative pin: storing a SqlParameter through a covariant
+            // object[] alias to string[] throws ArrayTypeMismatchException —
+            // the interpreter must refuse lifecycle-array-store-type instead of
+            // walking the unreachable SQL below.
+            object[] items = new string[1];
+            items[0] = new SqlParameter("@public", SqlDbType.Int, 4);
+            var stored = new SqlConnection("public-covariant-store");
+            var command = new SqlCommand("public.covariant_store", stored);
+            command.CommandType = CommandType.StoredProcedure;
+            var result = new DataSet();
+            new SqlDataAdapter(command).Fill(result);
+            return result;
+        }
+        public DataSet ClosureCovariantCustomStoreProduce(string connection)
+        {
+            // #926 negative pin: storing an incompatible custom reference into
+            // a custom-typed array via covariant object[] throws
+            // ArrayTypeMismatchException and must refuse lifecycle-array-store-type.
+            object[] items = new ClosureParameter[1];
+            items[0] = new ClosureBase(connection);
+            var stored = new SqlConnection("public-covariant-custom");
+            var command = new SqlCommand("public.covariant_custom", stored);
+            command.CommandType = CommandType.StoredProcedure;
+            var result = new DataSet();
+            new SqlDataAdapter(command).Fill(result);
+            return result;
+        }
+        public DataSet ClosureCompatibleArrayStoreProduce(string connection)
+        {
+            // #926 positive control: compatible element stores (exact types,
+            // null into reference arrays, covariant valid stores, and boxed/ref
+            // elements into object[]) must all succeed without false refusals.
+            object[] stringAlias = new string[3];
+            stringAlias[0] = "public-label";
+            stringAlias[1] = connection;
+            stringAlias[2] = null;
+            object[] customAlias = new ClosureParameter[2];
+            customAlias[0] = new ClosureParameter("@public", SqlDbType.Int, 4);
+            customAlias[1] = null;
+            SqlParameter[] paramArray = new SqlParameter[2];
+            paramArray[0] = new SqlParameter("@public", SqlDbType.Int, 4);
+            paramArray[1] = null;
+            object[] mixed = new object[4];
+            mixed[0] = "public-mixed";
+            mixed[1] = 4;
+            mixed[2] = paramArray[0];
+            mixed[3] = null;
+            var stored = new SqlConnection("public-compatible-store");
+            var command = new SqlCommand("public.compatible_store", stored);
+            command.CommandType = CommandType.StoredProcedure;
+            command.Parameters.Add(paramArray[0]);
+            var result = new DataSet();
+            new SqlDataAdapter(command).Fill(result);
+            return result;
+        }
     }
 }

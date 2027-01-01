@@ -6,6 +6,7 @@ internal static class IlSqlLifecycleApis
     private const string Core = "scope(assembly:name:8:mscorlib|version:7:4.0.0.0|culture:7:neutral|publicKeyToken:16:b77a5c561934e089)";
     private const string LegacyCore = "scope(assembly:name:8:mscorlib|version:7:2.0.0.0|culture:7:neutral|publicKeyToken:16:b77a5c561934e089)";
     private const string Data = "scope(assembly:name:11:System.Data|version:7:4.0.0.0|culture:7:neutral|publicKeyToken:16:b77a5c561934e089)";
+    private const string LegacyData = "scope(assembly:name:11:System.Data|version:7:2.0.0.0|culture:7:neutral|publicKeyToken:16:b77a5c561934e089)";
     private static string Type(string ns, string name) => $"type(namespace:{ns.Length}:{ns}|names:{name.Length}:{name})";
     private static string Primitive(string name) => Type("System", name);
     private static string DataType(string name) => Data + Type("System.Data", name);
@@ -13,6 +14,16 @@ internal static class IlSqlLifecycleApis
     internal static bool TypeOperand(string operand, string name)
         => name == "DataRow" ? operand == "t:" + DataType(name)
             : operand == "t:" + CoreType(name) || operand == "t:" + LegacyCore + Primitive(name);
+    internal static bool CoreTypeOperand(string operand, string ns, string name)
+    {
+        var encoded = Type(ns, name);
+        return operand == "t:" + Core + encoded || operand == "t:" + LegacyCore + encoded;
+    }
+    internal static bool DataTypeOperand(string operand, string ns, string name)
+    {
+        var encoded = Type(ns, name);
+        return operand == "t:" + Data + encoded || operand == "t:" + LegacyData + encoded;
+    }
     internal static bool ReturnsDataSet(string signature)
         => signature.EndsWith("->" + DataType("DataSet"), StringComparison.Ordinal);
     internal static bool ReturnsVoid(string signature)
