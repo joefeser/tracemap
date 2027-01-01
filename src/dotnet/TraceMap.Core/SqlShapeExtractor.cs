@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -271,11 +272,21 @@ public static class SqlShapeExtractor
                 i += length - 1;
                 result.Append(' ');
             }
-            else if (c == '$' && (i == 0 || !IsWord(text[i - 1])))
+            else if (c == '$')
             {
                 var end = i + 1;
-                while (end < text.Length && IsWord(text[end]) && text[end] != '$') end++;
-                if (end == text.Length || text[end] != '$')
+                var validTag = true;
+                while (end < text.Length && text[end] != '$')
+                {
+                    var ch = text[end];
+                    if (end == i + 1 ? !(char.IsLetter(ch) || ch == '_') : !(char.IsLetterOrDigit(ch) || ch == '_'))
+                    {
+                        validTag = false;
+                        break;
+                    }
+                    end++;
+                }
+                if (!validTag || end == text.Length || text[end] != '$')
                 {
                     result.Append(c);
                     previous = text.AsSpan(i, 1);
@@ -452,7 +463,13 @@ public static class SqlShapeExtractor
             return !SqlStopWords.Contains(token) && !SqlVerbs.Contains(token) && token is not ("ONLY" or "INTO");
         }
 
-        static bool IsWord(char c) => char.IsLetterOrDigit(c) || c is '_' or '$';
+        static bool IsWord(char c) =>
+            char.IsLetterOrDigit(c)
+            || c is '_' or '$'
+            || char.IsSurrogate(c)
+            || CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.NonSpacingMark
+                or UnicodeCategory.SpacingCombiningMark
+                or UnicodeCategory.EnclosingMark;
     }
 
     private const string Component = @"(?:[A-Za-z_][A-Za-z0-9_]*|\[[A-Za-z_][A-Za-z0-9_]*\])";
