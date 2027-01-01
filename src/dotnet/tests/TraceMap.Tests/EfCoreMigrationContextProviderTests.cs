@@ -955,6 +955,109 @@ public sealed class EfCoreMigrationContextProviderTests
     }
 
     [Fact]
+    public async Task Reporting_consumers_validate_provenance_for_efcore_linkage_facts_and_reject_stale_or_mismatched_rows()
+    {
+        using var repo = new TempDirectory();
+        using var scanOut = new TempDirectory();
+        BuildFx11Repo(repo.Path);
+        var scan = ScanEngine.Scan(new ScanOptions(repo.Path, scanOut.Path));
+        var commitSha = new string('b', 40);
+        var manifest = scan.Manifest with { CommitSha = commitSha };
+        var validFacts = scan.Facts
+            .Where(f => f.RuleId is RuleIds.DatabaseFrameworkMigrationDeclaration
+                or RuleIds.DatabaseFrameworkMigrationContextLink
+                or RuleIds.DatabaseEfCoreProviderConfig
+                or RuleIds.DatabaseFrameworkMigrationProviderScope)
+            .Select(f => f with { CommitSha = commitSha })
+            .ToArray();
+
+        var validContextLink = Assert.Single(validFacts, f => f.RuleId == RuleIds.DatabaseFrameworkMigrationContextLink);
+        var validProviderConfig = Assert.Single(validFacts, f => f.RuleId == RuleIds.DatabaseEfCoreProviderConfig);
+        var validProviderScope = Assert.Single(validFacts, f => f.RuleId == RuleIds.DatabaseFrameworkMigrationProviderScope);
+
+        var invalidFacts = new[]
+        {
+            validContextLink with
+            {
+                FactId = "bad-ctx-version",
+                Evidence = validContextLink.Evidence with { ExtractorVersion = "framework-migration/9.9.9" }
+            },
+            validProviderConfig with
+            {
+                FactId = "bad-cfg-commit",
+                CommitSha = new string('c', 40)
+            },
+            validProviderScope with
+            {
+                FactId = "bad-scope-extractor",
+                Evidence = validProviderScope.Evidence with { ExtractorId = "WrongExtractor" }
+            },
+            validProviderScope with
+            {
+                FactId = "bad-scope-version",
+                Evidence = validProviderScope.Evidence with { ExtractorVersion = "efcore-migration-context-link/9.9.9" }
+            }
+        };
+
+        var allFacts = validFacts.Concat(invalidFacts).ToArray();
+
+        // 1. StaticHtmlEvidenceExplorer (PRRT_kwDOS4xeu87LLsjw): accepts valid rows with static-boundary limitations and omits all 4 invalid rows with FrameworkMigrationMetadataUnavailableRuleId!
+        using var explorerDir = new TempDirectory();
+        var explorerInput = Path.Combine(explorerDir.Path, "scan");
+        var explorerOutput = Path.Combine(explorerDir.Path, "explorer");
+        Directory.CreateDirectory(explorerInput);
+        await ManifestWriter.WriteAsync(Path.Combine(explorerInput, "scan-manifest.json"), manifest);
+        await JsonlFactWriter.WriteAsync(Path.Combine(explorerInput, "facts.ndjson"), allFacts);
+        await File.WriteAllTextAsync(Path.Combine(explorerInput, "index.sqlite"), "fixture");
+        await File.WriteAllTextAsync(Path.Combine(explorerInput, "report.md"), "# fixture\n");
+
+        var explorer = await StaticHtmlEvidenceExplorer.GenerateAsync(new StaticHtmlEvidenceExplorerOptions(explorerInput, explorerOutput));
+        Assert.Single(explorer.Data.EvidenceRows, r => r.RuleId == RuleIds.DatabaseFrameworkMigrationContextLink);
+        Assert.Single(explorer.Data.EvidenceRows, r => r.RuleId == RuleIds.DatabaseEfCoreProviderConfig);
+        Assert.Single(explorer.Data.EvidenceRows, r => r.RuleId == RuleIds.DatabaseFrameworkMigrationProviderScope);
+        var explorerMetadataGaps = explorer.Data.Gaps
+            .Where(g => g.RuleId == StaticHtmlEvidenceExplorer.FrameworkMigrationMetadataUnavailableRuleId)
+            .ToArray();
+        Assert.Equal(invalidFacts.Length, explorerMetadataGaps.Length);
+
+        // 2. DatabaseDesignReviewReporter & ReleaseReviewReporter: reject stale/wrong extractor/commit rows with provenance gaps!
+        using var reportDir = new TempDirectory();
+        var beforeIdx = Path.Combine(reportDir.Path, "before.sqlite");
+        var afterIdx = Path.Combine(reportDir.Path, "after.sqlite");
+        SqliteIndexWriter.Write(beforeIdx, manifest with { ScanId = "scan-before" }, []);
+        SqliteIndexWriter.Write(afterIdx, manifest, allFacts);
+
+        var designReview = await DatabaseDesignReviewReporter.WriteAsync(
+            new DatabaseDesignReviewOptions(afterIdx, Path.Combine(reportDir.Path, "design")));
+        var designProvFactIds = designReview.Report.Gaps
+            .Where(g => g.GapKind == "FrameworkMigrationEvidenceProvenanceUnavailable")
+            .SelectMany(g => g.SupportingFactIds)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var invalid in invalidFacts)
+        {
+            Assert.Contains(invalid.FactId, designProvFactIds);
+        }
+        Assert.Single(designReview.Report.GlobalObjects, o => o.EvidenceKind == "framework-migration-provider-scope");
+
+        var releaseReview = await ReleaseReviewReporter.WriteAsync(
+            new ReleaseReviewOptions(beforeIdx, afterIdx, Path.Combine(reportDir.Path, "release"), Scope: "sql-evidence"));
+        Assert.Contains(releaseReview.Report.SqlEvidence.Gaps, g =>
+            g.GapKind is "FrameworkMigrationEvidenceProvenanceUnavailable" or "ExtractorProvenanceUnavailable");
+        Assert.DoesNotContain(releaseReview.Report.SqlEvidence.Findings, f =>
+            f.SupportingFactIds.Any(id => invalidFacts.Any(inv => id.EndsWith(inv.FactId, StringComparison.Ordinal))));
+
+        // Clean valid + same-commit wrong-version index verifies per-fact version rejection in ReleaseReviewReporter.
+        var versionMismatchIdx = Path.Combine(reportDir.Path, "after-version.sqlite");
+        SqliteIndexWriter.Write(versionMismatchIdx, manifest, validFacts.Append(invalidFacts[3]).ToArray());
+        var versionReleaseReview = await ReleaseReviewReporter.WriteAsync(
+            new ReleaseReviewOptions(beforeIdx, versionMismatchIdx, Path.Combine(reportDir.Path, "release-version"), Scope: "sql-evidence"));
+        Assert.Single(versionReleaseReview.Report.SqlEvidence.Findings, f => f.RuleId == RuleIds.DatabaseFrameworkMigrationProviderScope);
+        Assert.Contains(versionReleaseReview.Report.SqlEvidence.Gaps, g =>
+            g.GapKind == "FrameworkMigrationEvidenceProvenanceUnavailable"
+            && g.SupportingFactIds.Any(id => id.EndsWith("bad-scope-version", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public void Rule_catalog_registers_all_new_efcore_migration_context_provider_rules_with_limitations()
     {
         var catalog = File.ReadAllText(Path.Combine(FindRepoRoot(), "rules", "rule-catalog.yml"));

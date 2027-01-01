@@ -1065,6 +1065,16 @@ public static class ReleaseReviewReporter
                 .ThenBy(fact => fact.Evidence.StartLine)
                 .ThenBy(fact => fact.FactId, StringComparer.Ordinal))
             {
+                if (fact.RuleId != RuleIds.DatabaseFrameworkMigrationGap
+                    && !HasCompatibleEfCoreLinkageProvenance(input.Result.Manifest, fact))
+                {
+                    gaps.Add(SqlEvidenceGap(
+                        input.SourceLabel,
+                        "FrameworkMigrationEvidenceProvenanceUnavailable",
+                        "An EF Core migration-context/provider fact lacks compatible commit/extractor provenance and was not projected.",
+                        SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha)));
+                    continue;
+                }
                 var gapKind = fact.Properties.GetValueOrDefault("gapKind") ?? "FrameworkMigrationCoverageGap";
                 gaps.Add(SqlEvidenceGap(
                     input.SourceLabel,
@@ -1078,6 +1088,15 @@ public static class ReleaseReviewReporter
                 .ThenBy(fact => fact.Evidence.StartLine)
                 .ThenBy(fact => fact.FactId, StringComparer.Ordinal))
             {
+                if (!HasCompatibleEfCoreLinkageProvenance(input.Result.Manifest, fact))
+                {
+                    gaps.Add(SqlEvidenceGap(
+                        input.SourceLabel,
+                        "FrameworkMigrationEvidenceProvenanceUnavailable",
+                        "An EF Core migration provider-scope fact lacks compatible commit/extractor provenance and was not projected.",
+                        SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha)));
+                    continue;
+                }
                 findings.Add(SqlEvidenceFinding(
                     input.SourceLabel,
                     "framework-migration-provider-scope",
@@ -1758,6 +1777,7 @@ public static class ReleaseReviewReporter
                 where facts.rule_id like 'database.sql.%'
                    or facts.rule_id like 'database.postgres.%'
                    or facts.rule_id like 'database.framework-migration.%'
+                   or facts.rule_id like 'database.efcore.%'
                    or facts.rule_id = @sql_project_refactor_rule
                    or facts.rule_id = @sql_project_refactor_gap_rule
                    or (@include_model_mappings = 1 and facts.rule_id = @ef_rule)
@@ -1778,6 +1798,7 @@ public static class ReleaseReviewReporter
                 where facts.rule_id like 'database.sql.%'
                    or facts.rule_id like 'database.postgres.%'
                    or facts.rule_id like 'database.framework-migration.%'
+                   or facts.rule_id like 'database.efcore.%'
                    or facts.rule_id = @sql_project_refactor_rule
                    or facts.rule_id = @sql_project_refactor_gap_rule
                    or (@include_model_mappings = 1 and facts.rule_id = @ef_rule)
@@ -1902,8 +1923,8 @@ public static class ReleaseReviewReporter
         await connection.OpenAsync(cancellationToken);
         await using var countCommand = connection.CreateCommand();
         countCommand.CommandText = indexKind == "combined"
-            ? "select count(*) from combined_facts f join index_sources s on s.source_index_id = f.source_index_id where f.rule_id in ($declaration, $operation, $gap) and ($source is null or s.label = $source);"
-            : "select count(*) from facts where rule_id in ($declaration, $operation, $gap);";
+            ? "select count(*) from combined_facts f join index_sources s on s.source_index_id = f.source_index_id where f.rule_id in ($declaration, $operation, $gap, $contextLink, $providerConfig, $providerScope) and ($source is null or s.label = $source);"
+            : "select count(*) from facts where rule_id in ($declaration, $operation, $gap, $contextLink, $providerConfig, $providerScope);";
         AddFrameworkMigrationRuleParameters(countCommand);
         if (indexKind == "combined")
             countCommand.Parameters.AddWithValue("$source", (object?)sourceLabel ?? DBNull.Value);
@@ -1912,8 +1933,8 @@ public static class ReleaseReviewReporter
         var ids = new List<string>();
         await using var idCommand = connection.CreateCommand();
         idCommand.CommandText = indexKind == "combined"
-            ? "select f.combined_fact_id from combined_facts f join index_sources s on s.source_index_id = f.source_index_id where f.rule_id in ($declaration, $operation, $gap) and ($source is null or s.label = $source) order by f.combined_fact_id limit 12;"
-            : "select fact_id from facts where rule_id in ($declaration, $operation, $gap) order by fact_id limit 12;";
+            ? "select f.combined_fact_id from combined_facts f join index_sources s on s.source_index_id = f.source_index_id where f.rule_id in ($declaration, $operation, $gap, $contextLink, $providerConfig, $providerScope) and ($source is null or s.label = $source) order by f.combined_fact_id limit 12;"
+            : "select fact_id from facts where rule_id in ($declaration, $operation, $gap, $contextLink, $providerConfig, $providerScope) order by fact_id limit 12;";
         AddFrameworkMigrationRuleParameters(idCommand);
         if (indexKind == "combined")
             idCommand.Parameters.AddWithValue("$source", (object?)sourceLabel ?? DBNull.Value);
@@ -1925,7 +1946,7 @@ public static class ReleaseReviewReporter
         if (indexKind == "combined")
         {
             await using var sourceCommand = connection.CreateCommand();
-            sourceCommand.CommandText = "select distinct f.source_index_id from combined_facts f join index_sources s on s.source_index_id = f.source_index_id where f.rule_id in ($declaration, $operation, $gap) and ($source is null or s.label = $source) order by f.source_index_id;";
+            sourceCommand.CommandText = "select distinct f.source_index_id from combined_facts f join index_sources s on s.source_index_id = f.source_index_id where f.rule_id in ($declaration, $operation, $gap, $contextLink, $providerConfig, $providerScope) and ($source is null or s.label = $source) order by f.source_index_id;";
             AddFrameworkMigrationRuleParameters(sourceCommand);
             sourceCommand.Parameters.AddWithValue("$source", (object?)sourceLabel ?? DBNull.Value);
             await using var sourceReader = await sourceCommand.ExecuteReaderAsync(cancellationToken);
@@ -1940,11 +1961,36 @@ public static class ReleaseReviewReporter
         return new FrameworkMigrationEvidencePresence(count, ids, sourceIds);
     }
 
+    private static bool HasCompatibleEfCoreLinkageProvenance(ScanManifest manifest, CodeFact fact) =>
+        fact.Evidence is not null
+        && !string.IsNullOrWhiteSpace(manifest.CommitSha)
+        && !string.IsNullOrWhiteSpace(fact.CommitSha)
+        && !fact.CommitSha.Equals("unknown", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(manifest.CommitSha, fact.CommitSha, StringComparison.OrdinalIgnoreCase)
+        && !string.IsNullOrWhiteSpace(fact.Evidence.FilePath)
+        && fact.Evidence.StartLine > 0
+        && fact.Evidence.EndLine >= fact.Evidence.StartLine
+        && fact.RuleId switch
+        {
+            RuleIds.DatabaseFrameworkMigrationProviderScope =>
+                fact.Evidence.ExtractorId == nameof(EfCoreMigrationContextLinkExtractor)
+                && fact.Evidence.ExtractorVersion == ScannerVersions.EfCoreMigrationContextLinkExtractor,
+            RuleIds.DatabaseFrameworkMigrationContextLink or RuleIds.DatabaseEfCoreProviderConfig =>
+                (fact.Evidence.ExtractorId == "FrameworkMigrationEvidenceExtractor"
+                    && fact.Evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationEvidenceExtractor)
+                || (fact.Evidence.ExtractorId == "FrameworkMigrationSyntaxFallbackExtractor"
+                    && fact.Evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationSyntaxFallbackExtractor),
+            _ => false
+        };
+
     private static void AddFrameworkMigrationRuleParameters(SqliteCommand command)
     {
         command.Parameters.AddWithValue("$declaration", RuleIds.DatabaseFrameworkMigrationDeclaration);
         command.Parameters.AddWithValue("$operation", RuleIds.DatabaseFrameworkMigrationOperation);
         command.Parameters.AddWithValue("$gap", RuleIds.DatabaseFrameworkMigrationGap);
+        command.Parameters.AddWithValue("$contextLink", RuleIds.DatabaseFrameworkMigrationContextLink);
+        command.Parameters.AddWithValue("$providerConfig", RuleIds.DatabaseEfCoreProviderConfig);
+        command.Parameters.AddWithValue("$providerScope", RuleIds.DatabaseFrameworkMigrationProviderScope);
     }
 
     private static async Task<ReleaseIndexInfo> ReadIndexInfoAsync(string path, string side, CancellationToken cancellationToken)

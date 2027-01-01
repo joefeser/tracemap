@@ -879,10 +879,14 @@ public static class DatabaseDesignReviewReporter
         && !fact.Evidence.ExtractorVersion.Equals("unknown", StringComparison.OrdinalIgnoreCase)
         && (fact.RuleId != RuleIds.DatabaseSqlOwnership || fact.Evidence.ExtractorVersion == ScannerVersions.ProjectOwnershipExtractor)
         && (fact.RuleId != RuleIds.DatabaseSqlProviderAttribution || fact.Evidence.ExtractorVersion == ScannerVersions.SqlProviderAttributionExtractor)
-        && (fact.RuleId != RuleIds.DatabaseFrameworkMigrationProviderScope || fact.Evidence.ExtractorVersion == ScannerVersions.EfCoreMigrationContextLinkExtractor)
+        && (fact.RuleId != RuleIds.DatabaseFrameworkMigrationProviderScope
+            || (fact.Evidence.ExtractorId == nameof(EfCoreMigrationContextLinkExtractor)
+                && fact.Evidence.ExtractorVersion == ScannerVersions.EfCoreMigrationContextLinkExtractor))
         && (fact.RuleId is not (RuleIds.DatabaseFrameworkMigrationContextLink or RuleIds.DatabaseEfCoreProviderConfig)
-            || fact.Evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationEvidenceExtractor
-            || fact.Evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationSyntaxFallbackExtractor);
+            || (fact.Evidence.ExtractorId == "FrameworkMigrationEvidenceExtractor"
+                && fact.Evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationEvidenceExtractor)
+            || (fact.Evidence.ExtractorId == "FrameworkMigrationSyntaxFallbackExtractor"
+                && fact.Evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationSyntaxFallbackExtractor));
 
     private static bool KnownCommit(string? value) =>
         !string.IsNullOrWhiteSpace(value)
