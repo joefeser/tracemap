@@ -1081,6 +1081,56 @@ describe("DeclarativeDatabaseSettings (FX-14a)", () => {
     )).toBe(false);
   });
 
+  it("keeps valid sibling mappings and Drizzle out claims intact when a manifest contains stray non-object or selectorless entries", async () => {
+    const repo = await createGitRepo({
+      "package.json": JSON.stringify({ name: "stray-entry-monorepo", private: true }, null, 2),
+      "packages/orders/package.json": JSON.stringify({ name: "orders", dependencies: { pg: "^8.11.0" } }, null, 2),
+      "packages/orders/prisma/schema.prisma": "datasource db {\n  provider = \"postgresql\"\n}\n",
+      "packages/orders/sql/valid.sql": "CREATE TABLE orders (id INT);\n",
+      "packages/orders/drizzle.config.ts": [
+        "import { defineConfig } from 'drizzle-kit';",
+        "export default defineConfig({ dialect: 'postgresql', out: './drizzle' });"
+      ].join("\n"),
+      "packages/orders/drizzle/001.sql": "CREATE TABLE items (id INT);\n",
+      "tracemap-sql-ownership.json": JSON.stringify({
+        schemaVersion: "sql-ownership/v1",
+        mappings: [
+          null,
+          { ownerProject: "packages/orders/package.json" },
+          {
+            ownerProject: "packages/orders/package.json",
+            migrationSetId: "orders-valid",
+            sqlPaths: ["packages/orders/sql/valid.sql"]
+          }
+        ]
+      }, null, 2)
+    });
+
+    const out = await tempDir();
+    const result = await scan(scanOptions(repo, out));
+    const sqlResources = result.facts.filter((fact) => fact.factType === FactTypes.SqlResourceDeclared);
+
+    // Invalid manifest entries still emit an invalid-sql-ownership-mapping gap.
+    expect(result.facts).toContainEqual(expect.objectContaining({
+      factType: FactTypes.AnalysisGap,
+      ruleId: RuleIds.TypeScriptDeclarativeDbSettingsGap,
+      evidence: expect.objectContaining({ filePath: "tracemap-sql-ownership.json" }),
+      properties: expect.objectContaining({ gapKind: "invalid-sql-ownership-mapping" })
+    }));
+
+    // Valid sibling mapping and Drizzle out claim remain fully attributed at Tier2Structural!
+    const validMapped = sqlResources.find((fact) => fact.evidence.filePath === "packages/orders/sql/valid.sql");
+    expect(validMapped?.evidenceTier).toBe("Tier2Structural");
+    expect(validMapped?.properties.ownershipStatus).toBe("owned");
+    expect(validMapped?.properties.resolvedProviderFamily).toBe("postgresql");
+
+    const drizzleSql = sqlResources.find((fact) => fact.evidence.filePath === "packages/orders/drizzle/001.sql");
+    expect(drizzleSql?.evidenceTier).toBe("Tier2Structural");
+    expect(drizzleSql?.properties.ownershipStatus).toBe("owned");
+    expect(drizzleSql?.properties.ownershipBasis).toBe("drizzle-config-out");
+    expect(drizzleSql?.properties.resolvedProviderFamily).toBe("postgresql");
+  });
+
   it("preserves legacy compatibility by not manufacturing settings on repos without Prisma, Drizzle, or SQL files", async () => {
     const out = await tempDir();
     const result = await scan(scanOptions(path.join(repoRoot, "samples/typescript-modern-sample"), out));

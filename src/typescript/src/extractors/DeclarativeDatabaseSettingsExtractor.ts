@@ -1596,24 +1596,15 @@ async function parseOwnershipFile(
     ? item.relativePath.slice(0, -".tracemap-sql-ownership.json".length)
     : null;
 
-  const markRootInvalidScope = () => {
-    if (sidecarTargetSql) {
-      if (sqlPathsSet.has(sidecarTargetSql)) {
-        markInvalidExplicit(sidecarTargetSql);
-      }
-      return;
-    }
-    const prefix = baseDir === "." ? "" : `${baseDir}/`;
-    for (const sqlItem of sqlItems) {
-      if (!prefix || sqlItem.relativePath.startsWith(prefix)) {
-        markInvalidExplicit(sqlItem.relativePath);
-      }
+  const markSidecarTargetInvalid = () => {
+    if (sidecarTargetSql && sqlPathsSet.has(sidecarTargetSql)) {
+      markInvalidExplicit(sidecarTargetSql);
     }
   };
 
-  const failInvalid = (markRoot = false) => {
-    if (markRoot) {
-      markRootInvalidScope();
+  const failInvalid = (markSidecar = false) => {
+    if (markSidecar) {
+      markSidecarTargetInvalid();
     }
     facts.push(createDbGap(manifest, {
       filePath: item.relativePath,
@@ -1627,7 +1618,7 @@ async function parseOwnershipFile(
   };
 
   if (item.skipped) {
-    failInvalid(true);
+    failInvalid(isSidecar);
     return;
   }
 
@@ -1635,12 +1626,12 @@ async function parseOwnershipFile(
   try {
     text = await fs.readFile(item.absolutePath, "utf8");
   } catch {
-    failInvalid(true);
+    failInvalid(isSidecar);
     return;
   }
 
   if (hasDuplicateJsonKeys(text)) {
-    failInvalid(true);
+    failInvalid(isSidecar);
     return;
   }
 
@@ -1648,12 +1639,12 @@ async function parseOwnershipFile(
   try {
     parsed = JSON.parse(text) as unknown;
   } catch {
-    failInvalid(true);
+    failInvalid(isSidecar);
     return;
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    failInvalid(true);
+    failInvalid(isSidecar);
     return;
   }
 
@@ -1691,13 +1682,13 @@ async function parseOwnershipFile(
   if (!keysWithin(root, MANIFEST_ROOT_KEYS)
     || root.schemaVersion !== OWNERSHIP_SCHEMA_VERSION
     || !Array.isArray(root.mappings)) {
-    failInvalid(true);
+    failInvalid(false);
     return;
   }
 
   for (const entry of root.mappings) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      failInvalid(true);
+      failInvalid(false);
       continue;
     }
     const mapping = entry as Record<string, unknown>;
@@ -1764,7 +1755,7 @@ async function parseOwnershipFile(
       for (const sqlPath of matchedSqlPaths) {
         markInvalidExplicit(sqlPath);
       }
-      failInvalid(!hasSelector && matchedSqlPaths.size === 0);
+      failInvalid(false);
       continue;
     }
 
