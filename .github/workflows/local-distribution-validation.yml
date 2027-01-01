@@ -82,10 +82,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Run macOS on dev/main pushes and manual dispatches; PRs validate Linux + Windows.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest", "ubuntu-latest"]' || '["windows-latest", "ubuntu-latest", "macos-latest"]') }}
         lane: [metadata, pdb-rewrite, il-body, distribution]
-    # Run macOS on dev/main pushes and manual dispatches; PRs validate Linux + Windows.
-    if: matrix.os != 'macos-latest' || github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

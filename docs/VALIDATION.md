@@ -773,10 +773,11 @@ To keep single-change pull requests fast without reducing `dev`/`main` coverage:
   `pull_request.paths` to domain-relevant paths and defer `macos-latest` on
   `local-distribution-validation.yml` and `compiled-dotnet-extended-validation.yml` to
   `dev`/`main` pushes and `workflow_dispatch`.
-- **PR concurrency cancellation and NuGet caching**: all workflows cancel superseded
-  in-flight runs for `pull_request` events only (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`)
-  while never cancelling `dev`/`main` pushes, and hosted `.NET` jobs cache
-  `~/.nuget/packages` (skipped on self-hosted `push` runs).
+- **PR concurrency cancellation and NuGet caching**: workflows targeting `dev`/`main`
+  cancel superseded in-flight runs for `pull_request` events only
+  (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`) while never
+  cancelling `dev`/`main` pushes, and hosted `.NET` jobs cache `~/.nuget/packages`
+  (skipped on self-hosted `push` runs).
 
 ## Web Forms large-index report memory
 
