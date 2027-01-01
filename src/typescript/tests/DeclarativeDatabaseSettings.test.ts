@@ -804,6 +804,111 @@ describe("DeclarativeDatabaseSettings (FX-14a)", () => {
     expect(verifiedSql?.properties.resolvedProviderFamily).toBe("postgresql");
   });
 
+  it("matches nested migrations under root Drizzle out='.' without crossing into nested sibling packages", async () => {
+    const repo = await createGitRepo({
+      "package.json": JSON.stringify({ name: "root-drizzle-app", dependencies: { pg: "^8.11.0" } }, null, 2),
+      "drizzle.config.ts": [
+        "import { defineConfig } from 'drizzle-kit';",
+        "export default defineConfig({ dialect: 'postgresql', out: '.' });"
+      ].join("\n"),
+      "0000_root.sql": "CREATE TABLE root_t (id INT);\n",
+      "drizzle/20260101_init/migration.sql": "CREATE TABLE nested_t (id INT);\n",
+      "migrations/001.sql": "CREATE TABLE mig_t (id INT);\n",
+      "packages/billing/package.json": JSON.stringify({ name: "billing", dependencies: { mysql2: "^3.9.0" } }, null, 2),
+      "packages/billing/migrations/001_billing.sql": "CREATE TABLE billing_t (id INT);\n"
+    });
+
+    const out = await tempDir();
+    const result = await scan(scanOptions(repo, out));
+    const sqlResources = result.facts.filter((fact) => fact.factType === FactTypes.SqlResourceDeclared);
+
+    for (const rootSql of ["0000_root.sql", "drizzle/20260101_init/migration.sql", "migrations/001.sql"]) {
+      const resource = sqlResources.find((fact) => fact.evidence.filePath === rootSql);
+      expect(resource?.evidenceTier).toBe("Tier2Structural");
+      expect(resource?.properties).toEqual(expect.objectContaining({
+        ownershipStatus: "owned",
+        ownershipBasis: "drizzle-config-out",
+        module: ".",
+        modulePath: "package.json",
+        resolvedProviderFamily: "postgresql"
+      }));
+    }
+
+    // Nested sub-package SQL must NEVER be hijacked by root out='.'!
+    const billingSql = sqlResources.find((fact) => fact.evidence.filePath === "packages/billing/migrations/001_billing.sql");
+    expect(billingSql?.evidenceTier).toBe("Tier4Unknown");
+    expect(billingSql?.properties.ownershipStatus).toBe("unowned");
+    expect(billingSql?.properties.resolvedProviderFamily).toBe("unknown");
+  });
+
+  it("keeps sourceSnapshotDigest, scanId, and fact IDs invariant when only secret credentials change in Prisma or Drizzle configs", async () => {
+    const repo = await createGitRepo({
+      "package.json": JSON.stringify({ name: "secret-invariant", dependencies: { pg: "^8.11.0" } }, null, 2),
+      "prisma/schema.prisma": [
+        "datasource db {",
+        "  provider  = \"postgresql\"",
+        "  url       = \"postgres://u1:SECRET_ALPHA_1031@host-a.internal:5432/db\"",
+        "  directUrl = \"postgres://u1:DIRECT_ALPHA_1031@host-a.internal:5432/db\"",
+        "}"
+      ].join("\n"),
+      "drizzle.config.ts": [
+        "import { defineConfig } from 'drizzle-kit';",
+        "export default defineConfig({",
+        "  dialect: 'postgresql',",
+        "  out: './drizzle',",
+        "  dbCredentials: { url: 'postgres://u1:DRIZZLE_ALPHA_1031@host-a.internal:5432/db' }",
+        "});"
+      ].join("\n"),
+      "drizzle/001_init.sql": "CREATE TABLE t (id INT);\n"
+    });
+
+    const outAlpha = await tempDir();
+    const alpha = await scan(scanOptions(repo, outAlpha));
+    const alphaFacts = await fsp.readFile(path.join(outAlpha, "facts.ndjson"), "utf8");
+    const alphaReport = await fsp.readFile(path.join(outAlpha, "report.md"), "utf8");
+
+    // Mutate ONLY secrets (with different byte lengths!) on the same git commit.
+    await fsp.writeFile(path.join(repo, "prisma/schema.prisma"), [
+      "datasource db {",
+      "  provider  = \"postgresql\"",
+      "  url       = \"postgres://different_user:MUCH_LONGER_ROTATED_SECRET_BETA_99999999@rotated-secret-host.internal:6432/prod_db\"",
+      "  directUrl = \"postgres://different_user:ROTATED_DIRECT_BETA_99999999@rotated-direct.internal:6432/prod_db\"",
+      "}"
+    ].join("\n"), "utf8");
+    await fsp.writeFile(path.join(repo, "drizzle.config.ts"), [
+      "import { defineConfig } from 'drizzle-kit';",
+      "export default defineConfig({",
+      "  dialect: 'postgresql',",
+      "  out: './drizzle',",
+      "  dbCredentials: { url: 'postgres://different_user:MUCH_LONGER_DRIZZLE_BETA_99999999@rotated-host.internal:6432/prod_db', password: 'EXTRA_PASSWORD_FIELD' }",
+      "});"
+    ].join("\n"), "utf8");
+
+    const outBeta = await tempDir();
+    const beta = await scan(scanOptions(repo, outBeta));
+    const betaFacts = await fsp.readFile(path.join(outBeta, "facts.ndjson"), "utf8");
+    const betaReport = await fsp.readFile(path.join(outBeta, "report.md"), "utf8");
+
+    expect(beta.manifest.sourceSnapshotDigest).toBe(alpha.manifest.sourceSnapshotDigest);
+    expect(beta.manifest.scanId).toBe(alpha.manifest.scanId);
+    expect(betaFacts).toBe(alphaFacts);
+    expect(betaReport).toBe(alphaReport);
+
+    // Changing a non-secret declarative setting MUST update sourceSnapshotDigest and scanId!
+    await fsp.writeFile(path.join(repo, "prisma/schema.prisma"), [
+      "datasource db {",
+      "  provider  = \"mysql\"",
+      "  url       = \"postgres://different_user:MUCH_LONGER_ROTATED_SECRET_BETA_99999999@rotated-secret-host.internal:6432/prod_db\"",
+      "  directUrl = \"postgres://different_user:ROTATED_DIRECT_BETA_99999999@rotated-direct.internal:6432/prod_db\"",
+      "}"
+    ].join("\n"), "utf8");
+
+    const outChanged = await tempDir();
+    const changed = await scan(scanOptions(repo, outChanged));
+    expect(changed.manifest.sourceSnapshotDigest).not.toBe(alpha.manifest.sourceSnapshotDigest);
+    expect(changed.manifest.scanId).not.toBe(alpha.manifest.scanId);
+  });
+
   it("preserves legacy compatibility by not manufacturing settings on repos without Prisma, Drizzle, or SQL files", async () => {
     const out = await tempDir();
     const result = await scan(scanOptions(path.join(repoRoot, "samples/typescript-modern-sample"), out));

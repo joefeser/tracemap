@@ -10,7 +10,7 @@ import { AnalysisGapCollector } from "./AnalysisGapCollector";
 import { aggregateDiagnostics } from "./DiagnosticAggregator";
 import { extractPackageFacts } from "../extractors/PackageJsonExtractor";
 import { extractConfigFacts } from "../extractors/ConfigExtractor";
-import { extractDeclarativeDatabaseSettingsFacts } from "../extractors/DeclarativeDatabaseSettingsExtractor";
+import { declarativeConfigSnapshotProjection, extractDeclarativeDatabaseSettingsFacts } from "../extractors/DeclarativeDatabaseSettingsExtractor";
 import { LoadedProjectSet, loadTypeScriptProjects } from "../extractors/TypeScriptProjectLoader";
 import { extractSyntaxFacts } from "../extractors/TypeScriptSyntaxExtractor";
 import { extractSemanticFacts } from "../extractors/TypeScriptSemanticExtractor";
@@ -96,7 +96,16 @@ export async function scan(options: ScanOptions, testHooks: ScanTestHooks = {}):
   const facts: CodeFact[] = [];
   facts.push(...inventoryFacts(manifest, inventory));
   for (const skipped of inventory.filter((item) => item.skipped)) {
-    gapCollector.add(manifest, "file-size-limit", "File exceeded max byte-size threshold.", skipped.relativePath, 1, { sizeBytes: skipped.sizeBytes });
+    gapCollector.add(
+      manifest,
+      "file-size-limit",
+      "File exceeded max byte-size threshold.",
+      skipped.relativePath,
+      1,
+      isSecretBearingDeclarativeConfigKind(skipped.kind)
+        ? { sizeBytesRedacted: "true" }
+        : { sizeBytes: skipped.sizeBytes }
+    );
   }
   facts.push(...await extractPackageFacts(manifest, repoPath, inventory, gapCollector));
   facts.push(...await extractConfigFacts(manifest, inventory));
@@ -227,7 +236,16 @@ async function createSourceSnapshotDigest(
   const segments: string[] = ["scan-truth-source-snapshot/v2\0"];
   for (const item of [...inventory].sort((left, right) => left.relativePath < right.relativePath ? -1 : left.relativePath > right.relativePath ? 1 : 0)) {
     if (item.skipped) {
-      segments.push(`${item.relativePath}\0${item.kind}\0${item.sizeBytes}\0skipped-before-analysis\0`);
+      if (isSecretBearingDeclarativeConfigKind(item.kind)) {
+        segments.push(`${item.relativePath}\0${item.kind}\0skipped-before-analysis\0`);
+      } else {
+        segments.push(`${item.relativePath}\0${item.kind}\0${item.sizeBytes}\0skipped-before-analysis\0`);
+      }
+    } else if (isSecretBearingDeclarativeConfigKind(item.kind)) {
+      const token = fileTokens?.get(path.resolve(item.absolutePath));
+      const text = token ? token.text : await fs.readFile(item.absolutePath, "utf8");
+      const safeProjection = declarativeConfigSnapshotProjection(item.kind, item.relativePath, text);
+      segments.push(`${item.relativePath}\0${item.kind}\0secret-safe-projection\0${hashBytes(Buffer.from(safeProjection, "utf8"))}\0`);
     } else {
       const token = fileTokens?.get(path.resolve(item.absolutePath));
       if (token) {
@@ -240,6 +258,10 @@ async function createSourceSnapshotDigest(
   }
   segments.push("compiler-inputs\0", ...compilerInputTokens);
   return hashBytes(Buffer.from(segments.join(""), "utf8"));
+}
+
+function isSecretBearingDeclarativeConfigKind(kind: string): kind is "prisma-schema" | "drizzle-config" {
+  return kind === "prisma-schema" || kind === "drizzle-config";
 }
 
 async function captureInventoryFileTokens(
@@ -339,7 +361,9 @@ function inventoryFacts(manifest: ScanManifest, inventory: readonly { relativePa
         properties: {
           name: path.basename(item.relativePath),
           fileKind: item.kind,
-          sizeBytes: item.sizeBytes,
+          ...(isSecretBearingDeclarativeConfigKind(item.kind)
+            ? { sizeBytesRedacted: "true" }
+            : { sizeBytes: item.sizeBytes }),
           skipped: item.skipped
         }
       }

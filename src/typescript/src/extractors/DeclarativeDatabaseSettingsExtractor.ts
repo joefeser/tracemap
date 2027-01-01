@@ -247,17 +247,23 @@ export async function extractDeclarativeDatabaseSettingsFacts(
     }
     const prefix = link.outDirectory === "." ? "" : `${link.outDirectory}/`;
     for (const sqlItem of sqlItems) {
-      if (prefix ? sqlItem.relativePath.startsWith(prefix) : !sqlItem.relativePath.includes("/")) {
-        addClaim({
-          sqlPath: sqlItem.relativePath,
-          ownerModulePath: link.moduleScope.modulePath,
-          ownerModule: link.moduleScope.module,
-          ownershipBasis: "drizzle-config-out",
-          migrationSetId: deterministicMigrationSetId(link.moduleScope.module, link.outDirectory, "drizzle-config-out"),
-          explicitIntentEngine: "unknown",
-          sourcePath: link.configPath
-        });
+      const inOutDirectory = prefix ? sqlItem.relativePath.startsWith(prefix) : true;
+      if (!inOutDirectory) {
+        continue;
       }
+      // Keep recursive out-directory matching strictly within the owning package boundary.
+      if (resolveModuleScope(sqlItem.relativePath, packageJsonByPath).modulePath !== link.moduleScope.modulePath) {
+        continue;
+      }
+      addClaim({
+        sqlPath: sqlItem.relativePath,
+        ownerModulePath: link.moduleScope.modulePath,
+        ownerModule: link.moduleScope.module,
+        ownershipBasis: "drizzle-config-out",
+        migrationSetId: deterministicMigrationSetId(link.moduleScope.module, link.outDirectory, "drizzle-config-out"),
+        explicitIntentEngine: "unknown",
+        sourcePath: link.configPath
+      });
     }
   }
 
@@ -2097,7 +2103,7 @@ function parseOptionalMigrationSetId(value: unknown): string | null {
 
 function resolveBoundedRelativePath(baseDir: string, rawRelative: string): string | null {
   const trimmed = rawRelative.trim();
-  if (!trimmed || trimmed.includes("\\") || trimmed.startsWith("/") || /^[A-Za-z]:/.test(trimmed)) {
+  if (!trimmed || trimmed.includes("\\") || trimmed.startsWith("/") || /^[A-Za-z]:/.test(trimmed) || trimmed.includes("://") || trimmed.includes("@")) {
     return null;
   }
   const combined = baseDir === "." ? trimmed : `${baseDir}/${trimmed}`;
@@ -2106,6 +2112,176 @@ function resolveBoundedRelativePath(baseDir: string, rawRelative: string): strin
     return null;
   }
   return normalized === "." ? "." : normalizePath(normalized.replace(/\/+$/, ""));
+}
+
+/**
+ * Computes a strictly secret-safe canonical projection of a Prisma schema or Drizzle config
+ * for sourceSnapshotDigest. Only allowlisted non-secret tokens, bounded safe paths, line spans,
+ * and categorical outcomes are included; connection URLs, dbCredentials, comments, rejected
+ * literals, and arbitrary file bytes are completely excluded so secret edits never perturb
+ * persisted digests, scan IDs, or fact IDs.
+ */
+export function declarativeConfigSnapshotProjection(
+  kind: "prisma-schema" | "drizzle-config",
+  relativePath: string,
+  text: string
+): string {
+  if (kind === "prisma-schema") {
+    const stripped = stripPrismaCommentsPreservingLines(text);
+    const scanned = scanPrismaDatasourceBlocks(stripped);
+    const datasources = scanned.blocks.map((block) => {
+      const safeName = SAFE_DATASOURCE_NAME.test(block.rawName) ? block.rawName : "invalid";
+      const providerLines: Array<{ line: number; rhs: string }> = [];
+      for (const entry of block.lines) {
+        const trimmed = entry.text.trim();
+        if (!trimmed) continue;
+        const eqIndex = trimmed.indexOf("=");
+        if (eqIndex <= 0) continue;
+        if (trimmed.slice(0, eqIndex).trim() !== "provider") continue;
+        providerLines.push({ line: entry.line, rhs: trimmed.slice(eqIndex + 1).trim() });
+      }
+      if (providerLines.length === 0) {
+        return { name: safeName, startLine: block.startLine, endLine: block.endLine, outcome: "missing" };
+      }
+      if (providerLines.length > 1) {
+        return { name: safeName, startLine: block.startLine, endLine: block.endLine, outcome: "duplicate", line: providerLines[1].line };
+      }
+      const literalMatch = /^"([^"\r\n\\]*(?:\\.[^"\r\n\\]*)*)"$/.exec(providerLines[0].rhs);
+      if (!literalMatch) {
+        return { name: safeName, startLine: block.startLine, endLine: block.endLine, outcome: "dynamic", line: providerLines[0].line };
+      }
+      const token = literalMatch[1];
+      if (!Object.prototype.hasOwnProperty.call(PRISMA_PROVIDER_ALLOWLIST, token)) {
+        return { name: safeName, startLine: block.startLine, endLine: block.endLine, outcome: "unsupported", line: providerLines[0].line };
+      }
+      return {
+        name: safeName,
+        startLine: block.startLine,
+        endLine: block.endLine,
+        outcome: "literal",
+        line: providerLines[0].line,
+        providerToken: token,
+        providerFamily: PRISMA_PROVIDER_ALLOWLIST[token]
+      };
+    });
+    return JSON.stringify({
+      projectionVersion: "declarative-db-snapshot/v1",
+      kind,
+      relativePath,
+      parseErrorLine: scanned.parseErrorLine,
+      datasources
+    });
+  }
+
+  const scriptKind = relativePath.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS;
+  const sourceFile = ts.createSourceFile(relativePath, text, ts.ScriptTarget.Latest, true, scriptKind);
+  const parseDiagnostics = (sourceFile as ts.SourceFile & { parseDiagnostics?: readonly ts.DiagnosticWithLocation[] }).parseDiagnostics ?? [];
+  const hasParseError = parseDiagnostics.length > 0;
+  const parseErrorLine = hasParseError && typeof parseDiagnostics[0]?.start === "number"
+    ? sourceFile.getLineAndCharacterOfPosition(parseDiagnostics[0].start).line + 1
+    : hasParseError ? 1 : null;
+  const drizzleBindings = collectDrizzleDefineConfigBindings(sourceFile);
+  const topLevelConsts = collectSafeTopLevelConstInitializers(sourceFile);
+  const exportResolution = findDrizzleExportExpression(sourceFile);
+
+  if (exportResolution.kind !== "expression") {
+    return JSON.stringify({
+      projectionVersion: "declarative-db-snapshot/v1",
+      kind,
+      relativePath,
+      parseErrorLine,
+      exportOutcome: exportResolution.kind,
+      exportLine: exportResolution.kind === "dynamic" ? lineOfNode(sourceFile, exportResolution.node) : 1
+    });
+  }
+
+  const resolvedConfig = resolveStaticConfigObject(exportResolution.expression, topLevelConsts, drizzleBindings, new Set<string>());
+  if (resolvedConfig.kind !== "object") {
+    return JSON.stringify({
+      projectionVersion: "declarative-db-snapshot/v1",
+      kind,
+      relativePath,
+      parseErrorLine,
+      exportOutcome: resolvedConfig.kind,
+      exportLine: lineOfNode(sourceFile, resolvedConfig.node)
+    });
+  }
+
+  const configObject = resolvedConfig.object;
+  let hasDynamicOverride = false;
+  const dialectProps: ts.ObjectLiteralElementLike[] = [];
+  const outProps: ts.ObjectLiteralElementLike[] = [];
+
+  for (const prop of configObject.properties) {
+    if (ts.isSpreadAssignment(prop)
+      || ((ts.isPropertyAssignment(prop) || ts.isMethodDeclaration(prop) || ts.isAccessor(prop)) && ts.isComputedPropertyName(prop.name))) {
+      hasDynamicOverride = true;
+      continue;
+    }
+    if (ts.isAccessor(prop) || ts.isMethodDeclaration(prop)) {
+      const memberName = ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name) ? prop.name.text : null;
+      if (memberName === "dialect" || memberName === "out") {
+        hasDynamicOverride = true;
+      }
+      continue;
+    }
+    const name = staticPropertyName(prop);
+    if (name === "dialect") dialectProps.push(prop);
+    else if (name === "out") outProps.push(prop);
+  }
+
+  if (hasDynamicOverride) {
+    return JSON.stringify({
+      projectionVersion: "declarative-db-snapshot/v1",
+      kind,
+      relativePath,
+      parseErrorLine,
+      exportOutcome: "dynamic-override",
+      objectLine: lineOfNode(sourceFile, configObject)
+    });
+  }
+
+  let dialectProjection: Record<string, unknown>;
+  if (dialectProps.length === 0) {
+    dialectProjection = { outcome: "missing", line: lineOfNode(sourceFile, configObject) };
+  } else if (dialectProps.length > 1) {
+    dialectProjection = { outcome: "duplicate", line: lineOfNode(sourceFile, dialectProps[1]) };
+  } else {
+    const startLine = lineOfNode(sourceFile, dialectProps[0]);
+    const endLine = endLineOfNode(sourceFile, dialectProps[0]);
+    const literal = extractStaticStringPropertyValue(dialectProps[0], topLevelConsts);
+    if (literal === null) {
+      dialectProjection = { outcome: "dynamic", startLine, endLine };
+    } else if (!Object.prototype.hasOwnProperty.call(DRIZZLE_DIALECT_ALLOWLIST, literal)) {
+      dialectProjection = { outcome: "unsupported", startLine, endLine };
+    } else {
+      dialectProjection = {
+        outcome: "literal",
+        startLine,
+        endLine,
+        providerToken: literal,
+        providerFamily: DRIZZLE_DIALECT_ALLOWLIST[literal]
+      };
+    }
+  }
+
+  let safeOut: string | null = null;
+  if (outProps.length === 1 && !hasParseError) {
+    const outLiteral = extractStaticStringPropertyValue(outProps[0], topLevelConsts);
+    if (outLiteral !== null) {
+      safeOut = resolveBoundedRelativePath(posixDirname(relativePath), outLiteral);
+    }
+  }
+
+  return JSON.stringify({
+    projectionVersion: "declarative-db-snapshot/v1",
+    kind,
+    relativePath,
+    parseErrorLine,
+    exportOutcome: "object",
+    dialect: dialectProjection,
+    outDirectory: safeOut
+  });
 }
 
 function isWithinModule(candidatePath: string, moduleDir: string): boolean {
