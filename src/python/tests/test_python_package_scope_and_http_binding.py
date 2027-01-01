@@ -729,3 +729,29 @@ def test_review_project_paths_exclude_out_of_scope_requirements_includes(tmp_pat
         f.fact_type == "AnalysisGap" and f.properties.get("gapKind") == "requirements-include-excluded"
         for f in facts
     )
+
+
+def test_review_function_before_module_import_and_bare_annotated_local(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        "repo-review-deferred-and-annassign",
+        {
+            "app.py": (
+                "def call_after_deferred_module_import():\n"
+                '    return requests.get("/deferred-module-import")\n'
+                "\n"
+                "def bare_annotated_local():\n"
+                "    requests: object\n"
+                '    return requests.get("/bare-ann-local")\n'
+                "\n"
+                "import requests\n"
+            ),
+        },
+    )
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    by_path = {f.properties["normalizedPathTemplate"]: f for f in facts if f.fact_type == "HttpCallDetected"}
+
+    assert by_path["/deferred-module-import"].evidence_tier == "Tier2Structural"
+    assert by_path["/deferred-module-import"].properties["receiverBinding"] == "imported"
+    assert by_path["/bare-ann-local"].evidence_tier == "Tier3SyntaxOrTextual"
+    assert by_path["/bare-ann-local"].properties["receiverBinding"] == "unbound"
