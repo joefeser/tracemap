@@ -897,6 +897,150 @@ final class DeclarativeDatabaseSettingsTests: XCTestCase {
         XCTAssertEqual(nestedSetting.properties["scope"], "repository")
     }
 
+    func testMultilineChainedDatabasesUseRedactsSecretsPreservesInlineSqlDigestSensitivityAndFailsClosedOnMultipleCustomAliases() throws {
+        // Regression matrix covering:
+        // 1. Multiline/comment-separated `app.databases\n    .use(.postgres(url: ...))` with no *Configuration constructor
+        // 2. Preserved inline `sqlite3_prepare_v2` SQL literal changes MUST update sourceSnapshotDigest & scanId
+        //    while rotating the adjacent database URL secret leaves them byte-identical
+        // 3. Multiple custom DatabaseID aliases (`as: .init("primary")` and `as: .init("analytics")`)
+        //    MUST fail closed as `multiple-database-datasources` without leaking custom ID strings
+        let urlAlpha = "postgres://u1:MULTILINE_SECRET_ALPHA_1031@multiline-host-a.internal:5432/db"
+        let urlBeta = "postgres://u2:MUCH_LONGER_MULTILINE_SECRET_BETA_999999@multiline-host-b.internal:6432/db_prod"
+        let customPrimarySecret = "CUSTOM_ID_PRIMARY_SECRET_1031"
+        let customAnalyticsSecret = "CUSTOM_ID_ANALYTICS_SECRET_1031"
+
+        func makeMultilineConfig(url: String, inlineSql: String) -> String {
+            """
+            import Vapor
+            import Fluent
+            import SQLite3
+
+            public func configure(_ app: Application, rawDb: OpaquePointer?) throws {
+                try app.databases
+                    /* formatting comment between member and use */
+                    .use(
+                        .postgres(url: "\(url)"),
+                        as: .psql
+                    )
+                sqlite3_prepare_v2(rawDb, "\(inlineSql)", -1, nil, nil)
+            }
+            """
+        }
+
+        let repo = try makeTempGitRepo(files: [
+            "Package.swift": """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(
+                name: "ReviewRegressions",
+                targets: [
+                    .target(name: "MultilineApp", dependencies: [.product(name: "FluentPostgresDriver", package: "p")]),
+                    .target(name: "MultiCustomAlias", dependencies: [.product(name: "FluentPostgresDriver", package: "p")])
+                ]
+            )
+            """,
+            "Sources/MultilineApp/configure.swift": makeMultilineConfig(
+                url: urlAlpha,
+                inlineSql: "SELECT id FROM users"
+            ),
+            "Sources/MultiCustomAlias/configure.swift": """
+            import Vapor
+            import Fluent
+
+            public func configureCustom(_ app: Application) throws {
+                try app.databases
+                    .use(.postgres(url: "\(urlAlpha)"), as: .init("\(customPrimarySecret)"))
+                try app.databases
+                    .use(.postgres(url: "\(urlAlpha)"), as: .init("\(customAnalyticsSecret)"))
+            }
+            """,
+            "sql/multiline.sql": "CREATE TABLE users (id INT);\n",
+            "sql/multi_custom.sql": "CREATE TABLE events (id INT);\n",
+            "tracemap-sql-ownership.json": """
+            {
+              "schemaVersion": "sql-ownership/v1",
+              "mappings": [
+                { "ownerProject": "Sources/MultilineApp", "migrationSetId": "multiline-set", "sqlPaths": ["sql/multiline.sql"] },
+                { "ownerProject": "Sources/MultiCustomAlias", "migrationSetId": "custom-set", "sqlPaths": ["sql/multi_custom.sql"] }
+              ]
+            }
+            """
+        ])
+        defer { try? FileManager.default.removeItem(at: repo.deletingLastPathComponent()) }
+
+        let outAlpha = repo.deletingLastPathComponent().appendingPathComponent("out-alpha")
+        let alpha = try SwiftScanEngine.scan(options: SwiftScanOptions(repoPath: repo, outputPath: outAlpha))
+
+        // 1. Multiline `app.databases\n .use(...)` must be extracted, secret-redacted, and attributed!
+        let multilineSetting = try XCTUnwrap(alpha.facts.first {
+            $0.factType == "DatabaseSettingDeclared" && $0.properties["targetName"] == "MultilineApp"
+        })
+        XCTAssertEqual(multilineSetting.properties["providerToken"], "postgres")
+        XCTAssertEqual(multilineSetting.properties["providerFamily"], "postgresql")
+
+        let multilineInventory = try XCTUnwrap(alpha.facts.first {
+            $0.factType == "FileInventoried" && $0.evidence.filePath == "Sources/MultilineApp/configure.swift"
+        })
+        XCTAssertEqual(multilineInventory.properties["sizeBytesRedacted"], "true")
+        XCTAssertNil(multilineInventory.properties["sizeBytes"])
+
+        let multilineSql = try XCTUnwrap(alpha.facts.first {
+            $0.factType == "SqlResourceDeclared" && $0.evidence.filePath == "sql/multiline.sql"
+        })
+        XCTAssertEqual(multilineSql.evidenceTier, .tier2Structural)
+        XCTAssertEqual(multilineSql.properties["resolvedProviderFamily"], "postgresql")
+
+        // Verify ZERO secret leakage (multiline URL AND custom DatabaseID strings)
+        let alphaArtifacts = try ["scan-manifest.json", "facts.ndjson", "report.md", "logs/analyzer.log"].map {
+            try String(contentsOf: outAlpha.appendingPathComponent($0), encoding: .utf8)
+        }
+        for content in alphaArtifacts {
+            for secret in [urlAlpha, "MULTILINE_SECRET_ALPHA_1031", "multiline-host-a.internal", customPrimarySecret, customAnalyticsSecret] {
+                XCTAssertFalse(content.contains(secret), "Leaked secret: \(secret)")
+            }
+        }
+
+        // 3. Multiple custom DatabaseID aliases MUST emit multiple-database-datasources and fail closed!
+        XCTAssertTrue(alpha.facts.contains {
+            $0.factType == "AnalysisGap"
+                && $0.ruleId == "swift.database.declarative-settings.gap.v1"
+                && $0.properties["targetName"] == "MultiCustomAlias"
+                && $0.properties["gapKind"] == "multiple-database-datasources"
+                && $0.properties["datasourceCount"] == "2"
+        })
+        let multiCustomSql = try XCTUnwrap(alpha.facts.first {
+            $0.factType == "SqlResourceDeclared" && $0.evidence.filePath == "sql/multi_custom.sql"
+        })
+        XCTAssertEqual(multiCustomSql.evidenceTier, .tier4Unknown)
+        XCTAssertEqual(multiCustomSql.properties["resolvedProviderFamily"], "unknown")
+        XCTAssertEqual(multiCustomSql.properties["resolvedProviderBasis"], "conflicting-inference")
+
+        // 2a. Rotating ONLY the multiline URL secret leaves sourceSnapshotDigest, scanId, and facts byte-identical!
+        try makeMultilineConfig(url: urlBeta, inlineSql: "SELECT id FROM users")
+            .write(to: repo.appendingPathComponent("Sources/MultilineApp/configure.swift"), atomically: true, encoding: .utf8)
+        let outBeta = repo.deletingLastPathComponent().appendingPathComponent("out-beta")
+        let beta = try SwiftScanEngine.scan(options: SwiftScanOptions(repoPath: repo, outputPath: outBeta))
+        XCTAssertEqual(beta.manifest.sourceSnapshotDigest, alpha.manifest.sourceSnapshotDigest)
+        XCTAssertEqual(beta.manifest.scanId, alpha.manifest.scanId)
+        XCTAssertEqual(
+            try String(contentsOf: outBeta.appendingPathComponent("facts.ndjson"), encoding: .utf8),
+            try String(contentsOf: outAlpha.appendingPathComponent("facts.ndjson"), encoding: .utf8)
+        )
+
+        // 2b. Mutating the preserved inline `sqlite3_prepare_v2` SQL literal MUST update sourceSnapshotDigest & scanId!
+        try makeMultilineConfig(url: urlBeta, inlineSql: "SELECT id FROM orders")
+            .write(to: repo.appendingPathComponent("Sources/MultilineApp/configure.swift"), atomically: true, encoding: .utf8)
+        let outSqlChanged = repo.deletingLastPathComponent().appendingPathComponent("out-sql-changed")
+        let sqlChanged = try SwiftScanEngine.scan(options: SwiftScanOptions(repoPath: repo, outputPath: outSqlChanged))
+        XCTAssertNotEqual(sqlChanged.manifest.sourceSnapshotDigest, alpha.manifest.sourceSnapshotDigest)
+        XCTAssertNotEqual(sqlChanged.manifest.scanId, alpha.manifest.scanId)
+        XCTAssertTrue(sqlChanged.facts.contains {
+            $0.factType == "QueryPatternDetected"
+                && $0.evidence.filePath == "Sources/MultilineApp/configure.swift"
+                && $0.properties["tableName"] == "orders"
+        })
+    }
+
     private func makeTempGitRepo(files: [String: String]) throws -> URL {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("tracemap-swift-fx14c-\(UUID().uuidString)")
         let repo = base.appendingPathComponent("repo")

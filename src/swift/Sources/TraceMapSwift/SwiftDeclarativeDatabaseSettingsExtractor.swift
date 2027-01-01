@@ -96,17 +96,11 @@ enum SwiftDeclarativeDatabaseSettingsExtractor {
     }
 
     static func isSecretBearingSwiftDatabaseConfigFile(text: String) -> Bool {
-        // Fast lexical pre-filter before running SwiftParser.
-        let markers = [
-            "databases.use",
-            "DatabaseConfigurationFactory",
-            "SQLPostgresConfiguration",
-            "PostgresConfiguration",
-            "MySQLConfiguration",
-            "SQLiteConfiguration",
-            "MongoConfiguration"
-        ]
-        guard markers.contains(where: { text.contains($0) }) else {
+        // Trivia-insensitive lexical pre-filter before running SwiftParser: never require
+        // contiguous `databases.use` because valid Swift may split across whitespace/comments.
+        let hasDatabasesUseTokens = text.contains("databases") && text.contains("use")
+        let hasConfigType = dbConfigTypeNames.contains(where: { text.contains($0) })
+        guard hasDatabasesUseTokens || hasConfigType else {
             return false
         }
         let tree = Parser.parse(source: text)
@@ -207,9 +201,13 @@ enum SwiftDeclarativeDatabaseSettingsExtractor {
         visitor.walk(tree)
 
         let redacted = redactSecretBearingSwiftDatabaseConfig(text: text)
-        var structural = stripSwiftCommentsAndStringLiterals(redacted)
-        structural = structural.replacingOccurrences(of: #"\b[0-9]+(?:\.[0-9]+)?\b"#, with: "<number>", options: .regularExpression)
-        structural = structural.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmed()
+        // `redacted` has already stripped all comments, database configuration arguments, and
+        // non-SQL string/numeric literals while deliberately preserving recognized inline SQL
+        // call literals for SwiftStorageExtractor. Do NOT strip string literals again so mutations
+        // to preserved inline SQL evidence still update `sourceSnapshotDigest` and `scanId`.
+        let structural = redacted
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmed()
 
         let entries = visitor.observations.map { obs -> String in
             [
@@ -518,7 +516,7 @@ enum SwiftDeclarativeDatabaseSettingsExtractor {
         override func visit(_ node: IfConfigDeclSyntax) -> SyntaxVisitorContinueKind {
             conditionalDepth += 1
             let text = node.trimmedDescription
-            if text.contains("targets") || text.contains("dependencies") || text.contains(".product(") || text.contains(".target(") || text.contains(".executableTarget(") {
+            if text.contains("targets") || text.contains("dependencies") || text.contains("product") || text.contains("target") || text.contains("executableTarget") {
                 hasDynamicTargets = true
             }
             return .visitChildren
@@ -1248,7 +1246,7 @@ enum SwiftDeclarativeDatabaseSettingsExtractor {
                 message: "Swift target declares conflicting declarative database providers across Fluent registrations.",
                 gaps: &gaps
             ))
-        } else if distinctConfigKeys.count > 1 {
+        } else if distinctConfigKeys.count > 1 || state.settings.count > 1 {
             configuredSettingStatus = "ambiguous"
             facts.append(makeDbGap(
                 manifest: manifest,
@@ -1259,8 +1257,8 @@ enum SwiftDeclarativeDatabaseSettingsExtractor {
                 gapKind: "multiple-database-datasources",
                 configurationKey: "fluent.databases",
                 settingSource: "vapor-fluent",
-                extra: ["datasourceCount": String(distinctConfigKeys.count)],
-                message: "Swift target registers multiple distinct Fluent database aliases; single-target attribution stays unknown.",
+                extra: ["datasourceCount": String(state.settings.count)],
+                message: "Swift target registers multiple Fluent database declarations; single-target attribution stays unknown.",
                 gaps: &gaps
             ))
         } else if state.hasDynamicOrInvalidGap {
@@ -2260,6 +2258,18 @@ enum SwiftDeclarativeDatabaseSettingsExtractor {
             let end = node.endPositionBeforeTrailingTrivia.utf8Offset
             if end > start {
                 ranges.append(ByteRange(start: start, end: end, replacement: "0"))
+            }
+            return .skipChildren
+        }
+
+        override func visit(_ node: FloatLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+            if insideSqlCallDepth > 0 {
+                return .skipChildren
+            }
+            let start = node.positionAfterSkippingLeadingTrivia.utf8Offset
+            let end = node.endPositionBeforeTrailingTrivia.utf8Offset
+            if end > start {
+                ranges.append(ByteRange(start: start, end: end, replacement: "0.0"))
             }
             return .skipChildren
         }
