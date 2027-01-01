@@ -11,11 +11,14 @@ import com.tracemap.jvm.model.ScanManifest;
 import com.tracemap.jvm.model.ScannerVersions;
 import com.tracemap.jvm.scan.AnalysisGapCollector;
 import com.tracemap.jvm.util.Hashes;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.StringReader;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -59,14 +62,14 @@ public final class BuildFileExtractor {
         return facts;
     }
 
+    private static final Pattern XML_ENCODING_DECL = Pattern.compile("<\\?xml\\b[^>]*\\bencoding\\s*=\\s*['\"]([^'\"]+)['\"]");
+
     private static void extractMaven(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts, AnalysisGapCollector gaps) {
         try {
-            String rawText = Files.readString(file.absolutePath());
-            if (!rawText.isEmpty() && rawText.charAt(0) == '\uFEFF') {
-                rawText = rawText.substring(1);
-            }
-            String[] sourceLines = rawText.split("\r?\n", -1);
-            Document document = parseXmlWithLines(rawText);
+            byte[] rawBytes = Files.readAllBytes(file.absolutePath());
+            String decodedText = decodeXmlText(rawBytes);
+            String[] sourceLines = decodedText.split("\r?\n", -1);
+            Document document = parseXmlWithLines(rawBytes, decodedText);
             Element project = document.getDocumentElement();
             if (project == null || !"project".equals(project.getTagName())) {
                 String message = "Maven POM root element must be unprefixed <project>";
@@ -430,7 +433,43 @@ public final class BuildFileExtractor {
             gapProps);
     }
 
-    private static Document parseXmlWithLines(String xmlText) throws Exception {
+    private static String decodeXmlText(byte[] rawBytes) {
+        Charset charset = detectXmlCharset(rawBytes);
+        String decoded = new String(rawBytes, charset);
+        if (!decoded.isEmpty() && decoded.charAt(0) == '\uFEFF') {
+            return decoded.substring(1);
+        }
+        return decoded;
+    }
+
+    private static Charset detectXmlCharset(byte[] rawBytes) {
+        if (rawBytes.length >= 2) {
+            int b0 = rawBytes[0] & 0xFF;
+            int b1 = rawBytes[1] & 0xFF;
+            if (b0 == 0xFE && b1 == 0xFF) {
+                return StandardCharsets.UTF_16BE;
+            }
+            if (b0 == 0xFF && b1 == 0xFE) {
+                return StandardCharsets.UTF_16LE;
+            }
+            if (rawBytes.length >= 3 && b0 == 0xEF && b1 == 0xBB && (rawBytes[2] & 0xFF) == 0xBF) {
+                return StandardCharsets.UTF_8;
+            }
+        }
+        int prologLen = Math.min(rawBytes.length, 512);
+        String prolog = new String(rawBytes, 0, prologLen, StandardCharsets.ISO_8859_1);
+        Matcher matcher = XML_ENCODING_DECL.matcher(prolog);
+        if (matcher.find()) {
+            try {
+                return Charset.forName(matcher.group(1).trim());
+            } catch (Exception ignored) {
+                // Fall back to UTF-8 if an unrecognized encoding label is declared.
+            }
+        }
+        return StandardCharsets.UTF_8;
+    }
+
+    private static Document parseXmlWithLines(byte[] rawBytes, String decodedText) throws Exception {
         DocumentBuilderFactory docFactory = DocumentBuilderFactory.newInstance();
         docFactory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         Document document = docFactory.newDocumentBuilder().newDocument();
@@ -444,6 +483,7 @@ public final class BuildFileExtractor {
         saxFactory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
         SAXParser parser = saxFactory.newSAXParser();
 
+        int[] lineStarts = computeLineStarts(decodedText);
         Deque<Element> stack = new ArrayDeque<>();
         DefaultHandler handler = new DefaultHandler() {
             private Locator locator;
@@ -459,9 +499,11 @@ public final class BuildFileExtractor {
                 for (int i = 0; i < attributes.getLength(); i++) {
                     element.setAttribute(attributes.getQName(i), attributes.getValue(i));
                 }
-                int line = locator == null ? 1 : Math.max(1, locator.getLineNumber());
-                element.setUserData("startLine", line, null);
-                element.setUserData("endLine", line, null);
+                int endOfOpenLine = locator == null ? 1 : Math.max(1, locator.getLineNumber());
+                int endOfOpenCol = locator == null ? -1 : locator.getColumnNumber();
+                int startLine = resolveOpeningTagStartLine(decodedText, lineStarts, endOfOpenLine, endOfOpenCol);
+                element.setUserData("startLine", startLine, null);
+                element.setUserData("endLine", endOfOpenLine, null);
                 if (stack.isEmpty()) {
                     document.appendChild(element);
                 } else {
@@ -487,8 +529,57 @@ public final class BuildFileExtractor {
                 }
             }
         };
-        parser.parse(new InputSource(new StringReader(xmlText)), handler);
+        parser.parse(new InputSource(new ByteArrayInputStream(rawBytes)), handler);
         return document;
+    }
+
+    private static int[] computeLineStarts(String text) {
+        List<Integer> starts = new ArrayList<>();
+        starts.add(0);
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch == '\r') {
+                if (i + 1 < text.length() && text.charAt(i + 1) == '\n') {
+                    i++;
+                }
+                starts.add(i + 1);
+            } else if (ch == '\n') {
+                starts.add(i + 1);
+            }
+        }
+        int[] result = new int[starts.size()];
+        for (int i = 0; i < starts.size(); i++) {
+            result[i] = starts.get(i);
+        }
+        return result;
+    }
+
+    private static int resolveOpeningTagStartLine(String text, int[] lineStarts, int locatorLine, int locatorColumn) {
+        if (text.isEmpty() || lineStarts.length == 0 || locatorLine < 1 || locatorLine > lineStarts.length) {
+            return Math.max(1, locatorLine);
+        }
+        int lineStart = lineStarts[locatorLine - 1];
+        int lineEnd = locatorLine < lineStarts.length ? lineStarts[locatorLine] : text.length();
+        int cursor = locatorColumn > 0
+            ? Math.min(text.length(), lineStart + locatorColumn - 1)
+            : Math.min(text.length(), lineEnd);
+        int idx = Math.min(text.length() - 1, cursor - 1);
+        char activeQuote = 0;
+        while (idx >= 0) {
+            char ch = text.charAt(idx);
+            if (activeQuote != 0) {
+                if (ch == activeQuote) {
+                    activeQuote = 0;
+                }
+            } else if (ch == '"' || ch == '\'') {
+                activeQuote = ch;
+            } else if (ch == '<') {
+                int pos = Arrays.binarySearch(lineStarts, idx);
+                return pos >= 0 ? pos + 1 : -pos - 1;
+            }
+            idx--;
+        }
+        return Math.max(1, locatorLine);
     }
 
     private static int elementStartLine(Element element) {

@@ -497,6 +497,77 @@ final class MavenDependencyScopingTest {
                 && "prefixed/pom.xml".equals(f.evidence().filePath())));
     }
 
+    @Test
+    void preservesXmlDeclaredEncodingsAndMultilineOpeningTagSpans() throws Exception {
+        Path repo = Files.createDirectory(temp.resolve("encoding-and-multiline"));
+        Files.createDirectories(repo.resolve("latin1"));
+        Files.createDirectories(repo.resolve("utf16"));
+
+        String latin1Pom = """
+            <?xml version="1.0" encoding="ISO-8859-1"?>
+            <project
+              xmlns="http://maven.apache.org/POM/4.0.0"
+              xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>latin1-app</artifactId>
+              <version>1.0.0</version>
+              <description>Caf\u00e9 service</description>
+              <dependencies>
+                <dependency
+                  xmlns:custom="http://example.invalid/ns">
+                  <groupId>org.postgresql</groupId>
+                  <artifactId>postgresql</artifactId>
+                  <version>42.7.3</version>
+                </dependency>
+              </dependencies>
+            </project>
+            """;
+        Files.write(repo.resolve("latin1/pom.xml"), latin1Pom.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+
+        String utf16Pom = """
+            <?xml version="1.0" encoding="UTF-16"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>utf16-app</artifactId>
+              <version>1.0.0</version>
+              <dependencies>
+                <dependency>
+                  <groupId>com.h2database</groupId>
+                  <artifactId>h2</artifactId>
+                  <version>2.2.224</version>
+                </dependency>
+              </dependencies>
+            </project>
+            """;
+        Files.write(repo.resolve("utf16/pom.xml"), utf16Pom.getBytes(java.nio.charset.StandardCharsets.UTF_16));
+        initGit(repo);
+
+        ScanResult result = scan(repo, temp.resolve("encoding-and-multiline-out"));
+        assertFalse(result.manifest().knownGaps().stream().anyMatch(g -> g.startsWith("MavenParseFailed")));
+
+        CodeFact latin1Project = result.facts().stream()
+            .filter(f -> FactTypes.PROJECT_DECLARED.equals(f.factType()) && "latin1/pom.xml".equals(f.evidence().filePath()))
+            .findFirst().orElseThrow();
+        assertEquals(2, latin1Project.evidence().startLine(), "Multiline <project> must start at line 2, not closing '>' line 4");
+        assertEquals(18, latin1Project.evidence().endLine());
+
+        CodeFact latin1Dep = packages(result).stream()
+            .filter(f -> "latin1/pom.xml".equals(f.evidence().filePath()))
+            .findFirst().orElseThrow();
+        assertEquals("org.postgresql:postgresql", latin1Dep.properties().get("packageName"));
+        assertEquals(11, latin1Dep.evidence().startLine(), "Multiline <dependency> must start at line 11, not line 12");
+        assertEquals(16, latin1Dep.evidence().endLine());
+
+        CodeFact utf16Dep = packages(result).stream()
+            .filter(f -> "utf16/pom.xml".equals(f.evidence().filePath()))
+            .findFirst().orElseThrow();
+        assertEquals("com.h2database:h2", utf16Dep.properties().get("packageName"));
+        assertEquals(8, utf16Dep.evidence().startLine());
+        assertEquals(12, utf16Dep.evidence().endLine());
+    }
+
     private static List<CodeFact> packages(ScanResult result) {
         return result.facts().stream()
             .filter(f -> FactTypes.PACKAGE_REFERENCED.equals(f.factType()))
