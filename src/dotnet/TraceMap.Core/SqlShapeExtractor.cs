@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -462,7 +463,13 @@ public static class SqlShapeExtractor
             return !SqlStopWords.Contains(token) && !SqlVerbs.Contains(token) && token is not ("ONLY" or "INTO");
         }
 
-        static bool IsWord(char c) => char.IsLetterOrDigit(c) || c is '_' or '$';
+        static bool IsWord(char c) =>
+            char.IsLetterOrDigit(c)
+            || c is '_' or '$'
+            || char.IsSurrogate(c)
+            || CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.NonSpacingMark
+                or UnicodeCategory.SpacingCombiningMark
+                or UnicodeCategory.EnclosingMark;
     }
 
     private const string Component = @"(?:[A-Za-z_][A-Za-z0-9_]*|\[[A-Za-z_][A-Za-z0-9_]*\])";

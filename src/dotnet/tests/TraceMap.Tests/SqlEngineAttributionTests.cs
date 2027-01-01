@@ -948,7 +948,7 @@ public sealed class SqlEngineAttributionTests
         // The foreign-server grant is still an inference, so its permission fact stays engine-unknown.
         Assert.Equal(RuleIds.DatabaseSqlPermissionStatement, Assert.Single(inferred, fact => fact.FactType == FactTypes.DatabasePermissionDeclared).RuleId);
         Assert.Equal("declared", Assert.Single(surfaces, fact => fact.Evidence.FilePath == "declared.sql").Properties["engineEvidence"]);
-        Assert.Equal(ScannerVersions.PostgresArchiveLinkExtractor, "postgres-archive-link/0.1.1");
+        Assert.Equal(ScannerVersions.PostgresArchiveLinkExtractor, "postgres-archive-link/0.1.2");
         // Every archive-link prerequisite and gap names the engine basis of the surface it belongs to.
         var archiveLink = inferred.Where(fact => fact.RuleId.StartsWith("database.postgres.archive-link.", StringComparison.Ordinal)).ToArray();
         Assert.Contains(archiveLink, fact => fact.FactType == FactTypes.DatabasePrerequisiteCandidate);
@@ -1155,8 +1155,8 @@ public sealed class SqlEngineAttributionTests
     {
         Assert.Equal("postgres-schema-migration/0.7.3", ScannerVersions.PostgresSchemaMigrationExtractor);
         Assert.Equal("sql-execution-context/0.2.2", ScannerVersions.SqlExecutionContextExtractor);
-        Assert.Equal("postgres-permission-evidence/0.2.0", ScannerVersions.PostgresPermissionEvidenceExtractor);
-        Assert.Equal("postgres-archive-link/0.1.1", ScannerVersions.PostgresArchiveLinkExtractor);
+        Assert.Equal("postgres-permission-evidence/0.2.1", ScannerVersions.PostgresPermissionEvidenceExtractor);
+        Assert.Equal("postgres-archive-link/0.1.2", ScannerVersions.PostgresArchiveLinkExtractor);
 
         var catalog = File.ReadAllText(Path.Combine(FindRepoRoot(), "rules", "rule-catalog.yml"));
         foreach (var rule in new[] { RuleIds.DatabaseSqlSchemaMigration, RuleIds.DatabaseSqlSchemaMigrationGap, RuleIds.DatabaseSqlPermissionStatement, RuleIds.DatabaseSqlPermissionGap })

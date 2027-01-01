@@ -215,6 +215,19 @@ public sealed class SqlDollarLexerRegressionTests
         Assert.Single(longFacts, f =>
             f.FactType is FactTypes.SqlSchemaTableDeclared or FactTypes.PostgresSchemaTableDeclared
             && f.Properties.GetValueOrDefault("tableName") == "after_long_fn");
+
+        // Combining marks and supplementary-plane Unicode letters stay part of the identifier before $tag$.
+        var unicodeSql =
+            "SELECT cafe\u0301$us$, col\U0001D400$us$ FROM unicode_orders;\n" +
+            "CREATE TABLE after_unicode (id int);\n";
+        var unicodeStmts = SqlExecutionContextExtractor.SplitStatements(unicodeSql);
+        Assert.Equal(2, unicodeStmts.Count);
+        Assert.All(unicodeStmts, s => Assert.True(s.LexicallyComplete));
+        Assert.Equal(2, unicodeStmts[1].StartLine);
+
+        var unicodeShape = SqlShapeExtractor.QueryShape("SELECT cafe\u0301$us$, col\U0001D400$us$ FROM unicode_orders");
+        Assert.Equal("SELECT", unicodeShape.OperationName);
+        Assert.Contains("unicode_orders", unicodeShape.TableNames);
     }
 
     private static IReadOnlyList<CodeFact> ExtractSchema(string root) =>

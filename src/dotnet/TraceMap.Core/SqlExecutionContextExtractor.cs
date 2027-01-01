@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -1894,9 +1895,16 @@ public static partial class SqlExecutionContextExtractor
         return builder.ToString();
     }
 
-    private static bool IsIdentifierStart(char ch) => char.IsLetter(ch) || ch == '_';
+    private static bool IsIdentifierStart(char ch) =>
+        char.IsLetter(ch) || ch == '_' || char.IsSurrogate(ch);
 
-    private static bool IsIdentifierPart(char ch) => char.IsLetterOrDigit(ch) || ch is '_' or '$';
+    private static bool IsIdentifierPart(char ch) =>
+        char.IsLetterOrDigit(ch)
+        || ch is '_' or '$'
+        || char.IsSurrogate(ch)
+        || CharUnicodeInfo.GetUnicodeCategory(ch) is UnicodeCategory.NonSpacingMark
+            or UnicodeCategory.SpacingCombiningMark
+            or UnicodeCategory.EnclosingMark;
 
     private static bool TryReadDollarTag(string text, int index, out string tag)
     {
