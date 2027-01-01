@@ -42,10 +42,16 @@ class ClassContext:
 
 @dataclass(frozen=True)
 class ScopeFrame:
-    kind: str  # "class" or "function"
+    kind: str  # "module", "class", "function", or "expression"
     name: str
     symbol: str
     local_defs: dict[str, tuple[str, str] | None] = field(default_factory=dict)
+    import_aliases: dict[str, str] = field(default_factory=dict)
+    non_import_bindings: set[str] = field(default_factory=set)
+    global_names: frozenset[str] = frozenset()
+    nonlocal_names: frozenset[str] = frozenset()
+    reserved_locals: frozenset[str] = frozenset()
+    sticky_non_imports: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -147,6 +153,26 @@ class AstVisitor(ast.NodeVisitor):
         self.module_defs: dict[str, tuple[str, str] | None] = (
             _collect_scope_bindings(module_root.body, module, "module", set()) if module_root is not None else {}
         )
+        _, rebound_globals = (
+            _collect_nested_external_rebindings(module_root.body) if module_root is not None else (set(), set())
+        )
+        self.module_frame = ScopeFrame(
+            "module",
+            module,
+            module,
+            self.module_defs,
+            {},
+            set(rebound_globals),
+            sticky_non_imports=frozenset(rebound_globals),
+        )
+        self.module_final_frame = (
+            _compute_final_module_http_frame(module_root.body, module, self.module_defs, frozenset(rebound_globals))
+            if module_root is not None
+            else self.module_frame
+        )
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self._visit_http_scoped_statements(node.body, self.module_frame)
 
     def _current_owner_frame(self) -> ScopeFrame | None:
         for frame in reversed(self.scope_stack):
@@ -285,7 +311,7 @@ class AstVisitor(ast.NodeVisitor):
                         properties={**_symbol_props("source", _symbol_id(symbol, "class"), "class", symbol), "sourceSymbolId": _symbol_id(symbol, "class"), "targetSymbolId": _symbol_id(base, "class"), "relationshipKind": "ExtendsClass"},
                     )
                 )
-        class_frame = ScopeFrame("class", node.name, symbol, {})
+        class_frame = ScopeFrame("class", node.name, symbol, {}, {}, set())
         self.scope_stack.append(class_frame)
         self.class_context_stack.append(ClassContext(symbol, is_pydantic, is_dataclass, is_sqlalchemy, table_name))
         self._visit_class_statements(node.body, class_frame)
@@ -342,112 +368,421 @@ class AstVisitor(ast.NodeVisitor):
                     merged[name] = None
         return merged
 
+    @staticmethod
+    def _snapshot_http_state(frame: ScopeFrame) -> tuple[dict[str, str], set[str]]:
+        return dict(frame.import_aliases), set(frame.non_import_bindings)
+
+    @staticmethod
+    def _restore_http_state(frame: ScopeFrame, snapshot: tuple[dict[str, str], set[str]]) -> None:
+        frame.import_aliases.clear()
+        frame.import_aliases.update(snapshot[0])
+        frame.non_import_bindings.clear()
+        frame.non_import_bindings.update(snapshot[1])
+
+    @staticmethod
+    def _merge_http_states(
+        before: tuple[dict[str, str], set[str]],
+        branches: list[tuple[dict[str, str], set[str]]],
+        sticky_non_imports: frozenset[str],
+    ) -> tuple[dict[str, str], set[str]]:
+        if not branches:
+            return dict(before[0]), set(before[1]) | set(sticky_non_imports)
+        before_imports, before_non_imports = before
+        merged_non_imports: set[str] = set(before_non_imports) | set(sticky_non_imports)
+        for _, branch_non_imports in branches:
+            merged_non_imports.update(branch_non_imports)
+        all_import_keys = set(before_imports)
+        for branch_imports, _ in branches:
+            all_import_keys.update(branch_imports)
+        merged_imports: dict[str, str] = {}
+        for key in all_import_keys:
+            if key in merged_non_imports:
+                continue
+            targets = [branch_imports.get(key) for branch_imports, _ in branches]
+            if all(t is not None and t == targets[0] for t in targets):
+                merged_imports[key] = targets[0]  # type: ignore[assignment]
+            elif any(t is not None and t != before_imports.get(key) for t in targets):
+                # Branch conditionally bound/rebound this name to a different or unguaranteed target.
+                if key in before_imports:
+                    merged_non_imports.add(key)
+        return merged_imports, merged_non_imports
+
+    def _visit_http_scoped_statements(
+        self,
+        statements: list[ast.stmt],
+        frame: ScopeFrame,
+        *,
+        unreachable: bool = False,
+    ) -> None:
+        for stmt in statements:
+            if isinstance(stmt, ast.If):
+                self.visit(stmt.test)
+                self._apply_walrus_http_shadow(stmt.test, frame)
+                before = self._snapshot_http_state(frame)
+                body_unreachable = unreachable or _is_static_false_guard(stmt.test)
+                self._visit_http_scoped_statements(stmt.body, frame, unreachable=body_unreachable)
+                after_body = self._snapshot_http_state(frame)
+                self._restore_http_state(frame, before)
+                self._visit_http_scoped_statements(stmt.orelse, frame, unreachable=unreachable)
+                after_else = self._snapshot_http_state(frame)
+                self._restore_http_state(
+                    frame,
+                    self._merge_http_states(before, [after_body, after_else], frame.sticky_non_imports),
+                )
+                continue
+            if isinstance(stmt, (ast.Try, ast.TryStar)):
+                before = self._snapshot_http_state(frame)
+                branch_states: list[tuple[dict[str, str], set[str]]] = []
+                self._visit_http_scoped_statements(stmt.body, frame, unreachable=unreachable)
+                after_body = self._snapshot_http_state(frame)
+                branch_states.append(after_body)
+                after_try_shadowed = self._merge_http_states(before, [before, after_body], frame.sticky_non_imports)
+                for handler in stmt.handlers:
+                    self._restore_http_state(frame, after_try_shadowed)
+                    if handler.type is not None:
+                        self.visit(handler.type)
+                    if handler.name:
+                        self._mark_frame_non_import(frame, handler.name)
+                    self._visit_http_scoped_statements(handler.body, frame, unreachable=unreachable)
+                    branch_states.append(self._snapshot_http_state(frame))
+                if stmt.orelse:
+                    self._restore_http_state(frame, after_body)
+                    self._visit_http_scoped_statements(stmt.orelse, frame, unreachable=unreachable)
+                    branch_states.append(self._snapshot_http_state(frame))
+                merged_before_finally = self._merge_http_states(before, branch_states, frame.sticky_non_imports)
+                self._restore_http_state(frame, merged_before_finally)
+                if stmt.finalbody:
+                    self._visit_http_scoped_statements(stmt.finalbody, frame, unreachable=unreachable)
+                continue
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                self.visit(stmt.iter)
+                self._apply_walrus_http_shadow(stmt.iter, frame)
+                before = self._snapshot_http_state(frame)
+                self._apply_target_http_shadow(stmt.target, frame)
+                self._visit_http_scoped_statements(stmt.body, frame, unreachable=unreachable)
+                after_body = self._snapshot_http_state(frame)
+                branch_states = [before, after_body]
+                if stmt.orelse:
+                    self._restore_http_state(
+                        frame,
+                        self._merge_http_states(before, [before, after_body], frame.sticky_non_imports),
+                    )
+                    self._visit_http_scoped_statements(stmt.orelse, frame, unreachable=unreachable)
+                    branch_states.append(self._snapshot_http_state(frame))
+                self._restore_http_state(
+                    frame,
+                    self._merge_http_states(before, branch_states, frame.sticky_non_imports),
+                )
+                continue
+            if isinstance(stmt, ast.While):
+                self.visit(stmt.test)
+                self._apply_walrus_http_shadow(stmt.test, frame)
+                before = self._snapshot_http_state(frame)
+                self._visit_http_scoped_statements(stmt.body, frame, unreachable=unreachable or _is_static_false_guard(stmt.test))
+                after_body = self._snapshot_http_state(frame)
+                branch_states = [before, after_body]
+                if stmt.orelse:
+                    self._restore_http_state(
+                        frame,
+                        self._merge_http_states(before, [before, after_body], frame.sticky_non_imports),
+                    )
+                    self._visit_http_scoped_statements(stmt.orelse, frame, unreachable=unreachable)
+                    branch_states.append(self._snapshot_http_state(frame))
+                self._restore_http_state(
+                    frame,
+                    self._merge_http_states(before, branch_states, frame.sticky_non_imports),
+                )
+                continue
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    self.visit(item.context_expr)
+                    self._apply_walrus_http_shadow(item.context_expr, frame)
+                    self._apply_target_http_shadow(item.optional_vars, frame)
+                self._visit_http_scoped_statements(stmt.body, frame, unreachable=unreachable)
+                continue
+            if isinstance(stmt, ast.Match):
+                self.visit(stmt.subject)
+                self._apply_walrus_http_shadow(stmt.subject, frame)
+                before = self._snapshot_http_state(frame)
+                branch_states = [before]
+                for case in stmt.cases:
+                    self._restore_http_state(frame, before)
+                    pnames: set[str] = set()
+                    _collect_pattern_names(case.pattern, pnames)
+                    for name in pnames:
+                        self._mark_frame_non_import(frame, name)
+                    if case.guard is not None:
+                        self.visit(case.guard)
+                        self._apply_walrus_http_shadow(case.guard, frame)
+                    self._visit_http_scoped_statements(case.body, frame, unreachable=unreachable)
+                    branch_states.append(self._snapshot_http_state(frame))
+                self._restore_http_state(
+                    frame,
+                    self._merge_http_states(before, branch_states, frame.sticky_non_imports),
+                )
+                continue
+            self.visit(stmt)
+            self._apply_stmt_http_binding(stmt, frame, unreachable=unreachable)
+
     def _visit_class_statements(
         self,
         statements: list[ast.stmt],
         class_frame: ScopeFrame,
         conditional: bool = False,
+        unreachable: bool = False,
     ) -> None:
         defs = class_frame.local_defs
         for stmt in statements:
             if isinstance(stmt, ast.If):
                 self.visit(stmt.test)
                 self._shadow_walrus(stmt.test, defs)
+                self._apply_walrus_http_shadow(stmt.test, class_frame)
                 before = dict(defs)
-                self._visit_class_statements(stmt.body, class_frame, conditional=True)
+                before_http = self._snapshot_http_state(class_frame)
+                body_unreachable = unreachable or _is_static_false_guard(stmt.test)
+                self._visit_class_statements(stmt.body, class_frame, conditional=True, unreachable=body_unreachable)
                 after_body = dict(defs)
+                after_body_http = self._snapshot_http_state(class_frame)
                 self._reset_defs(defs, before)
-                self._visit_class_statements(stmt.orelse, class_frame, conditional=True)
+                self._restore_http_state(class_frame, before_http)
+                self._visit_class_statements(stmt.orelse, class_frame, conditional=True, unreachable=unreachable)
                 after_else = dict(defs)
+                after_else_http = self._snapshot_http_state(class_frame)
                 self._reset_defs(defs, self._merge_branch_shadows(before, [after_body, after_else]))
+                self._restore_http_state(
+                    class_frame,
+                    self._merge_http_states(before_http, [after_body_http, after_else_http], class_frame.sticky_non_imports),
+                )
                 continue
             if isinstance(stmt, (ast.Try, ast.TryStar)):
                 before = dict(defs)
+                before_http = self._snapshot_http_state(class_frame)
                 branch_results: list[dict[str, tuple[str, str] | None]] = []
-                self._visit_class_statements(stmt.body, class_frame, conditional=True)
+                branch_http: list[tuple[dict[str, str], set[str]]] = []
+                self._visit_class_statements(stmt.body, class_frame, conditional=True, unreachable=unreachable)
                 after_body = dict(defs)
+                after_body_http = self._snapshot_http_state(class_frame)
                 branch_results.append(after_body)
+                branch_http.append(after_body_http)
                 after_try_shadowed = self._merge_branch_shadows(before, [after_body])
+                after_try_http = self._merge_http_states(before_http, [before_http, after_body_http], class_frame.sticky_non_imports)
                 for handler in stmt.handlers:
                     self._reset_defs(defs, after_try_shadowed)
+                    self._restore_http_state(class_frame, after_try_http)
                     if handler.type is not None:
                         self.visit(handler.type)
                     if handler.name:
                         defs[handler.name] = None
-                    self._visit_class_statements(handler.body, class_frame, conditional=True)
+                        self._mark_frame_non_import(class_frame, handler.name)
+                    self._visit_class_statements(handler.body, class_frame, conditional=True, unreachable=unreachable)
                     branch_results.append(dict(defs))
+                    branch_http.append(self._snapshot_http_state(class_frame))
                 if stmt.orelse:
                     self._reset_defs(defs, after_body)
-                    self._visit_class_statements(stmt.orelse, class_frame, conditional=True)
+                    self._restore_http_state(class_frame, after_body_http)
+                    self._visit_class_statements(stmt.orelse, class_frame, conditional=True, unreachable=unreachable)
                     branch_results.append(dict(defs))
+                    branch_http.append(self._snapshot_http_state(class_frame))
                 merged_before_finally = self._merge_branch_shadows(before, branch_results)
+                merged_http_before_finally = self._merge_http_states(before_http, branch_http, class_frame.sticky_non_imports)
                 if stmt.finalbody:
                     self._reset_defs(defs, merged_before_finally)
-                    self._visit_class_statements(stmt.finalbody, class_frame, conditional=True)
+                    self._restore_http_state(class_frame, merged_http_before_finally)
+                    self._visit_class_statements(stmt.finalbody, class_frame, conditional=True, unreachable=unreachable)
                     branch_results.append(dict(defs))
+                    merged_http_before_finally = self._snapshot_http_state(class_frame)
                 self._reset_defs(defs, self._merge_branch_shadows(before, branch_results))
+                self._restore_http_state(class_frame, merged_http_before_finally)
                 continue
             if isinstance(stmt, (ast.For, ast.AsyncFor)):
                 self.visit(stmt.iter)
                 self._shadow_walrus(stmt.iter, defs)
+                self._apply_walrus_http_shadow(stmt.iter, class_frame)
                 before = dict(defs)
+                before_http = self._snapshot_http_state(class_frame)
                 self._shadow_targets(stmt.target, defs)
+                self._apply_target_http_shadow(stmt.target, class_frame)
                 for name in _collect_scope_bindings(stmt.body, class_frame.symbol, "class", set()):
                     defs[name] = None
-                self._visit_class_statements(stmt.body, class_frame, conditional=True)
+                self._visit_class_statements(stmt.body, class_frame, conditional=True, unreachable=unreachable)
                 after_body = dict(defs)
+                after_body_http = self._snapshot_http_state(class_frame)
                 after_loop_shadowed = self._merge_branch_shadows(before, [after_body])
                 branch_results = [after_body]
+                branch_http = [before_http, after_body_http]
                 if stmt.orelse:
                     self._reset_defs(defs, after_loop_shadowed)
-                    self._visit_class_statements(stmt.orelse, class_frame, conditional=True)
+                    self._restore_http_state(
+                        class_frame,
+                        self._merge_http_states(before_http, [before_http, after_body_http], class_frame.sticky_non_imports),
+                    )
+                    self._visit_class_statements(stmt.orelse, class_frame, conditional=True, unreachable=unreachable)
                     branch_results.append(dict(defs))
+                    branch_http.append(self._snapshot_http_state(class_frame))
                 self._reset_defs(defs, self._merge_branch_shadows(before, branch_results))
+                self._restore_http_state(
+                    class_frame,
+                    self._merge_http_states(before_http, branch_http, class_frame.sticky_non_imports),
+                )
                 continue
             if isinstance(stmt, ast.While):
                 self.visit(stmt.test)
                 self._shadow_walrus(stmt.test, defs)
+                self._apply_walrus_http_shadow(stmt.test, class_frame)
                 before = dict(defs)
+                before_http = self._snapshot_http_state(class_frame)
                 for name in _collect_scope_bindings(stmt.body, class_frame.symbol, "class", set()):
                     defs[name] = None
-                self._visit_class_statements(stmt.body, class_frame, conditional=True)
+                self._visit_class_statements(stmt.body, class_frame, conditional=True, unreachable=unreachable or _is_static_false_guard(stmt.test))
                 after_body = dict(defs)
+                after_body_http = self._snapshot_http_state(class_frame)
                 after_loop_shadowed = self._merge_branch_shadows(before, [after_body])
                 branch_results = [after_body]
+                branch_http = [before_http, after_body_http]
                 if stmt.orelse:
                     self._reset_defs(defs, after_loop_shadowed)
-                    self._visit_class_statements(stmt.orelse, class_frame, conditional=True)
+                    self._restore_http_state(
+                        class_frame,
+                        self._merge_http_states(before_http, [before_http, after_body_http], class_frame.sticky_non_imports),
+                    )
+                    self._visit_class_statements(stmt.orelse, class_frame, conditional=True, unreachable=unreachable)
                     branch_results.append(dict(defs))
+                    branch_http.append(self._snapshot_http_state(class_frame))
                 self._reset_defs(defs, self._merge_branch_shadows(before, branch_results))
+                self._restore_http_state(
+                    class_frame,
+                    self._merge_http_states(before_http, branch_http, class_frame.sticky_non_imports),
+                )
                 continue
             if isinstance(stmt, (ast.With, ast.AsyncWith)):
                 for item in stmt.items:
                     self.visit(item.context_expr)
                     self._shadow_walrus(item.context_expr, defs)
                     self._shadow_targets(item.optional_vars, defs)
-                self._visit_class_statements(stmt.body, class_frame, conditional=conditional)
+                    self._apply_walrus_http_shadow(item.context_expr, class_frame)
+                    self._apply_target_http_shadow(item.optional_vars, class_frame)
+                self._visit_class_statements(stmt.body, class_frame, conditional=conditional, unreachable=unreachable)
                 continue
             if isinstance(stmt, ast.Match):
                 self.visit(stmt.subject)
                 self._shadow_walrus(stmt.subject, defs)
+                self._apply_walrus_http_shadow(stmt.subject, class_frame)
                 before = dict(defs)
+                before_http = self._snapshot_http_state(class_frame)
                 branch_results = []
+                branch_http = [before_http]
                 for case in stmt.cases:
                     self._reset_defs(defs, before)
+                    self._restore_http_state(class_frame, before_http)
                     pattern_names: set[str] = set()
                     _collect_pattern_names(case.pattern, pattern_names)
                     for name in pattern_names:
                         defs[name] = None
+                        self._mark_frame_non_import(class_frame, name)
                     if case.guard is not None:
                         self.visit(case.guard)
                         self._shadow_walrus(case.guard, defs)
-                    self._visit_class_statements(case.body, class_frame, conditional=True)
+                        self._apply_walrus_http_shadow(case.guard, class_frame)
+                    self._visit_class_statements(case.body, class_frame, conditional=True, unreachable=unreachable)
                     branch_results.append(dict(defs))
+                    branch_http.append(self._snapshot_http_state(class_frame))
                 self._reset_defs(defs, self._merge_branch_shadows(before, branch_results))
+                self._restore_http_state(
+                    class_frame,
+                    self._merge_http_states(before_http, branch_http, class_frame.sticky_non_imports),
+                )
                 continue
             self.visit(stmt)
             stmt_bindings = _collect_scope_bindings([stmt], class_frame.symbol, "class", set())
             self._merge_class_bindings(defs, stmt_bindings, force_shadow=conditional)
+            self._apply_stmt_http_binding(stmt, class_frame, unreachable=unreachable)
+
+    @staticmethod
+    def _mark_frame_non_import(frame: ScopeFrame, name: str) -> None:
+        if name in frame.global_names or name in frame.nonlocal_names:
+            return
+        frame.non_import_bindings.add(name)
+        frame.import_aliases.pop(name, None)
+
+    @classmethod
+    def _apply_walrus_http_shadow(cls, expr: ast.AST | None, frame: ScopeFrame) -> None:
+        names: set[str] = set()
+        _collect_walrus_names(expr, names)
+        for name in names:
+            cls._mark_frame_non_import(frame, name)
+
+    @classmethod
+    def _apply_target_http_shadow(cls, target: ast.AST | None, frame: ScopeFrame) -> None:
+        names: set[str] = set()
+        _collect_target_names(target, names)
+        for name in names:
+            cls._mark_frame_non_import(frame, name)
+
+    @classmethod
+    def _apply_stmt_http_binding(cls, stmt: ast.stmt, frame: ScopeFrame, *, unreachable: bool) -> None:
+        if isinstance(stmt, (ast.Global, ast.Nonlocal)):
+            return
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            cls._mark_frame_non_import(frame, stmt.name)
+            for dec in stmt.decorator_list:
+                cls._apply_walrus_http_shadow(dec, frame)
+            for default in stmt.args.defaults:
+                cls._apply_walrus_http_shadow(default, frame)
+            for default in stmt.args.kw_defaults:
+                cls._apply_walrus_http_shadow(default, frame)
+            return
+        if isinstance(stmt, ast.ClassDef):
+            cls._mark_frame_non_import(frame, stmt.name)
+            for dec in stmt.decorator_list:
+                cls._apply_walrus_http_shadow(dec, frame)
+            for base in stmt.bases:
+                cls._apply_walrus_http_shadow(base, frame)
+            for kw in stmt.keywords:
+                cls._apply_walrus_http_shadow(kw.value, frame)
+            return
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                cls._apply_target_http_shadow(target, frame)
+            cls._apply_walrus_http_shadow(stmt.value, frame)
+            return
+        if isinstance(stmt, (ast.AnnAssign, ast.AugAssign)):
+            if isinstance(stmt, ast.AugAssign) or stmt.value is not None:
+                cls._apply_target_http_shadow(stmt.target, frame)
+            cls._apply_walrus_http_shadow(stmt.value, frame)
+            return
+        if isinstance(stmt, ast.Delete):
+            for target in stmt.targets:
+                cls._apply_target_http_shadow(target, frame)
+            return
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                local = alias.asname or alias.name.split(".")[0]
+                if local in frame.global_names or local in frame.nonlocal_names:
+                    continue
+                if unreachable or local in frame.sticky_non_imports:
+                    continue
+                frame.non_import_bindings.discard(local)
+                frame.import_aliases[local] = alias.name
+            return
+        if isinstance(stmt, ast.ImportFrom):
+            if stmt.module and stmt.level == 0:
+                for alias in stmt.names:
+                    if alias.name == "*":
+                        frame.import_aliases.clear()
+                    else:
+                        local = alias.asname or alias.name
+                        if local in frame.global_names or local in frame.nonlocal_names:
+                            continue
+                        if unreachable or local in frame.sticky_non_imports:
+                            continue
+                        frame.non_import_bindings.discard(local)
+                        frame.import_aliases[local] = f"{stmt.module}.{alias.name}"
+            else:
+                for alias in stmt.names:
+                    if alias.name != "*":
+                        cls._mark_frame_non_import(frame, alias.asname or alias.name)
+            return
+        cls._apply_walrus_http_shadow(stmt, frame)
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         for default in node.args.defaults:
@@ -467,7 +802,7 @@ class AstVisitor(ast.NodeVisitor):
         walrus_names: set[str] = set()
         _collect_walrus_names(node.body, walrus_names)
         shadow_defs: dict[str, tuple[str, str] | None] = {name: None for name in param_names | walrus_names}
-        self.scope_stack.append(ScopeFrame("expression", "<lambda>", self._current_owner_symbol(), shadow_defs))
+        self.scope_stack.append(ScopeFrame("expression", "<lambda>", self._current_owner_symbol(), shadow_defs, {}, set(param_names | walrus_names)))
         self.visit(node.body)
         self.scope_stack.pop()
 
@@ -494,7 +829,7 @@ class AstVisitor(ast.NodeVisitor):
         for gen in generators:
             _collect_target_names(gen.target, comp_names)
         shadow_defs: dict[str, tuple[str, str] | None] = {name: None for name in comp_names}
-        self.scope_stack.append(ScopeFrame("expression", "<comprehension>", self._current_owner_symbol(), shadow_defs))
+        self.scope_stack.append(ScopeFrame("expression", "<comprehension>", self._current_owner_symbol(), shadow_defs, {}, set(comp_names)))
         for if_expr in generators[0].ifs:
             self.visit(if_expr)
         for gen in generators[1:]:
@@ -568,7 +903,23 @@ class AstVisitor(ast.NodeVisitor):
         extracted_params = _extract_parameters(node, in_class)
         params = {arg.arg for arg, _, _, _ in extracted_params}
         local_defs = _collect_scope_bindings(node.body, symbol, "function", params)
-        self.scope_stack.append(ScopeFrame("function", node.name, symbol, local_defs))
+        global_names, nonlocal_names, local_bound_names = _collect_scope_declarations(node.body, params)
+        nested_nonlocals, _ = _collect_nested_external_rebindings(node.body)
+        sticky_non_imports = frozenset(nested_nonlocals - global_names - nonlocal_names)
+        initial_non_imports = (set(params) | set(sticky_non_imports)) - global_names - nonlocal_names
+        func_frame = ScopeFrame(
+            "function",
+            node.name,
+            symbol,
+            local_defs,
+            {},
+            initial_non_imports,
+            global_names=global_names,
+            nonlocal_names=nonlocal_names,
+            reserved_locals=local_bound_names,
+            sticky_non_imports=sticky_non_imports,
+        )
+        self.scope_stack.append(func_frame)
         self.parameters_stack.append(params)
         for index, (arg, param_kind, has_default, is_receiver) in enumerate(extracted_params):
             param_symbol = f"{symbol}({arg.arg})"
@@ -593,8 +944,7 @@ class AstVisitor(ast.NodeVisitor):
                     },
                 )
             )
-        for stmt in node.body:
-            self.visit(stmt)
+        self._visit_http_scoped_statements(node.body, func_frame)
         self.parameters_stack.pop()
         self.scope_stack.pop()
 
@@ -753,9 +1103,52 @@ class AstVisitor(ast.NodeVisitor):
                 )
             )
 
+    def _resolve_http_client_receiver(self, head: str) -> tuple[str, str]:
+        """Resolve an HTTP-client receiver head strictly from in-file lexical/import bindings.
+
+        Package metadata never binds a Python receiver. Returns (resolved_target, binding_state)
+        where binding_state is one of 'imported', 'shadowed-local', 'shadowed-module', 'unbound'.
+        """
+        force_global = False
+        if self.scope_stack and self.scope_stack[-1].kind == "class":
+            frame = self.scope_stack[-1]
+            if head in frame.global_names:
+                force_global = True
+            elif head in frame.non_import_bindings:
+                return head, "shadowed-local"
+            elif head in frame.import_aliases:
+                return frame.import_aliases[head], "imported"
+        if not force_global:
+            for frame in reversed(self.scope_stack):
+                if frame.kind == "class":
+                    continue
+                if head in frame.global_names:
+                    force_global = True
+                    break
+                if head in frame.nonlocal_names:
+                    continue
+                if head in frame.non_import_bindings:
+                    return head, "shadowed-local"
+                if head in frame.import_aliases:
+                    return frame.import_aliases[head], "imported"
+                if head in frame.reserved_locals:
+                    return head, "unbound"
+        in_function = any(frame.kind == "function" for frame in self.scope_stack)
+        module_state = self.module_final_frame if in_function else self.module_frame
+        if head in module_state.non_import_bindings:
+            return head, "shadowed-module"
+        if head in module_state.import_aliases:
+            return module_state.import_aliases[head], "imported"
+        return head, "unbound"
+
     def _record_http_client(self, node: ast.Call) -> None:
-        name = self._call_name(node)
-        parts = name.split(".")
+        raw_name = _call_name(node)
+        if not raw_name:
+            return
+        raw_head, sep, tail = raw_name.partition(".")
+        resolved_head, binding_state = self._resolve_http_client_receiver(raw_head)
+        resolved_name = resolved_head + (sep + tail if sep else "")
+        parts = resolved_name.split(".")
         if len(parts) < 2 or parts[0] not in {"requests", "httpx"}:
             return
         method = parts[-1].upper()
@@ -764,15 +1157,39 @@ class AstVisitor(ast.NodeVisitor):
             url = _literal_arg(node, 1)
         else:
             url = _literal_arg(node, 0)
-        props = {**self._occurrence(node), "httpMethod": method, "methodName": parts[-1], "targetSymbol": name}
+        props: dict[str, object] = {
+            **self._occurrence(node),
+            "httpMethod": method,
+            "methodName": parts[-1],
+            "receiverBinding": binding_state,
+            "targetSymbol": resolved_name,
+        }
         if url:
             template, key = normalize_path_key(url)
             props.update({"urlHash": sha256_hex(url, 32), "normalizedPathTemplate": template, "normalizedPathKey": key, "urlPath": template})
-            tier = EvidenceTiers.TIER2 if parts[0] in self.ctx.imports or parts[0] in self.ctx.dependencies else EvidenceTiers.TIER3
+            if binding_state == "imported":
+                tier = EvidenceTiers.TIER2
+            else:
+                tier = EvidenceTiers.TIER3
+                props["tierReason"] = (
+                    "local-binding-shadows-http-client-name"
+                    if binding_state == "shadowed-local"
+                    else "module-binding-shadows-http-client-name"
+                    if binding_state == "shadowed-module"
+                    else "no-in-file-import-binding"
+                )
         else:
             props.update({"urlKind": "dynamic", "dynamicReason": "non-literal-url"})
+            if binding_state != "imported":
+                props["tierReason"] = (
+                    "local-binding-shadows-http-client-name"
+                    if binding_state == "shadowed-local"
+                    else "module-binding-shadows-http-client-name"
+                    if binding_state == "shadowed-module"
+                    else "no-in-file-import-binding"
+                )
             tier = EvidenceTiers.TIER3
-        self.facts.append(create_fact(self.manifest, FactTypes.HTTP_CALL_DETECTED, RuleIds.HTTP_CLIENT, tier, self._span(node, "PythonAstExtractor", ScannerVersions.INTEGRATION), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name, properties=props))
+        self.facts.append(create_fact(self.manifest, FactTypes.HTTP_CALL_DETECTED, RuleIds.HTTP_CLIENT, tier, self._span(node, "PythonAstExtractor", ScannerVersions.INTEGRATION), source_symbol=self.containing_symbol, target_symbol=resolved_name, contract_element=resolved_name, properties=props))
 
     def _record_config_read(self, node: ast.Call) -> None:
         name = self._call_name(node)
@@ -1256,12 +1673,13 @@ def _collect_walrus_names(node: ast.AST | None, names: set[str]) -> None:
 
 
 def _collect_nested_external_rebindings(statements: list[ast.stmt]) -> tuple[set[str], set[str]]:
-    """Return (nonlocal_names, rebound_global_names) declared inside nested functions."""
+    """Return (rebound_nonlocal_names, rebound_global_names) mutated inside nested functions."""
     nonlocal_names: set[str] = set()
     rebound_globals: set[str] = set()
 
     def scan_func(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         fn_globals: set[str] = set()
+        fn_nonlocals: set[str] = set()
         fn_assigned: set[str] = set()
 
         def walk_fn_body(stmts: list[ast.stmt]) -> None:
@@ -1269,7 +1687,7 @@ def _collect_nested_external_rebindings(statements: list[ast.stmt]) -> tuple[set
                 if isinstance(stmt, ast.Global):
                     fn_globals.update(stmt.names)
                 elif isinstance(stmt, ast.Nonlocal):
-                    nonlocal_names.update(stmt.names)
+                    fn_nonlocals.update(stmt.names)
                 elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     fn_assigned.add(stmt.name)
                     scan_func(stmt)
@@ -1283,10 +1701,18 @@ def _collect_nested_external_rebindings(statements: list[ast.stmt]) -> tuple[set
                         for t in stmt.targets:
                             _collect_target_names(t, fn_assigned)
                     elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)):
-                        _collect_target_names(stmt.target, fn_assigned)
+                        if isinstance(stmt, ast.AugAssign) or stmt.value is not None:
+                            _collect_target_names(stmt.target, fn_assigned)
                     elif isinstance(stmt, ast.Delete):
                         for t in stmt.targets:
                             _collect_target_names(t, fn_assigned)
+                    elif isinstance(stmt, ast.Import):
+                        for alias in stmt.names:
+                            fn_assigned.add(alias.asname or alias.name.split(".")[0])
+                    elif isinstance(stmt, ast.ImportFrom):
+                        for alias in stmt.names:
+                            if alias.name != "*":
+                                fn_assigned.add(alias.asname or alias.name)
                     elif isinstance(stmt, (ast.For, ast.AsyncFor)):
                         _collect_target_names(stmt.target, fn_assigned)
                     elif isinstance(stmt, (ast.With, ast.AsyncWith)):
@@ -1313,6 +1739,7 @@ def _collect_nested_external_rebindings(statements: list[ast.stmt]) -> tuple[set
                             walk_fn_body(case.body)
 
         walk_fn_body(fn.body)
+        nonlocal_names.update(fn_nonlocals & fn_assigned)
         rebound_globals.update(fn_globals & fn_assigned)
 
     for stmt in statements:
@@ -1328,6 +1755,220 @@ def _collect_nested_external_rebindings(statements: list[ast.stmt]) -> tuple[set
                     scan_func(node)
 
     return nonlocal_names, rebound_globals
+
+
+def _is_static_false_guard(expr: ast.expr) -> bool:
+    if isinstance(expr, ast.Constant) and expr.value in (False, 0):
+        return True
+    if isinstance(expr, ast.Name) and expr.id == "TYPE_CHECKING":
+        return True
+    if isinstance(expr, ast.Attribute) and expr.attr == "TYPE_CHECKING":
+        return True
+    return False
+
+
+def _collect_scope_declarations(
+    statements: list[ast.stmt],
+    param_names: set[str],
+) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """Collect compile-time (global_names, nonlocal_names, local_bound_names) for a function scope."""
+    global_names: set[str] = set()
+    nonlocal_names: set[str] = set()
+    bound_names: set[str] = set(param_names)
+
+    def walk(stmts: list[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.Global):
+                global_names.update(stmt.names)
+            elif isinstance(stmt, ast.Nonlocal):
+                nonlocal_names.update(stmt.names)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                bound_names.add(stmt.name)
+                for dec in stmt.decorator_list:
+                    _collect_walrus_names(dec, bound_names)
+                for default in stmt.args.defaults:
+                    _collect_walrus_names(default, bound_names)
+                for default in stmt.args.kw_defaults:
+                    _collect_walrus_names(default, bound_names)
+            elif isinstance(stmt, ast.ClassDef):
+                bound_names.add(stmt.name)
+                for dec in stmt.decorator_list:
+                    _collect_walrus_names(dec, bound_names)
+                for base in stmt.bases:
+                    _collect_walrus_names(base, bound_names)
+                for kw in stmt.keywords:
+                    _collect_walrus_names(kw.value, bound_names)
+            elif isinstance(stmt, ast.Assign):
+                for t in stmt.targets:
+                    _collect_target_names(t, bound_names)
+                _collect_walrus_names(stmt.value, bound_names)
+            elif isinstance(stmt, ast.AnnAssign):
+                if isinstance(stmt.target, ast.Name):
+                    bound_names.add(stmt.target.id)
+                elif stmt.value is not None:
+                    _collect_target_names(stmt.target, bound_names)
+                _collect_walrus_names(stmt.value, bound_names)
+            elif isinstance(stmt, ast.AugAssign):
+                _collect_target_names(stmt.target, bound_names)
+                _collect_walrus_names(stmt.value, bound_names)
+            elif isinstance(stmt, ast.Delete):
+                for t in stmt.targets:
+                    _collect_target_names(t, bound_names)
+            elif isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    bound_names.add(alias.asname or alias.name.split(".")[0])
+            elif isinstance(stmt, ast.ImportFrom):
+                for alias in stmt.names:
+                    if alias.name != "*":
+                        bound_names.add(alias.asname or alias.name)
+            elif isinstance(stmt, ast.If):
+                _collect_walrus_names(stmt.test, bound_names)
+                walk(stmt.body)
+                walk(stmt.orelse)
+            elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                _collect_walrus_names(stmt.iter, bound_names)
+                _collect_target_names(stmt.target, bound_names)
+                walk(stmt.body)
+                walk(stmt.orelse)
+            elif isinstance(stmt, ast.While):
+                _collect_walrus_names(stmt.test, bound_names)
+                walk(stmt.body)
+                walk(stmt.orelse)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    _collect_walrus_names(item.context_expr, bound_names)
+                    _collect_target_names(item.optional_vars, bound_names)
+                walk(stmt.body)
+            elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                walk(stmt.body)
+                for handler in stmt.handlers:
+                    if handler.name:
+                        bound_names.add(handler.name)
+                    walk(handler.body)
+                walk(stmt.orelse)
+                walk(stmt.finalbody)
+            elif isinstance(stmt, ast.Match):
+                _collect_walrus_names(stmt.subject, bound_names)
+                for case in stmt.cases:
+                    _collect_pattern_names(case.pattern, bound_names)
+                    _collect_walrus_names(case.guard, bound_names)
+                    walk(case.body)
+            else:
+                _collect_walrus_names(stmt, bound_names)
+
+    walk(statements)
+    local_only = bound_names - global_names - nonlocal_names
+    return frozenset(global_names), frozenset(nonlocal_names), frozenset(local_only)
+
+
+def _compute_final_module_http_frame(
+    statements: list[ast.stmt],
+    module: str,
+    module_defs: dict[str, tuple[str, str] | None],
+    rebound_globals: frozenset[str],
+) -> ScopeFrame:
+    """Compute final end-of-module HTTP import/shadow state for deferred function-body resolution."""
+    frame = ScopeFrame("module", module, module, module_defs, {}, set(rebound_globals), sticky_non_imports=rebound_globals)
+
+    def walk(stmts: list[ast.stmt], *, unreachable: bool = False) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.If):
+                AstVisitor._apply_walrus_http_shadow(stmt.test, frame)
+                before = AstVisitor._snapshot_http_state(frame)
+                walk(stmt.body, unreachable=unreachable or _is_static_false_guard(stmt.test))
+                after_body = AstVisitor._snapshot_http_state(frame)
+                AstVisitor._restore_http_state(frame, before)
+                walk(stmt.orelse, unreachable=unreachable)
+                after_else = AstVisitor._snapshot_http_state(frame)
+                AstVisitor._restore_http_state(
+                    frame,
+                    AstVisitor._merge_http_states(before, [after_body, after_else], frame.sticky_non_imports),
+                )
+            elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                before = AstVisitor._snapshot_http_state(frame)
+                branch_states: list[tuple[dict[str, str], set[str]]] = []
+                walk(stmt.body, unreachable=unreachable)
+                after_body = AstVisitor._snapshot_http_state(frame)
+                branch_states.append(after_body)
+                after_try = AstVisitor._merge_http_states(before, [before, after_body], frame.sticky_non_imports)
+                for handler in stmt.handlers:
+                    AstVisitor._restore_http_state(frame, after_try)
+                    if handler.name:
+                        AstVisitor._mark_frame_non_import(frame, handler.name)
+                    walk(handler.body, unreachable=unreachable)
+                    branch_states.append(AstVisitor._snapshot_http_state(frame))
+                if stmt.orelse:
+                    AstVisitor._restore_http_state(frame, after_body)
+                    walk(stmt.orelse, unreachable=unreachable)
+                    branch_states.append(AstVisitor._snapshot_http_state(frame))
+                AstVisitor._restore_http_state(
+                    frame,
+                    AstVisitor._merge_http_states(before, branch_states, frame.sticky_non_imports),
+                )
+                if stmt.finalbody:
+                    walk(stmt.finalbody, unreachable=unreachable)
+            elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                AstVisitor._apply_walrus_http_shadow(stmt.iter, frame)
+                before = AstVisitor._snapshot_http_state(frame)
+                AstVisitor._apply_target_http_shadow(stmt.target, frame)
+                walk(stmt.body, unreachable=unreachable)
+                after_body = AstVisitor._snapshot_http_state(frame)
+                branch_states = [before, after_body]
+                if stmt.orelse:
+                    AstVisitor._restore_http_state(
+                        frame,
+                        AstVisitor._merge_http_states(before, [before, after_body], frame.sticky_non_imports),
+                    )
+                    walk(stmt.orelse, unreachable=unreachable)
+                    branch_states.append(AstVisitor._snapshot_http_state(frame))
+                AstVisitor._restore_http_state(
+                    frame,
+                    AstVisitor._merge_http_states(before, branch_states, frame.sticky_non_imports),
+                )
+            elif isinstance(stmt, ast.While):
+                AstVisitor._apply_walrus_http_shadow(stmt.test, frame)
+                before = AstVisitor._snapshot_http_state(frame)
+                walk(stmt.body, unreachable=unreachable or _is_static_false_guard(stmt.test))
+                after_body = AstVisitor._snapshot_http_state(frame)
+                branch_states = [before, after_body]
+                if stmt.orelse:
+                    AstVisitor._restore_http_state(
+                        frame,
+                        AstVisitor._merge_http_states(before, [before, after_body], frame.sticky_non_imports),
+                    )
+                    walk(stmt.orelse, unreachable=unreachable)
+                    branch_states.append(AstVisitor._snapshot_http_state(frame))
+                AstVisitor._restore_http_state(
+                    frame,
+                    AstVisitor._merge_http_states(before, branch_states, frame.sticky_non_imports),
+                )
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    AstVisitor._apply_walrus_http_shadow(item.context_expr, frame)
+                    AstVisitor._apply_target_http_shadow(item.optional_vars, frame)
+                walk(stmt.body, unreachable=unreachable)
+            elif isinstance(stmt, ast.Match):
+                AstVisitor._apply_walrus_http_shadow(stmt.subject, frame)
+                before = AstVisitor._snapshot_http_state(frame)
+                branch_states = [before]
+                for case in stmt.cases:
+                    AstVisitor._restore_http_state(frame, before)
+                    pnames: set[str] = set()
+                    _collect_pattern_names(case.pattern, pnames)
+                    for name in pnames:
+                        AstVisitor._mark_frame_non_import(frame, name)
+                    AstVisitor._apply_walrus_http_shadow(case.guard, frame)
+                    walk(case.body, unreachable=unreachable)
+                    branch_states.append(AstVisitor._snapshot_http_state(frame))
+                AstVisitor._restore_http_state(
+                    frame,
+                    AstVisitor._merge_http_states(before, branch_states, frame.sticky_non_imports),
+                )
+            else:
+                AstVisitor._apply_stmt_http_binding(stmt, frame, unreachable=unreachable)
+
+    walk(statements)
+    return frame
 
 
 def _collect_scope_bindings(

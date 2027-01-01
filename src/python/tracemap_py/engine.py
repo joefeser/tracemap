@@ -80,7 +80,24 @@ def scan(
     py_files = [path for path in usable if _kind(path, inventory) in {"PythonSource", "PythonStub"}]
     deps: dict[str, str] = {}
     if not options.no_metadata:
-        deps, metadata_facts = read_package_metadata(repo, base_manifest, metadata_files, gaps)
+        admitted_includes = {
+            Path(item.absolute_path).resolve()
+            for item in inventory
+            if not item.skipped and item.kind in {"PythonMetadata", "PythonRequirementsInclude"}
+        }
+        skipped_includes = {
+            Path(item.absolute_path).resolve()
+            for item in inventory
+            if item.skipped and item.kind in {"PythonMetadata", "PythonRequirementsInclude"}
+        }
+        deps, metadata_facts = read_package_metadata(
+            repo,
+            base_manifest,
+            metadata_files,
+            gaps,
+            admitted_include_paths=admitted_includes,
+            skipped_include_paths=skipped_includes,
+        )
         facts.extend(metadata_facts)
         facts.extend(read_lockfiles(repo, base_manifest, lockfile_files, pyproject_files, gaps))
     facts.extend(extract_config_files(repo, base_manifest, config_files, gaps))

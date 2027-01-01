@@ -6690,6 +6690,9 @@ rules:
       - Python lockfile digest and relation limitations are recorded in both rule-backed facts and manifest known gaps so machine and human coverage summaries remain consistent.
       - Proven uv.lock root/workspace entries emit no dependency row; invalid registry origins and other editable, virtual, Git, URL, path, or directory sources emit unsupported-source gaps. Poetry entries without a source use the default registry semantics, bounded legacy registry sources retain host-only origin, and invalid origins or other source types emit unsupported-source gaps.
       - Pipfile is inventoried but unsupported and emits an unsupported-metadata gap; Pipfile.lock is not inventoried or parsed.
+      - Requirements file scopes (`requirements.txt`, `requirements-dev.txt`, `requirements-test.txt`, `requirements-constraints.txt`, or unknown suffixes) reflect filename conventions and `-r`/`-c` include edges rather than proof of installation or runtime use; conflicting include edges remain explicitly marked ambiguous and never elevate dev, test, constraint, or optional entries to runtime.
+      - Logical requirements lines preserve physical spans across backslash continuations, strip per-requirement options without fabricating option packages or retaining raw option values/URLs/credentials, and emit categorical gaps for malformed options or cyclic/missing/unsupported includes.
+      - Poetry optional tables and conditional dependency arrays preserve optionality, linked extras, markers, and distinct conditional alternatives without promoting optional entries to runtime.
 
   - id: python.ast.declarations.v1
     name: Python AST declarations
@@ -6878,6 +6881,7 @@ rules:
       - HttpCallDetected
     limitations:
       - HTTP invocation occurrenceId identifies a source site independently of destination or runtime request count.
+      - Tier2Structural requires an unshadowed in-file import binding to requests or httpx plus a literal URL; package metadata alone never promotes an unbound or locally shadowed receiver past Tier3SyntaxOrTextual.
       - Runtime base URLs, sessions, auth, retries, proxies, redirects, and dynamically constructed URLs are not resolved.
 
   - id: python.boilerplate.v1
