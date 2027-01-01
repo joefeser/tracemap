@@ -3,9 +3,13 @@ from __future__ import annotations
 from pathlib import Path
 import hashlib
 import json
+import re
 
 from .models import FileInventoryItem, ScanOptions
 from .pathing import matches_any, relative_to
+
+_INCLUDE_TARGET_RE = re.compile(r"^(?:-r|--requirement|-c|--constraint)(?:=|\s+)(?P<target>.+)$")
+_MAX_INCLUDE_DISCOVERY_DEPTH = 16
 
 EXCLUDED_DIRS = {
     ".git",
@@ -63,7 +67,92 @@ def discover_inventory(repo: Path, options: ScanOptions) -> list[FileInventoryIt
                 continue
             size = path.stat().st_size
             items.append(FileInventoryItem(rel, str(resolved), kind, size, size > options.max_file_byte_size))
-    return sorted({item.relative_path: item for item in items}.values(), key=lambda item: item.relative_path)
+    by_rel = {item.relative_path: item for item in items}
+    if not options.no_metadata:
+        _discover_requirements_include_targets(repo, output, options, by_rel)
+    return sorted(by_rel.values(), key=lambda item: item.relative_path)
+
+
+def _discover_requirements_include_targets(
+    repo: Path,
+    output: Path,
+    options: ScanOptions,
+    by_rel: dict[str, FileInventoryItem],
+) -> None:
+    """Discover repo-local -r/-c requirements include targets into the verified source inventory."""
+    queue: list[tuple[Path, int]] = [
+        (Path(item.absolute_path), 0)
+        for item in sorted(by_rel.values(), key=lambda value: value.relative_path)
+        if not item.skipped
+        and item.kind == "PythonMetadata"
+        and Path(item.absolute_path).name.startswith("requirements")
+        and Path(item.absolute_path).suffix == ".txt"
+    ]
+    seen_paths: set[Path] = set()
+    while queue:
+        current, depth = queue.pop(0)
+        if current in seen_paths or depth >= _MAX_INCLUDE_DISCOVERY_DEPTH:
+            continue
+        seen_paths.add(current)
+        try:
+            text = current.read_text(encoding="utf-8-sig")
+        except OSError:
+            continue
+        for raw_target in _extract_raw_include_targets(text):
+            if not raw_target or "://" in raw_target or raw_target.startswith(("/", "~")):
+                continue
+            candidate = (current.parent / raw_target).resolve()
+            if not candidate.is_file():
+                continue
+            if output == candidate or output in candidate.parents:
+                continue
+            try:
+                rel = relative_to(candidate, repo)
+            except ValueError:
+                continue
+            if _excluded(candidate, repo):
+                continue
+            if options.include_globs and not matches_any(rel, options.include_globs):
+                continue
+            if options.exclude_globs and matches_any(rel, options.exclude_globs):
+                continue
+            if rel not in by_rel:
+                size = candidate.stat().st_size
+                skipped = size > options.max_file_byte_size
+                by_rel[rel] = FileInventoryItem(rel, str(candidate), "PythonRequirementsInclude", size, skipped)
+                if not skipped:
+                    queue.append((candidate, depth + 1))
+            elif not by_rel[rel].skipped:
+                queue.append((candidate, depth + 1))
+
+
+def _extract_raw_include_targets(text: str) -> list[str]:
+    targets: list[str] = []
+    raw_lines = text.splitlines()
+    idx = 0
+    total = len(raw_lines)
+    while idx < total:
+        segments: list[str] = []
+        while idx < total:
+            raw = raw_lines[idx]
+            stripped_lead = raw.lstrip()
+            if not segments and (not stripped_lead or stripped_lead.startswith("#")):
+                idx += 1
+                break
+            uncommented = re.sub(r"(?:^|\s+)#.*$", "", raw)
+            continued = uncommented.endswith("\\") and ((len(uncommented) - len(uncommented.rstrip("\\"))) % 2 == 1)
+            piece = uncommented[:-1] if continued else uncommented
+            if piece.strip():
+                segments.append(piece.strip())
+            idx += 1
+            if not continued:
+                break
+        if segments:
+            logical = " ".join(segments)
+            match = _INCLUDE_TARGET_RE.match(logical)
+            if match:
+                targets.append(match.group("target").strip().strip('"').strip("'"))
+    return targets
 
 
 def classify(path: Path) -> str | None:

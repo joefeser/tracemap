@@ -384,3 +384,63 @@ def test_1028_requirements_include_escape_and_dev_to_runtime_non_elevation(tmp_p
     assert len(unsupported) == 2
     assert "example.invalid" not in json.dumps([f.to_json() for f in facts])
 
+
+def test_1028_included_non_requirements_file_is_hashed_in_snapshot_and_bounded_by_inventory(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        "repo-1028-snapshot-include",
+        {
+            "requirements.txt": "-r deps.in\n",
+            "deps.in": "requests==2.31.0\n",
+        },
+    )
+    first_manifest, first_facts = scan(make_options(str(repo), str(tmp_path / "out-1")))
+    assert any(f.target_symbol == "requests" for f in _pkg_facts(first_facts))
+    assert any(
+        f.fact_type == "FileInventoried"
+        and f.evidence.file_path == "deps.in"
+        and f.properties.get("kind") == "PythonRequirementsInclude"
+        for f in first_facts
+    )
+
+    # Mutating only deps.in must change sourceSnapshotDigest and scanId.
+    (repo / "deps.in").write_text("httpx==0.28.0\n", encoding="utf-8")
+    second_manifest, second_facts = scan(make_options(str(repo), str(tmp_path / "out-2")))
+    assert second_manifest.source_snapshot_digest != first_manifest.source_snapshot_digest
+    assert second_manifest.scan_id != first_manifest.scan_id
+    assert any(f.target_symbol == "httpx" for f in _pkg_facts(second_facts))
+
+    # Excluding deps.in via exclude_globs prevents reading it and emits a gap.
+    _, excluded_facts = scan(make_options(str(repo), str(tmp_path / "out-3"), exclude=["deps.in"]))
+    assert not any(f.target_symbol == "httpx" for f in _pkg_facts(excluded_facts))
+    assert any(
+        f.fact_type == "AnalysisGap" and f.properties.get("gapKind") == "requirements-include-excluded"
+        for f in excluded_facts
+    )
+
+
+def test_1034_class_body_imports_stay_tier2_and_subsequent_class_rebind_shadows(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        "repo-1034-class-imports",
+        {
+            "app.py": (
+                "class DirectImports:\n"
+                "    import requests\n"
+                "    import httpx as hx\n"
+                '    first = requests.get("/class-requests")\n'
+                '    second = hx.get("/class-httpx")\n'
+                "    requests = build_fake()\n"
+                '    third = requests.post("/class-shadowed")\n'
+            ),
+        },
+    )
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    by_path = {f.properties["normalizedPathTemplate"]: f for f in facts if f.fact_type == "HttpCallDetected"}
+
+    assert by_path["/class-requests"].evidence_tier == "Tier2Structural"
+    assert by_path["/class-requests"].properties["receiverBinding"] == "imported"
+    assert by_path["/class-httpx"].evidence_tier == "Tier2Structural"
+    assert by_path["/class-httpx"].properties["receiverBinding"] == "imported"
+    assert by_path["/class-shadowed"].evidence_tier == "Tier3SyntaxOrTextual"
+    assert by_path["/class-shadowed"].properties["receiverBinding"] == "shadowed-local"

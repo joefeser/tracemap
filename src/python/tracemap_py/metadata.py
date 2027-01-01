@@ -83,7 +83,15 @@ _LOCAL_OR_URL_PREFIXES = (
 _ARCHIVE_SUFFIXES = (".whl", ".tar.gz", ".tgz", ".zip", ".tar.bz2", ".tar.xz")
 
 
-def read_package_metadata(repo: Path, manifest: ScanManifest, files: list[Path], gaps: list[str]) -> tuple[dict[str, str], list[CodeFact]]:
+def read_package_metadata(
+    repo: Path,
+    manifest: ScanManifest,
+    files: list[Path],
+    gaps: list[str],
+    *,
+    admitted_include_paths: set[Path] | None = None,
+    skipped_include_paths: set[Path] | None = None,
+) -> tuple[dict[str, str], list[CodeFact]]:
     deps: dict[str, str] = {}
     facts: list[CodeFact] = []
     for path in sorted(files):
@@ -94,7 +102,14 @@ def read_package_metadata(repo: Path, manifest: ScanManifest, files: list[Path],
             elif path.name == "setup.cfg":
                 _read_setup_cfg(path, rel, manifest, deps, facts)
             elif path.name.startswith("requirements") and path.suffix == ".txt":
-                req_deps = _deps_from_requirements(path, repo, manifest, facts)
+                req_deps = _deps_from_requirements(
+                    path,
+                    repo,
+                    manifest,
+                    facts,
+                    admitted_include_paths=admitted_include_paths,
+                    skipped_include_paths=skipped_include_paths,
+                )
                 deps.update(req_deps)
             elif path.name == "setup.py":
                 gaps.append(f"Dynamic setup.py metadata not executed: {rel}")
@@ -507,7 +522,15 @@ def _is_escaped_backslash(raw: str) -> bool:
     return count % 2 == 0
 
 
-def _deps_from_requirements(path: Path, repo: Path, manifest: ScanManifest, facts: list[CodeFact]) -> dict[str, str]:
+def _deps_from_requirements(
+    path: Path,
+    repo: Path,
+    manifest: ScanManifest,
+    facts: list[CodeFact],
+    *,
+    admitted_include_paths: set[Path] | None = None,
+    skipped_include_paths: set[Path] | None = None,
+) -> dict[str, str]:
     root_rel = _rel(path, repo)
     root_role, root_scope, root_provenance = _classify_requirements_file_role(path.name)
     runtime_deps: dict[str, str] = {}
@@ -526,6 +549,8 @@ def _deps_from_requirements(path: Path, repo: Path, manifest: ScanManifest, fact
         effective_scope=root_scope,
         scope_conflict=False,
         chain=(path.resolve(),),
+        admitted_include_paths=admitted_include_paths,
+        skipped_include_paths=skipped_include_paths,
     )
     return runtime_deps
 
@@ -546,6 +571,8 @@ def _walk_requirements_file(
     effective_scope: str,
     scope_conflict: bool,
     chain: tuple[Path, ...],
+    admitted_include_paths: set[Path] | None,
+    skipped_include_paths: set[Path] | None,
 ) -> None:
     rel = _rel(path, repo)
     target_role, target_scope, _ = _classify_requirements_file_role(path.name)
@@ -579,6 +606,8 @@ def _walk_requirements_file(
                 parent_scope_conflict=scope_conflict,
                 child_edge=child_edge,
                 chain=chain,
+                admitted_include_paths=admitted_include_paths,
+                skipped_include_paths=skipped_include_paths,
             )
             continue
 
@@ -713,6 +742,8 @@ def _follow_include(
     parent_scope_conflict: bool,
     child_edge: str,
     chain: tuple[Path, ...],
+    admitted_include_paths: set[Path] | None,
+    skipped_include_paths: set[Path] | None,
 ) -> None:
     if not raw_target or "://" in raw_target or raw_target.startswith(("/", "~")):
         facts.append(_gap_fact(manifest, parent_rel, "requirements-include-unsupported", f"unsupported include at {parent_rel}:{start_line}", start_line, end_line))
@@ -735,6 +766,12 @@ def _follow_include(
         return
     if not candidate.is_file():
         facts.append(_gap_fact(manifest, parent_rel, "requirements-include-missing", f"missing include at {parent_rel}:{start_line}", start_line, end_line))
+        return
+    if skipped_include_paths is not None and candidate in skipped_include_paths:
+        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-skipped", f"skipped include at {parent_rel}:{start_line}", start_line, end_line))
+        return
+    if admitted_include_paths is not None and candidate not in admitted_include_paths:
+        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-excluded", f"excluded include at {parent_rel}:{start_line}", start_line, end_line))
         return
 
     target_role, target_scope, _ = _classify_requirements_file_role(candidate.name)
@@ -763,6 +800,8 @@ def _follow_include(
         effective_scope=next_scope,
         scope_conflict=next_conflict,
         chain=chain + (candidate,),
+        admitted_include_paths=admitted_include_paths,
+        skipped_include_paths=skipped_include_paths,
     )
 
 

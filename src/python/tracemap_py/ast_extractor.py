@@ -47,7 +47,7 @@ class ScopeFrame:
     symbol: str
     local_defs: dict[str, tuple[str, str] | None] = field(default_factory=dict)
     import_aliases: dict[str, str] = field(default_factory=dict)
-    non_import_bindings: frozenset[str] = field(default_factory=frozenset)
+    non_import_bindings: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -290,7 +290,7 @@ class AstVisitor(ast.NodeVisitor):
                         properties={**_symbol_props("source", _symbol_id(symbol, "class"), "class", symbol), "sourceSymbolId": _symbol_id(symbol, "class"), "targetSymbolId": _symbol_id(base, "class"), "relationshipKind": "ExtendsClass"},
                     )
                 )
-        class_frame = ScopeFrame("class", node.name, symbol, {})
+        class_frame = ScopeFrame("class", node.name, symbol, {}, {}, set())
         self.scope_stack.append(class_frame)
         self.class_context_stack.append(ClassContext(symbol, is_pydantic, is_dataclass, is_sqlalchemy, table_name))
         self._visit_class_statements(node.body, class_frame)
@@ -453,6 +453,21 @@ class AstVisitor(ast.NodeVisitor):
             self.visit(stmt)
             stmt_bindings = _collect_scope_bindings([stmt], class_frame.symbol, "class", set())
             self._merge_class_bindings(defs, stmt_bindings, force_shadow=conditional)
+            self._update_class_import_state(stmt, class_frame, conditional=conditional)
+
+    @staticmethod
+    def _update_class_import_state(stmt: ast.stmt, class_frame: ScopeFrame, *, conditional: bool) -> None:
+        stmt_imports, stmt_non_imports = _collect_scope_import_state([stmt], set(), owner_kind="class")
+        for name in stmt_non_imports:
+            class_frame.non_import_bindings.add(name)
+            class_frame.import_aliases.pop(name, None)
+        for alias, target in stmt_imports.items():
+            if conditional:
+                class_frame.import_aliases.pop(alias, None)
+                class_frame.non_import_bindings.add(alias)
+            else:
+                class_frame.non_import_bindings.discard(alias)
+                class_frame.import_aliases[alias] = target
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         for default in node.args.defaults:
@@ -472,7 +487,7 @@ class AstVisitor(ast.NodeVisitor):
         walrus_names: set[str] = set()
         _collect_walrus_names(node.body, walrus_names)
         shadow_defs: dict[str, tuple[str, str] | None] = {name: None for name in param_names | walrus_names}
-        self.scope_stack.append(ScopeFrame("expression", "<lambda>", self._current_owner_symbol(), shadow_defs, {}, frozenset(param_names | walrus_names)))
+        self.scope_stack.append(ScopeFrame("expression", "<lambda>", self._current_owner_symbol(), shadow_defs, {}, set(param_names | walrus_names)))
         self.visit(node.body)
         self.scope_stack.pop()
 
@@ -499,7 +514,7 @@ class AstVisitor(ast.NodeVisitor):
         for gen in generators:
             _collect_target_names(gen.target, comp_names)
         shadow_defs: dict[str, tuple[str, str] | None] = {name: None for name in comp_names}
-        self.scope_stack.append(ScopeFrame("expression", "<comprehension>", self._current_owner_symbol(), shadow_defs, {}, frozenset(comp_names)))
+        self.scope_stack.append(ScopeFrame("expression", "<comprehension>", self._current_owner_symbol(), shadow_defs, {}, set(comp_names)))
         for if_expr in generators[0].ifs:
             self.visit(if_expr)
         for gen in generators[1:]:
@@ -574,7 +589,7 @@ class AstVisitor(ast.NodeVisitor):
         params = {arg.arg for arg, _, _, _ in extracted_params}
         local_defs = _collect_scope_bindings(node.body, symbol, "function", params)
         local_imports, local_non_imports = _collect_scope_import_state(node.body, params, owner_kind="function")
-        self.scope_stack.append(ScopeFrame("function", node.name, symbol, local_defs, local_imports, local_non_imports))
+        self.scope_stack.append(ScopeFrame("function", node.name, symbol, local_defs, local_imports, set(local_non_imports)))
         self.parameters_stack.append(params)
         for index, (arg, param_kind, has_default, is_receiver) in enumerate(extracted_params):
             param_symbol = f"{symbol}({arg.arg})"
@@ -767,7 +782,7 @@ class AstVisitor(ast.NodeVisitor):
         """
         if self.scope_stack and self.scope_stack[-1].kind == "class":
             frame = self.scope_stack[-1]
-            if head in frame.non_import_bindings or head in frame.local_defs:
+            if head in frame.non_import_bindings:
                 return head, "shadowed-local"
             if head in frame.import_aliases:
                 return frame.import_aliases[head], "imported"
