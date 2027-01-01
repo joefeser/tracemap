@@ -1051,3 +1051,133 @@ def test_fx14b_poetry_lockfile_isolation_sql_directories_split_settings_and_size
     assert any(g.properties.get("gapKind") == "declarative-db-setting-size-limit" for g in _db_gaps(big_facts))
     assert "SECRET_BYTE_" not in (out_big / "facts.ndjson").read_text(encoding="utf-8")
 
+
+def test_fx14b_function_local_and_class_databases_names_do_not_drop_python_ast_facts(tmp_path: Path) -> None:
+    """PR #1063 regression: local/class DATABASES names must not classify application code as DjangoSettings."""
+    repo = _init_repo(
+        tmp_path,
+        "fx14b-local-databases-name",
+        {
+            "pyproject.toml": '[project]\nname = "fastapi-app"\nversion = "1.0.0"\ndependencies = ["fastapi>=0.115"]\n',
+            "app/routes.py": (
+                "from fastapi import FastAPI\n"
+                "app = FastAPI()\n\n"
+                "class LocalSchema:\n"
+                '    DATABASES = ["alpha", "beta"]\n\n'
+                '@app.get("/api/databases")\n'
+                "def list_databases():\n"
+                '    DATABASES = ["orders", "billing"]\n'
+                "    filtered = [DATABASES for DATABASES in DATABASES]\n"
+                "    return filtered\n"
+            ),
+        },
+    )
+
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+
+    inv = next(f for f in facts if f.fact_type == FactTypes.FILE_INVENTORIED and f.evidence.file_path == "app/routes.py")
+    assert inv.properties["kind"] == "PythonSource"
+    assert any(f.fact_type == FactTypes.HTTP_ROUTE_BINDING and f.properties.get("normalizedPathKey") == "/api/databases" for f in facts)
+    assert any(f.fact_type == FactTypes.METHOD_DECLARED and f.contract_element == "list_databases" for f in facts)
+    assert any(f.fact_type == FactTypes.TYPE_DECLARED and f.contract_element == "LocalSchema" for f in facts)
+    assert _db_settings(facts) == []
+    assert _db_gaps(facts) == []
+
+
+def test_fx14b_explicit_import_and_module_rebind_overrides_fail_closed(tmp_path: Path) -> None:
+    """PR #1063 regression: trailing import/alias/def/except/unpacking/global rebindings of DATABASES fail closed."""
+    repo = _init_repo(
+        tmp_path,
+        "fx14b-rebind-overrides",
+        {
+            # 1. Explicit `from ... import DATABASES` override
+            "apps/imp_from/pyproject.toml": '[project]\nname = "imp-from"\nversion = "1.0.0"\n',
+            "apps/imp_from/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "from deployment_settings import DATABASES\n"
+            ),
+            "apps/imp_from/sql/001.sql": "CREATE TABLE t1 (id INT);\n",
+            "apps/imp_from/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 2. Aliased `from ... import PROD_DB as DATABASES` inside conditional branch
+            "apps/imp_alias/pyproject.toml": '[project]\nname = "imp-alias"\nversion = "1.0.0"\n',
+            "apps/imp_alias/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "if PROD:\n"
+                "    from deployment_settings import PROD_DB as DATABASES\n"
+            ),
+            "apps/imp_alias/sql/001.sql": "CREATE TABLE t2 (id INT);\n",
+            "apps/imp_alias/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 3. `import prod_dbs as DATABASES`
+            "apps/imp_mod/pyproject.toml": '[project]\nname = "imp-mod"\nversion = "1.0.0"\n',
+            "apps/imp_mod/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "import prod_dbs as DATABASES\n"
+            ),
+            # 4. Trailing `def DATABASES` rebinding
+            "apps/def_rebind/pyproject.toml": '[project]\nname = "def-rebind"\nversion = "1.0.0"\n',
+            "apps/def_rebind/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def DATABASES():\n"
+                "    return {}\n"
+            ),
+            # 5. Trailing `except Exception as DATABASES` rebinding
+            "apps/except_rebind/pyproject.toml": '[project]\nname = "except-rebind"\nversion = "1.0.0"\n',
+            "apps/except_rebind/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "try:\n"
+                "    load()\n"
+                "except Exception as DATABASES:\n"
+                "    pass\n"
+            ),
+            # 6. Module-level tuple unpacking assignment to DATABASES
+            "apps/tuple_unpack/pyproject.toml": '[project]\nname = "tuple-unpack"\nversion = "1.0.0"\n',
+            "apps/tuple_unpack/settings.py": "DATABASES, OTHER = load_pair()\n",
+            # 7. Nested function mutating module-level DATABASES without local shadowing
+            "apps/nested_mutate/pyproject.toml": '[project]\nname = "nested-mutate"\nversion = "1.0.0"\n',
+            "apps/nested_mutate/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def override_engine():\n"
+                '    DATABASES["default"]["ENGINE"] = "django.db.backends.mysql"\n'
+            ),
+            # 8. Positive control: module-level literal DATABASES alongside unrelated helper with local DATABASES variable
+            "apps/safe_local_helper/pyproject.toml": '[project]\nname = "safe-local"\nversion = "1.0.0"\n',
+            "apps/safe_local_helper/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def format_names():\n"
+                '    DATABASES = ["a", "b"]\n'
+                "    return DATABASES\n"
+            ),
+        },
+    )
+
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    resources = {r.evidence.file_path: r for r in _sql_resources(facts)}
+    gaps_by_module: dict[str, set[str]] = {}
+    for g in _db_gaps(facts):
+        gaps_by_module.setdefault(g.properties["module"], set()).add(g.properties["gapKind"])
+
+    # Only safe_local_helper may emit a DatabaseSettingDeclared fact!
+    settings = _db_settings(facts)
+    assert [s.properties["module"] for s in settings] == ["apps/safe_local_helper"]
+    assert settings[0].properties["providerFamily"] == "postgresql"
+
+    for mod in (
+        "apps/imp_from",
+        "apps/imp_alias",
+        "apps/imp_mod",
+        "apps/def_rebind",
+        "apps/except_rebind",
+        "apps/tuple_unpack",
+        "apps/nested_mutate",
+    ):
+        assert "dynamic-database-setting" in gaps_by_module.get(mod, set()), f"expected dynamic gap for {mod}"
+
+    for sql_path in ("apps/imp_from/sql/001.sql", "apps/imp_alias/sql/001.sql"):
+        res = resources[sql_path]
+        assert res.evidence_tier == EvidenceTiers.TIER4
+        assert res.properties["resolvedProviderFamily"] == "unknown"
+        assert res.properties["resolvedProviderBasis"] == "conflicting-inference"

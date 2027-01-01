@@ -408,32 +408,269 @@ def extract_declarative_database_settings_facts(
 # ---------------------------------------------------------------------------
 
 
-def _ast_touches_databases(tree: ast.Module) -> bool:
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if _target_root_name(target) == "DATABASES":
-                    return True
-        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
-            if _target_root_name(node.target) == "DATABASES":
-                return True
-        elif isinstance(node, ast.Delete):
-            for target in node.targets:
-                if _target_root_name(target) == "DATABASES":
-                    return True
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr in {"update", "setdefault", "pop", "popitem", "clear"}:
-                if _target_root_name(node.func.value) == "DATABASES":
-                    return True
-    return False
+def _iter_module_scope_stmts(stmts: list[ast.stmt]):
+    """Yield statements executing at module scope (descending through control flow, not nested defs)."""
+    for stmt in stmts:
+        yield stmt
+        if isinstance(stmt, ast.If):
+            yield from _iter_module_scope_stmts(stmt.body)
+            yield from _iter_module_scope_stmts(stmt.orelse)
+        elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            yield from _iter_module_scope_stmts(stmt.body)
+            yield from _iter_module_scope_stmts(stmt.orelse)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            yield from _iter_module_scope_stmts(stmt.body)
+        elif isinstance(stmt, (ast.Try, ast.TryStar)):
+            yield from _iter_module_scope_stmts(stmt.body)
+            for handler in stmt.handlers:
+                yield from _iter_module_scope_stmts(handler.body)
+            yield from _iter_module_scope_stmts(stmt.orelse)
+            yield from _iter_module_scope_stmts(stmt.finalbody)
+        elif isinstance(stmt, ast.Match):
+            for case in stmt.cases:
+                yield from _iter_module_scope_stmts(case.body)
 
 
-def _target_root_name(node: ast.AST) -> str | None:
+def _iter_exprs_in_same_scope(node: ast.AST):
+    """Yield AST nodes within the current lexical scope (do not enter nested defs, classes, lambdas, or comprehensions)."""
+    yield node
+    for child in ast.iter_child_nodes(node):
+        if isinstance(
+            child,
+            (
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+                ast.ClassDef,
+                ast.Lambda,
+                ast.ListComp,
+                ast.SetComp,
+                ast.DictComp,
+                ast.GeneratorExp,
+            ),
+        ):
+            continue
+        yield from _iter_exprs_in_same_scope(child)
+
+
+def _iter_module_scope_nodes(stmts: list[ast.stmt]):
+    """Yield all expressions/patterns/handlers executing directly in module scope."""
+    for stmt in _iter_module_scope_stmts(stmts):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in stmt.decorator_list:
+                yield from _iter_exprs_in_same_scope(dec)
+            for default in stmt.args.defaults:
+                yield from _iter_exprs_in_same_scope(default)
+            for default in stmt.args.kw_defaults:
+                if default is not None:
+                    yield from _iter_exprs_in_same_scope(default)
+            continue
+        if isinstance(stmt, ast.ClassDef):
+            for dec in stmt.decorator_list:
+                yield from _iter_exprs_in_same_scope(dec)
+            for base in stmt.bases:
+                yield from _iter_exprs_in_same_scope(base)
+            for kw in stmt.keywords:
+                yield from _iter_exprs_in_same_scope(kw.value)
+            continue
+        if isinstance(stmt, ast.If):
+            yield from _iter_exprs_in_same_scope(stmt.test)
+            continue
+        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+            yield from _iter_exprs_in_same_scope(stmt.target)
+            yield from _iter_exprs_in_same_scope(stmt.iter)
+            continue
+        if isinstance(stmt, ast.While):
+            yield from _iter_exprs_in_same_scope(stmt.test)
+            continue
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            for item in stmt.items:
+                yield from _iter_exprs_in_same_scope(item.context_expr)
+                if item.optional_vars is not None:
+                    yield from _iter_exprs_in_same_scope(item.optional_vars)
+            continue
+        if isinstance(stmt, (ast.Try, ast.TryStar)):
+            for handler in stmt.handlers:
+                yield handler
+                if handler.type is not None:
+                    yield from _iter_exprs_in_same_scope(handler.type)
+            continue
+        if isinstance(stmt, ast.Match):
+            yield from _iter_exprs_in_same_scope(stmt.subject)
+            for case in stmt.cases:
+                yield from _iter_exprs_in_same_scope(case.pattern)
+                if case.guard is not None:
+                    yield from _iter_exprs_in_same_scope(case.guard)
+            continue
+        yield from _iter_exprs_in_same_scope(stmt)
+
+
+def _target_root_names(node: ast.AST) -> set[str]:
+    if isinstance(node, (ast.Tuple, ast.List)):
+        names: set[str] = set()
+        for elt in node.elts:
+            names.update(_target_root_names(elt))
+        return names
+    if isinstance(node, ast.Starred):
+        return _target_root_names(node.value)
     cur: ast.AST = node
     while isinstance(cur, (ast.Subscript, ast.Attribute)):
         cur = cur.value
     if isinstance(cur, ast.Name):
-        return cur.id
+        return {cur.id}
+    return set()
+
+
+def _function_declares_global_databases(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for stmt in _iter_module_scope_stmts(func.body):
+        if isinstance(stmt, ast.Global) and "DATABASES" in stmt.names:
+            return True
+    return False
+
+
+def _function_binds_local_databases(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    if _function_declares_global_databases(func):
+        return False
+    arg_names = {
+        *(a.arg for a in func.args.posonlyargs),
+        *(a.arg for a in func.args.args),
+        *(a.arg for a in func.args.kwonlyargs),
+    }
+    if func.args.vararg is not None:
+        arg_names.add(func.args.vararg.arg)
+    if func.args.kwarg is not None:
+        arg_names.add(func.args.kwarg.arg)
+    if "DATABASES" in arg_names:
+        return True
+    for stmt in _iter_module_scope_stmts(func.body):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.name == "DATABASES":
+            return True
+        if isinstance(stmt, (ast.For, ast.AsyncFor)) and "DATABASES" in _direct_bound_names(stmt.target):
+            return True
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            for item in stmt.items:
+                if item.optional_vars is not None and "DATABASES" in _direct_bound_names(item.optional_vars):
+                    return True
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if bound == "DATABASES":
+                    return True
+        if isinstance(stmt, ast.ImportFrom):
+            for alias in stmt.names:
+                if alias.name != "*" and (alias.asname or alias.name) == "DATABASES":
+                    return True
+    for node in _iter_module_scope_nodes(func.body):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "DATABASES":
+                    return True
+                if isinstance(target, (ast.Tuple, ast.List, ast.Starred)) and "DATABASES" in _direct_bound_names(target):
+                    return True
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            if isinstance(node.target, ast.Name) and node.target.id == "DATABASES":
+                return True
+        elif isinstance(node, ast.ExceptHandler) and node.name == "DATABASES":
+            return True
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name == "DATABASES":
+            return True
+        elif isinstance(node, ast.MatchMapping) and node.rest == "DATABASES":
+            return True
+    return False
+
+
+def _direct_bound_names(node: ast.AST) -> set[str]:
+    if isinstance(node, ast.Name):
+        return {node.id}
+    if isinstance(node, (ast.Tuple, ast.List)):
+        out: set[str] = set()
+        for elt in node.elts:
+            out.update(_direct_bound_names(elt))
+        return out
+    if isinstance(node, ast.Starred):
+        return _direct_bound_names(node.value)
+    return set()
+
+
+def _nested_global_databases_lines(stmts: list[ast.stmt]) -> list[int]:
+    """Find lines inside nested functions/classes that reference or rebind module-level DATABASES."""
+    lines: list[int] = []
+    for stmt in _iter_module_scope_stmts(stmts):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not _function_binds_local_databases(stmt):
+                for node in _iter_module_scope_nodes(stmt.body):
+                    if isinstance(node, ast.Name) and node.id == "DATABASES":
+                        lines.append(getattr(node, "lineno", getattr(stmt, "lineno", 1)))
+            lines.extend(_nested_global_databases_lines(stmt.body))
+        elif isinstance(stmt, ast.ClassDef):
+            class_binds_local = any(
+                (isinstance(n, ast.Assign) and any("DATABASES" in _direct_bound_names(t) for t in n.targets))
+                or (isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and "DATABASES" in _direct_bound_names(n.target))
+                for n in _iter_module_scope_nodes(stmt.body)
+            )
+            if not class_binds_local:
+                for node in _iter_module_scope_nodes(stmt.body):
+                    if isinstance(node, ast.Name) and node.id == "DATABASES":
+                        lines.append(getattr(node, "lineno", getattr(stmt, "lineno", 1)))
+            lines.extend(_nested_global_databases_lines(stmt.body))
+    return lines
+
+
+def _ast_touches_databases(tree: ast.Module) -> bool:
+    """Return True only when module-level code (or explicit `global DATABASES`) binds/mutates DATABASES."""
+    for stmt in _iter_module_scope_stmts(tree.body):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if _function_declares_global_databases(stmt):
+                return True
+        if isinstance(stmt, (ast.For, ast.AsyncFor)) and "DATABASES" in _target_root_names(stmt.target):
+            return True
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            for item in stmt.items:
+                if item.optional_vars is not None and "DATABASES" in _target_root_names(item.optional_vars):
+                    return True
+    for node in _iter_module_scope_nodes(tree.body):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if "DATABASES" in _target_root_names(target):
+                    return True
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            if "DATABASES" in _target_root_names(node.target):
+                return True
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                if "DATABASES" in _target_root_names(target):
+                    return True
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in {"update", "setdefault", "pop", "popitem", "clear"}:
+                if "DATABASES" in _target_root_names(node.func.value):
+                    return True
+    # Also detect `global DATABASES` declared in deeply nested functions.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Global) and "DATABASES" in node.names:
+            return True
+    return False
+
+
+def _find_trailing_databases_override_line(stmts: list[ast.stmt]) -> int | None:
+    """Detect any module-level statement after DATABASES = {...} that can rebind DATABASES."""
+    for stmt in _iter_module_scope_stmts(stmts):
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if bound == "DATABASES":
+                    return getattr(stmt, "lineno", 1)
+        elif isinstance(stmt, ast.ImportFrom):
+            for alias in stmt.names:
+                if alias.name == "*" or (alias.asname or alias.name) == "DATABASES":
+                    return getattr(stmt, "lineno", 1)
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.name == "DATABASES":
+            return getattr(stmt, "lineno", 1)
+    for node in _iter_module_scope_nodes(stmts):
+        if isinstance(node, ast.ExceptHandler) and node.name == "DATABASES":
+            return getattr(node, "lineno", 1)
+        if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name == "DATABASES":
+            return getattr(node, "lineno", 1)
+        if isinstance(node, ast.MatchMapping) and node.rest == "DATABASES":
+            return getattr(node, "lineno", 1)
     return None
 
 
@@ -456,10 +693,11 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
             ),
         )
 
-    all_db_name_nodes = [
-        node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == "DATABASES"
+    module_db_name_nodes = [
+        node for node in _iter_module_scope_nodes(tree.body) if isinstance(node, ast.Name) and node.id == "DATABASES"
     ]
-    if not all_db_name_nodes:
+    nested_global_db_lines = _nested_global_databases_lines(tree.body)
+    if not module_db_name_nodes and not nested_global_db_lines:
         return _DjangoParseResult(parse_error_line=None, entries=(), gaps=())
 
     top_level_assignments: list[tuple[int, ast.stmt, ast.Name, ast.expr]] = []
@@ -473,7 +711,8 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
                 top_level_assignments.append((idx, stmt, stmt.target, stmt.value))
 
     if len(top_level_assignments) == 0:
-        first_line = min(getattr(n, "lineno", 1) for n in all_db_name_nodes)
+        candidate_lines = [getattr(n, "lineno", 1) for n in module_db_name_nodes] + nested_global_db_lines
+        first_line = min(candidate_lines) if candidate_lines else 1
         return _DjangoParseResult(
             parse_error_line=None,
             entries=(),
@@ -523,10 +762,10 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
             ),
         )
 
-    # Any other reference/mutation/escape of DATABASES anywhere in the file fails closed!
-    other_db_nodes = [n for n in all_db_name_nodes if n is not target_node]
-    if other_db_nodes:
-        other_line = min(getattr(n, "lineno", 1) for n in other_db_nodes)
+    # Any other module-scope reference/mutation/escape (or unshadowed nested global access) fails closed!
+    other_db_lines = [getattr(n, "lineno", 1) for n in module_db_name_nodes if n is not target_node] + nested_global_db_lines
+    if other_db_lines:
+        other_line = min(other_db_lines)
         return _DjangoParseResult(
             parse_error_line=None,
             entries=(),
@@ -541,9 +780,10 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
             ),
         )
 
-    # A wildcard import after DATABASES = {...} (e.g. `from .local_settings import *`) can overwrite it.
-    trailing_star_line = _find_trailing_star_import_line(tree.body[stmt_idx + 1 :])
-    if trailing_star_line is not None:
+    # Any trailing module-scope rebinding (wildcard import, explicit DATABASES import/alias,
+    # def/class DATABASES, except/match binding) can overwrite DATABASES -> fail closed!
+    trailing_override_line = _find_trailing_databases_override_line(tree.body[stmt_idx + 1 :])
+    if trailing_override_line is not None:
         return _DjangoParseResult(
             parse_error_line=None,
             entries=(),
@@ -551,9 +791,9 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
                 _ParsedDjangoGap(
                     gap_kind="dynamic-database-setting",
                     configuration_key="django.databases.engine",
-                    start_line=trailing_star_line,
-                    end_line=trailing_star_line,
-                    message="Django settings module performs a wildcard import after DATABASES; overrides cannot be ruled out statically.",
+                    start_line=trailing_override_line,
+                    end_line=trailing_override_line,
+                    message="Django settings module rebinds or imports DATABASES after its declaration; overrides cannot be ruled out statically.",
                 ),
             ),
         )
@@ -755,14 +995,6 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
         )
 
     return _DjangoParseResult(parse_error_line=None, entries=tuple(entries), gaps=tuple(gaps))
-
-
-def _find_trailing_star_import_line(stmts: list[ast.stmt]) -> int | None:
-    for stmt in stmts:
-        for node in ast.walk(stmt):
-            if isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names):
-                return getattr(node, "lineno", 1)
-    return None
 
 
 def _parse_django_settings_item(
