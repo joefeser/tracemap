@@ -107,7 +107,9 @@ public final class BuildFileExtractor {
     }
 
     private static final Pattern XML_ENCODING_DECL = Pattern.compile("<\\?xml\\b[^>]*\\bencoding\\s*=\\s*['\"]([^'\"]+)['\"]");
-    private static final String MAVEN_POM_NS = "http://maven.apache.org/POM/4.0.0";
+    private static final java.util.Set<String> MAVEN_POM_NAMESPACES = java.util.Set.of(
+        "http://maven.apache.org/POM/4.0.0",
+        "http://maven.apache.org/POM/4.1.0");
 
     private static void extractMaven(
         ScanManifest manifest,
@@ -706,7 +708,7 @@ public final class BuildFileExtractor {
             return false;
         }
         String ns = element.getNamespaceURI();
-        return ns == null || ns.isEmpty() || MAVEN_POM_NS.equals(ns);
+        return ns == null || ns.isEmpty() || MAVEN_POM_NAMESPACES.contains(ns);
     }
 
     private static String localTagName(Element element) {

@@ -712,6 +712,24 @@ final class MavenDependencyScopingTest {
             """;
         Files.write(repo.resolve("utf16le-nobom/pom.xml"), utf16LePom.getBytes(java.nio.charset.StandardCharsets.UTF_16LE));
 
+        // Maven 4.1.0 POM namespace must also be recognized.
+        Files.createDirectories(repo.resolve("maven41"));
+        Files.writeString(repo.resolve("maven41/pom.xml"), """
+            <project xmlns="http://maven.apache.org/POM/4.1.0">
+              <modelVersion>4.1.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>maven41-app</artifactId>
+              <version>1.0.0</version>
+              <dependencies>
+                <dependency>
+                  <groupId>org.apache.commons</groupId>
+                  <artifactId>commons-lang3</artifactId>
+                  <version>3.17.0</version>
+                </dependency>
+              </dependencies>
+            </project>
+            """);
+
         // Standalone CR line endings must slice per-dependency snippets instead of hashing the whole POM.
         String crPom = "<project>\r<modelVersion>4.0.0</modelVersion>\r<groupId>com.example</groupId>\r<artifactId>cr-app</artifactId>\r<version>1.0.0</version>\r<dependencies>\r<dependency>\r<groupId>com.example</groupId>\r<artifactId>cr-a</artifactId>\r<version>1.0.0</version>\r</dependency>\r<dependency>\r<groupId>com.example</groupId>\r<artifactId>cr-b</artifactId>\r<version>2.0.0</version>\r</dependency>\r</dependencies>\r</project>\r";
         Files.writeString(repo.resolve("cr-only/pom.xml"), crPom);
@@ -755,6 +773,10 @@ final class MavenDependencyScopingTest {
         assertEquals("com.example:utf16le-dep", utf16LeDep.properties().get("packageName"));
         assertEquals(8, utf16LeDep.evidence().startLine());
         assertEquals(13, utf16LeDep.evidence().endLine());
+
+        assertTrue(packages(result).stream().anyMatch(f ->
+            "maven41/pom.xml".equals(f.evidence().filePath())
+                && "org.apache.commons:commons-lang3".equals(f.properties().get("packageName"))));
 
         List<CodeFact> crDeps = packages(result).stream()
             .filter(f -> "cr-only/pom.xml".equals(f.evidence().filePath()))
