@@ -137,7 +137,7 @@ interface DrizzleOutLink {
 
 export async function extractDeclarativeDatabaseSettingsFacts(
   manifest: ScanManifest,
-  _repoPath: string,
+  repoPath: string,
   inventory: readonly FileInventoryItem[],
   existingFacts: readonly CodeFact[],
   gapCollector?: AnalysisGapCollector
@@ -163,7 +163,7 @@ export async function extractDeclarativeDatabaseSettingsFacts(
   }>();
 
   const ensureModuleState = (scope: ModuleScope) => {
-    const key = scope.modulePath || ".";
+    const key = scope.modulePath || scope.module;
     let state = moduleStates.get(key);
     if (!state) {
       state = {
@@ -177,15 +177,16 @@ export async function extractDeclarativeDatabaseSettingsFacts(
     return state;
   };
 
+  const packageBoundaryCache = new Map<string, boolean>();
   for (const item of prismaItems) {
-    const scope = resolveModuleScope(item.relativePath, packageJsonByPath);
+    const scope = await resolveModuleScope(repoPath, item.relativePath, packageJsonByPath, packageBoundaryCache);
     const state = ensureModuleState(scope);
     await parsePrismaSchema(manifest, item, scope, state, facts, gapCollector);
   }
 
   const drizzleOutLinks: DrizzleOutLink[] = [];
   for (const item of drizzleItems) {
-    const scope = resolveModuleScope(item.relativePath, packageJsonByPath);
+    const scope = await resolveModuleScope(repoPath, item.relativePath, packageJsonByPath, packageBoundaryCache);
     const state = ensureModuleState(scope);
     await parseDrizzleConfig(manifest, item, scope, state, drizzleOutLinks, facts, gapCollector);
   }
@@ -238,7 +239,7 @@ export async function extractDeclarativeDatabaseSettingsFacts(
   };
 
   for (const item of ownershipItems) {
-    await parseOwnershipFile(manifest, item, packageJsonByPath, sqlItems, sqlPathsSet, addClaim, facts, gapCollector);
+    await parseOwnershipFile(manifest, repoPath, item, packageJsonByPath, packageBoundaryCache, sqlItems, sqlPathsSet, addClaim, facts, gapCollector);
   }
 
   for (const link of drizzleOutLinks) {
@@ -251,8 +252,10 @@ export async function extractDeclarativeDatabaseSettingsFacts(
       if (!inOutDirectory) {
         continue;
       }
-      // Keep recursive out-directory matching strictly within the owning package boundary.
-      if (resolveModuleScope(sqlItem.relativePath, packageJsonByPath).modulePath !== link.moduleScope.modulePath) {
+      // Keep recursive out-directory matching strictly within the owning package boundary,
+      // including when a nested sub-package's package.json was excluded from file inventory.
+      const sqlScope = await resolveModuleScope(repoPath, sqlItem.relativePath, packageJsonByPath, packageBoundaryCache);
+      if (sqlScope.modulePath !== link.moduleScope.modulePath) {
         continue;
       }
       addClaim({
@@ -311,13 +314,29 @@ function indexPackageJsonPaths(
   return result;
 }
 
-function resolveModuleScope(relativePath: string, packageJsonByPath: ReadonlyMap<string, ModuleScope>): ModuleScope {
+async function resolveModuleScope(
+  repoPath: string,
+  relativePath: string,
+  packageJsonByPath: ReadonlyMap<string, ModuleScope>,
+  packageBoundaryCache: Map<string, boolean>
+): Promise<ModuleScope> {
+  const resolvedRoot = path.resolve(repoPath);
   let current = posixDirname(relativePath);
   while (true) {
     const candidate = current === "." ? "package.json" : `${current}/package.json`;
     const found = packageJsonByPath.get(candidate);
     if (found) {
       return found;
+    }
+    // If an uninventoried (e.g., excluded) package.json exists at this directory boundary,
+    // fail closed rather than climbing past it to attribute this file to an ancestor package.
+    if (await uninventoriedPackageJsonExists(resolvedRoot, candidate, packageBoundaryCache)) {
+      return {
+        module: current,
+        modulePath: "",
+        packageName: null,
+        scope: "repository"
+      };
     }
     if (current === ".") {
       break;
@@ -330,6 +349,25 @@ function resolveModuleScope(relativePath: string, packageJsonByPath: ReadonlyMap
     packageName: null,
     scope: "repository"
   };
+}
+
+async function uninventoriedPackageJsonExists(
+  resolvedRoot: string,
+  candidateRelativePath: string,
+  cache: Map<string, boolean>
+): Promise<boolean> {
+  const cached = cache.get(candidateRelativePath);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const fullPath = path.resolve(resolvedRoot, candidateRelativePath);
+  if (!fullPath.startsWith(resolvedRoot + path.sep) && fullPath !== resolvedRoot) {
+    cache.set(candidateRelativePath, false);
+    return false;
+  }
+  const exists = await fs.stat(fullPath).then((stat) => stat.isFile()).catch(() => false);
+  cache.set(candidateRelativePath, exists);
+  return exists;
 }
 
 function collectScopedRuntimeDependencyHints(
@@ -1527,15 +1565,17 @@ function isOwnershipFile(relativePath: string): boolean {
 
 async function parseOwnershipFile(
   manifest: ScanManifest,
+  repoPath: string,
   item: FileInventoryItem,
   packageJsonByPath: ReadonlyMap<string, ModuleScope>,
+  packageBoundaryCache: Map<string, boolean>,
   sqlItems: readonly FileInventoryItem[],
   sqlPathsSet: ReadonlySet<string>,
   addClaim: (claim: OwnershipClaim) => void,
   facts: CodeFact[],
   gapCollector?: AnalysisGapCollector
 ): Promise<void> {
-  const scope = resolveModuleScope(item.relativePath, packageJsonByPath);
+  const scope = await resolveModuleScope(repoPath, item.relativePath, packageJsonByPath, packageBoundaryCache);
   const failInvalid = () => {
     facts.push(createDbGap(manifest, {
       filePath: item.relativePath,

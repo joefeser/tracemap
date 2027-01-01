@@ -839,6 +839,21 @@ describe("DeclarativeDatabaseSettings (FX-14a)", () => {
     expect(billingSql?.evidenceTier).toBe("Tier4Unknown");
     expect(billingSql?.properties.ownershipStatus).toBe("unowned");
     expect(billingSql?.properties.resolvedProviderFamily).toBe("unknown");
+
+    // Even when ONLY the nested package.json is excluded via excludeGlobs, root out='.'
+    // must still honor the on-disk package boundary and leave nested SQL unowned!
+    const outExcluded = await tempDir();
+    const excludedResult = await scan({
+      ...scanOptions(repo, outExcluded),
+      excludeGlobs: ["packages/billing/package.json"]
+    });
+    const excludedBillingSql = excludedResult.facts.find((fact) =>
+      fact.factType === FactTypes.SqlResourceDeclared
+      && fact.evidence.filePath === "packages/billing/migrations/001_billing.sql"
+    );
+    expect(excludedBillingSql?.evidenceTier).toBe("Tier4Unknown");
+    expect(excludedBillingSql?.properties.ownershipStatus).toBe("unowned");
+    expect(excludedBillingSql?.properties.resolvedProviderFamily).toBe("unknown");
   });
 
   it("keeps sourceSnapshotDigest, scanId, and fact IDs invariant when only secret credentials change in Prisma or Drizzle configs", async () => {
