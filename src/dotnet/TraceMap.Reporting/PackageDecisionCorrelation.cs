@@ -991,7 +991,7 @@ public static class PackageDecisionCorrelationReporter
     /// </summary>
     private static IReadOnlyList<CombinedFactRow> PackageEvidenceRows(IEnumerable<CombinedFactRow> facts, string sourceIndexId) =>
         facts.Where(fact => fact.SourceIndexId == sourceIndexId)
-            .Where(fact => !IsBuildOutputPackage(fact))
+            .Where(fact => !IsBuildOutputPackage(fact) && !IsNonDirectMavenDeclaration(fact))
             .Select(fact => fact.FactType == FactTypes.PackageReferenced ? fact : ProjectSwiftLockfileEvidence(fact))
             .OfType<CombinedFactRow>()
             .ToArray();
@@ -999,6 +999,12 @@ public static class PackageDecisionCorrelationReporter
     internal static bool IsBuildOutputPackage(CombinedFactRow fact) =>
         fact.FactType == FactTypes.PackageReferenced &&
         PackageDeltaIdentity.IsBuildOutput(fact.Properties);
+
+    internal static bool IsNonDirectMavenDeclaration(CombinedFactRow fact) =>
+        fact.FactType == FactTypes.PackageReferenced
+        && string.Equals(fact.Properties.GetValueOrDefault("packageManager"), "maven", StringComparison.OrdinalIgnoreCase)
+        && fact.Properties.TryGetValue("declarationRole", out var role)
+        && !string.Equals(role, "direct-dependency", StringComparison.Ordinal);
 
     private static CombinedFactRow? ProjectSwiftLockfileEvidence(CombinedFactRow fact)
     {

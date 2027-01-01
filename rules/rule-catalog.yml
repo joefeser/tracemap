@@ -6421,6 +6421,7 @@ rules:
       - The format has no artifact digest and its configuration names do not prove direct versus transitive, so both capabilities are reported as explicit fact and manifest analysis gaps.
       - gradle/verification-metadata.xml is inventoried but not consumed for digests: its per-artifact checksums cannot be correlated to a package-decision record because the record contract does not identify the artifact form (module jar, sources, POM, classifier), so JVM evidence can never prove an exact artifact match from verification metadata.
       - Maven has no standard lockfile; Maven scans emit MavenLockfileUnavailable as both a rule-backed fact and manifest gap, and Maven rows keep declared build-file evidence only.
+      - Maven dependency declarations are separated by POM section (direct dependencies, dependencyManagement, BOM imports, plugin/pluginManagement dependencies, and unverified profiles) with real element line spans; external BOMs are never loaded offline, profile activation is never evaluated, parent inheritance is not guessed, and unresolved coordinate expressions remain explicit Tier3/AnalysisGap evidence.
       - Malformed or unsupported gradle.lockfile rows (including the empty= placeholder notation, unsafe coordinates, and empty or malformed configuration suffixes) emit GradleLockRow gaps and downgrade scan coverage instead of guessing rows.
 
   - id: jvm.config.v1

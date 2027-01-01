@@ -189,7 +189,9 @@ public static class PackageUpgradeImpactReporter
         var unqualified = read.Facts.Where(IsUnqualifiedProjectReference).Select(f => f.SourceIndexId).ToHashSet(StringComparer.Ordinal);
         var packages = read.Facts.Where(fact => fact.FactType == FactTypes.PackageReferenced
                 && !IsUnqualifiedProjectReference(fact)
-                && !PackageDecisionCorrelationReporter.IsBuildOutputPackage(fact) && selectedSourceIds.Contains(fact.SourceIndexId))
+                && !PackageDecisionCorrelationReporter.IsBuildOutputPackage(fact)
+                && !PackageDecisionCorrelationReporter.IsNonDirectMavenDeclaration(fact)
+                && selectedSourceIds.Contains(fact.SourceIndexId))
             .ToDictionary(fact => fact.CombinedFactId, StringComparer.Ordinal);
         var surfaces = CombinedDependencyReporter.BuildSurfaces(packages.Values.ToArray())
             .Where(surface => surface.SurfaceKind == "package-config")
