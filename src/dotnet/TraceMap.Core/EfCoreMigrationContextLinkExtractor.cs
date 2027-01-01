@@ -346,7 +346,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
         // 3b. Inspect IDesignTimeDbContextFactory<T> implementations and standalone DbContextOptionsBuilder<T>
         // usages independently of whether a direct allowlisted provider call exists in the same method/type.
-        var fileGenericBuilderMap = CollectGenericBuilderContextMap(root, model);
+        var (fileGenericBuilderMap, _) = CollectGenericBuilderContextMap(root, model);
         foreach (var typeDecl in root.DescendantNodes().OfType<TypeDeclarationSyntax>().OrderBy(n => n.SpanStart))
         {
             if (model.GetDeclaredSymbol(typeDecl) is not INamedTypeSymbol typeSymbol)
@@ -525,21 +525,20 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
             foreach (var expr in EnumerateCallOperands(call, callSymbol))
             {
-                var genericCtx = TryGetGenericBuilderContext(expr, fileGenericBuilderMap, model);
-                if (genericCtx is null)
-                    continue;
-
-                var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
-                if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, call.SpanStart)))
+                foreach (var genericCtx in CollectGenericBuilderContexts(expr, fileGenericBuilderMap, model))
                 {
-                    gaps.Add(CreateSemanticGap(
-                        projectPath,
-                        filePath,
-                        call,
-                        RuleIds.DatabaseEfCoreProviderConfig,
-                        callSymbol is null ? "SemanticBindingUnavailable" : "ProviderConfigurationWrapperUnavailable",
-                        contextSymbolId: ctxId,
-                        extra: callSymbol is null ? null : ("reason", "options-builder-passed-to-helper")));
+                    var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
+                    if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, call.SpanStart)))
+                    {
+                        gaps.Add(CreateSemanticGap(
+                            projectPath,
+                            filePath,
+                            call,
+                            RuleIds.DatabaseEfCoreProviderConfig,
+                            callSymbol is null ? "SemanticBindingUnavailable" : "ProviderConfigurationWrapperUnavailable",
+                            contextSymbolId: ctxId,
+                            extra: callSymbol is null ? null : ("reason", "options-builder-passed-to-helper")));
+                    }
                 }
             }
         }
@@ -554,29 +553,28 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
             foreach (var arg in creation.ArgumentList.Arguments)
             {
-                var genericCtx = TryGetGenericBuilderContext(arg.Expression, fileGenericBuilderMap, model);
-                if (genericCtx is null)
-                    continue;
-
-                var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
-                if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, creation.SpanStart)))
+                foreach (var genericCtx in CollectGenericBuilderContexts(arg.Expression, fileGenericBuilderMap, model))
                 {
-                    gaps.Add(CreateSemanticGap(
-                        projectPath,
-                        filePath,
-                        creation,
-                        RuleIds.DatabaseEfCoreProviderConfig,
-                        ctorSymbol is null ? "SemanticBindingUnavailable" : "ProviderConfigurationWrapperUnavailable",
-                        contextSymbolId: ctxId,
-                        extra: ctorSymbol is null ? null : ("reason", "options-builder-passed-to-helper")));
+                    var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
+                    if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, creation.SpanStart)))
+                    {
+                        gaps.Add(CreateSemanticGap(
+                            projectPath,
+                            filePath,
+                            creation,
+                            RuleIds.DatabaseEfCoreProviderConfig,
+                            ctorSymbol is null ? "SemanticBindingUnavailable" : "ProviderConfigurationWrapperUnavailable",
+                            contextSymbolId: ctxId,
+                            extra: ctorSymbol is null ? null : ("reason", "options-builder-passed-to-helper")));
+                    }
                 }
             }
         }
 
         foreach (var assign in root.DescendantNodes().OfType<AssignmentExpressionSyntax>().OrderBy(n => n.SpanStart))
         {
-            var genericCtx = TryGetGenericBuilderContext(assign.Right, fileGenericBuilderMap, model);
-            if (genericCtx is null)
+            var genericContexts = CollectGenericBuilderContexts(assign.Right, fileGenericBuilderMap, model);
+            if (genericContexts.Count == 0)
                 continue;
 
             var enclosingScope = (SyntaxNode?)assign.Ancestors().OfType<AnonymousFunctionExpressionSyntax>().FirstOrDefault()
@@ -586,17 +584,20 @@ public static partial class EfCoreMigrationContextLinkExtractor
             if (lhsSymbol is not null && IsDeclaredInsideScope(lhsSymbol, enclosingScope))
                 continue;
 
-            var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
-            if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, assign.SpanStart)))
+            foreach (var genericCtx in genericContexts)
             {
-                gaps.Add(CreateSemanticGap(
-                    projectPath,
-                    filePath,
-                    assign,
-                    RuleIds.DatabaseEfCoreProviderConfig,
-                    "ProviderConfigurationWrapperUnavailable",
-                    contextSymbolId: ctxId,
-                    extra: ("reason", "options-builder-escaped-via-assignment")));
+                var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
+                if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, assign.SpanStart)))
+                {
+                    gaps.Add(CreateSemanticGap(
+                        projectPath,
+                        filePath,
+                        assign,
+                        RuleIds.DatabaseEfCoreProviderConfig,
+                        "ProviderConfigurationWrapperUnavailable",
+                        contextSymbolId: ctxId,
+                        extra: ("reason", "options-builder-escaped-via-assignment")));
+                }
             }
         }
 
@@ -615,8 +616,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
             if (targetMethod is null)
             {
                 // Unresolved call inside a recognizable EF Core configuration scope emits a bounded gap.
-                var unresolvedScope = TryResolveContextFromEnclosingScope(invocation, model);
-                if (unresolvedScope is not null)
+                foreach (var unresolvedScope in TryResolveContextsFromEnclosingScope(invocation, fileGenericBuilderMap, model))
                 {
                     gaps.Add(CreateSemanticGap(
                         projectPath,
@@ -624,7 +624,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                         invocation,
                         RuleIds.DatabaseEfCoreProviderConfig,
                         "SemanticBindingUnavailable",
-                        contextSymbolId: CSharpSymbolIdentityProvider.TryCreate(unresolvedScope.Value.Context)?.SymbolId));
+                        contextSymbolId: CSharpSymbolIdentityProvider.TryCreate(unresolvedScope.Context)?.SymbolId));
                 }
                 continue;
             }
@@ -640,102 +640,121 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 continue;
 
             var receiverExpression = GetExtensionReceiverExpression(invocation, targetMethod);
-            var resolvedBinding = ResolveContextBinding(invocation, receiverExpression, model);
-            var boundContextId = resolvedBinding is null
-                ? null
-                : CSharpSymbolIdentityProvider.TryCreate(resolvedBinding.Value.Context)?.SymbolId;
+            var resolvedBindings = ResolveContextBindings(invocation, receiverExpression, model);
 
             var spec = MatchAllowlistedProviderExtension(originalMethod);
             if (spec is null)
             {
                 // Lookalike or unsigned extension method defined on real DbContextOptionsBuilder!
-                gaps.Add(CreateSemanticGap(
-                    projectPath,
-                    filePath,
-                    invocation,
-                    RuleIds.DatabaseEfCoreProviderConfig,
-                    "UntrustedProviderExtensionMethod",
-                    contextSymbolId: boundContextId,
-                    extra: ("providerMethodName", methodName)));
+                if (resolvedBindings.Count == 0)
+                {
+                    gaps.Add(CreateSemanticGap(
+                        projectPath,
+                        filePath,
+                        invocation,
+                        RuleIds.DatabaseEfCoreProviderConfig,
+                        "UntrustedProviderExtensionMethod",
+                        contextSymbolId: null,
+                        extra: ("providerMethodName", methodName)));
+                }
+                else
+                {
+                    foreach (var binding in resolvedBindings)
+                    {
+                        gaps.Add(CreateSemanticGap(
+                            projectPath,
+                            filePath,
+                            invocation,
+                            RuleIds.DatabaseEfCoreProviderConfig,
+                            "UntrustedProviderExtensionMethod",
+                            contextSymbolId: CSharpSymbolIdentityProvider.TryCreate(binding.Context)?.SymbolId,
+                            extra: ("providerMethodName", methodName)));
+                    }
+                }
                 continue;
             }
 
             // If no concrete DbContext can be bound (e.g. inside an untyped helper method accepting DbContextOptionsBuilder),
             // do NOT fabricate a context binding. Callers passing options into that helper emit ProviderConfigurationWrapperUnavailable.
-            if (resolvedBinding is null || boundContextId is null)
+            if (resolvedBindings.Count == 0)
                 continue;
-
-            var (contextSymbol, configKind, configSurface, enclosingScopeNode, uncertainReceiver) = resolvedBinding.Value;
-
-            // Extract MigrationsAssembly(...) from provider options lambda (strictly constant strings on trusted RelationalDbContextOptionsBuilder).
-            var (migAssemblyStatus, migAssemblyValue) = ExtractMigrationsAssembly(
-                projectPath,
-                filePath,
-                invocation,
-                targetMethod,
-                originalMethod.ContainingAssembly,
-                conditionalRanges,
-                model,
-                boundContextId,
-                gaps);
-
-            // Detect #if / #elif / #else conditional compilation around this call or in sibling disabled text.
-            var insideConditionalDirective = IsInsideSpan(invocation.SpanStart, conditionalRanges);
-            var disabledProviders = enclosingScopeNode is not null
-                ? FindProvidersInDisabledText(enclosingScopeNode)
-                : new SortedSet<string>(StringComparer.Ordinal);
-            var conditionallyCompiled = insideConditionalDirective || disabledProviders.Count > 0;
-            var runtimeConditioned = uncertainReceiver
-                || (enclosingScopeNode is not null && IsConditionallyOrDeferredExecuted(invocation, enclosingScopeNode));
 
             var receiverTypeDisplay = receiverExpression is not null
                 && model.GetTypeInfo(receiverExpression).Type is { } concreteReceiverType
                     ? concreteReceiverType.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat)
                     : receiverParamType.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat);
 
-            var props = new SortedDictionary<string, string>(StringComparer.Ordinal)
+            foreach (var (contextSymbol, configKind, configSurface, enclosingScopeNode, uncertainReceiver) in resolvedBindings)
             {
-                ["bindingMode"] = "semantic",
-                ["conditionallyCompiled"] = conditionallyCompiled ? "true" : "false",
-                ["configurationKind"] = configKind,
-                ["configurationSurface"] = configSurface,
-                ["contextAssemblyIdentity"] = FrameworkMigrationEvidenceExtractor.AssemblyIdentity(contextSymbol.ContainingAssembly),
-                ["contextAssemblyName"] = contextSymbol.ContainingAssembly?.Identity.Name ?? "unknown",
-                ["contextTypeName"] = contextSymbol.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat),
-                ["contextTypeSymbolId"] = boundContextId,
-                ["coverageLabel"] = "bounded-static-efcore-provider",
-                ["frameworkFamily"] = "ef-core",
-                ["limitations"] = ProviderConfigLimitations,
-                ["migrationsAssemblyStatus"] = migAssemblyStatus,
-                ["providerAssemblyIdentity"] = FrameworkMigrationEvidenceExtractor.AssemblyIdentity(originalMethod.ContainingAssembly),
-                ["providerFamily"] = spec.ProviderFamily,
-                ["providerMethodName"] = spec.MethodName,
-                ["providerReceiverType"] = receiverTypeDisplay,
-                ["runtimeUseProven"] = "false"
-            };
-            if (runtimeConditioned)
-            {
-                props["runtimeConditioned"] = "true";
-            }
-            if (!string.IsNullOrWhiteSpace(migAssemblyValue))
-            {
-                props["migrationsAssembly"] = migAssemblyValue;
-            }
-            if (disabledProviders.Count > 0)
-            {
-                props["disabledBranchProviders"] = string.Join(',', disabledProviders);
-            }
+                var boundContextId = CSharpSymbolIdentityProvider.TryCreate(contextSymbol)?.SymbolId;
+                if (boundContextId is null)
+                    continue;
 
-            facts.Add(new SemanticFactCandidate(
-                FactTypes.EfCoreProviderConfigured,
-                RuleIds.DatabaseEfCoreProviderConfig,
-                EvidenceTiers.Tier1Semantic,
-                Evidence(filePath, invocation, syntaxFallback: false),
-                projectPath,
-                SourceSymbol: contextSymbol.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat),
-                TargetSymbol: originalMethod.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat),
-                ContractElement: spec.ProviderFamily,
-                Properties: props));
+                // Extract MigrationsAssembly(...) from provider options lambda (strictly constant strings on trusted RelationalDbContextOptionsBuilder).
+                var (migAssemblyStatus, migAssemblyValue) = ExtractMigrationsAssembly(
+                    projectPath,
+                    filePath,
+                    invocation,
+                    targetMethod,
+                    originalMethod.ContainingAssembly,
+                    conditionalRanges,
+                    model,
+                    boundContextId,
+                    gaps);
+
+                // Detect #if / #elif / #else conditional compilation around this call or in sibling disabled text.
+                var insideConditionalDirective = IsInsideSpan(invocation.SpanStart, conditionalRanges);
+                var disabledProviders = enclosingScopeNode is not null
+                    ? FindProvidersInDisabledText(enclosingScopeNode)
+                    : new SortedSet<string>(StringComparer.Ordinal);
+                var conditionallyCompiled = insideConditionalDirective || disabledProviders.Count > 0;
+                var runtimeConditioned = uncertainReceiver
+                    || (enclosingScopeNode is not null && IsConditionallyOrDeferredExecuted(invocation, enclosingScopeNode));
+
+                var props = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["bindingMode"] = "semantic",
+                    ["conditionallyCompiled"] = conditionallyCompiled ? "true" : "false",
+                    ["configurationKind"] = configKind,
+                    ["configurationSurface"] = configSurface,
+                    ["contextAssemblyIdentity"] = FrameworkMigrationEvidenceExtractor.AssemblyIdentity(contextSymbol.ContainingAssembly),
+                    ["contextAssemblyName"] = contextSymbol.ContainingAssembly?.Identity.Name ?? "unknown",
+                    ["contextTypeName"] = contextSymbol.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat),
+                    ["contextTypeSymbolId"] = boundContextId,
+                    ["coverageLabel"] = "bounded-static-efcore-provider",
+                    ["frameworkFamily"] = "ef-core",
+                    ["limitations"] = ProviderConfigLimitations,
+                    ["migrationsAssemblyStatus"] = migAssemblyStatus,
+                    ["providerAssemblyIdentity"] = FrameworkMigrationEvidenceExtractor.AssemblyIdentity(originalMethod.ContainingAssembly),
+                    ["providerFamily"] = spec.ProviderFamily,
+                    ["providerMethodName"] = spec.MethodName,
+                    ["providerReceiverType"] = receiverTypeDisplay,
+                    ["runtimeUseProven"] = "false"
+                };
+                if (runtimeConditioned)
+                {
+                    props["runtimeConditioned"] = "true";
+                }
+                if (!string.IsNullOrWhiteSpace(migAssemblyValue))
+                {
+                    props["migrationsAssembly"] = migAssemblyValue;
+                }
+                if (disabledProviders.Count > 0)
+                {
+                    props["disabledBranchProviders"] = string.Join(',', disabledProviders);
+                }
+
+                facts.Add(new SemanticFactCandidate(
+                    FactTypes.EfCoreProviderConfigured,
+                    RuleIds.DatabaseEfCoreProviderConfig,
+                    EvidenceTiers.Tier1Semantic,
+                    Evidence(filePath, invocation, syntaxFallback: false),
+                    projectPath,
+                    SourceSymbol: contextSymbol.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat),
+                    TargetSymbol: originalMethod.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat),
+                    ContractElement: spec.ProviderFamily,
+                    Properties: props));
+            }
         }
     }
 
@@ -2382,18 +2401,29 @@ public static partial class EfCoreMigrationContextLinkExtractor
         return tracked;
     }
 
-    private static Dictionary<ISymbol, INamedTypeSymbol> CollectGenericBuilderContextMap(
-        SyntaxNode scopeNode,
-        SemanticModel model)
+    private static (Dictionary<ISymbol, HashSet<INamedTypeSymbol>> ContextsBySymbol, HashSet<ISymbol> UncertainSymbols)
+        CollectGenericBuilderContextMap(SyntaxNode scopeNode, SemanticModel model)
     {
-        var map = new Dictionary<ISymbol, INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        var map = new Dictionary<ISymbol, HashSet<INamedTypeSymbol>>(SymbolEqualityComparer.Default);
+        var uncertain = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+
+        static bool AddContext(Dictionary<ISymbol, HashSet<INamedTypeSymbol>> dict, ISymbol sym, INamedTypeSymbol ctx)
+        {
+            if (!dict.TryGetValue(sym, out var set))
+            {
+                set = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+                dict[sym] = set;
+            }
+            return set.Add(ctx);
+        }
+
         foreach (var paramSyntax in scopeNode.DescendantNodesAndSelf().OfType<ParameterSyntax>())
         {
             if (model.GetDeclaredSymbol(paramSyntax) is IParameterSymbol paramSym
                 && IsTrustedDbContextOptionsBuilder(paramSym.Type, out var ctx)
                 && ctx is not null)
             {
-                map[paramSym] = ctx;
+                AddContext(map, paramSym, ctx);
             }
         }
 
@@ -2404,7 +2434,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 && IsTrustedDbContextOptionsBuilder(localSym.Type, out var ctx)
                 && ctx is not null)
             {
-                map[localSym] = ctx;
+                AddContext(map, localSym, ctx);
             }
         }
 
@@ -2416,11 +2446,53 @@ public static partial class EfCoreMigrationContextLinkExtractor
             {
                 if (decl.Initializer is null)
                     continue;
-                if (model.GetDeclaredSymbol(decl) is ILocalSymbol localSym
-                    && !map.ContainsKey(localSym)
-                    && TryGetGenericBuilderContext(decl.Initializer.Value, map, model) is { } ctx)
+                if (model.GetDeclaredSymbol(decl) is ILocalSymbol localSym)
                 {
-                    map[localSym] = ctx;
+                    foreach (var ctx in CollectGenericBuilderContexts(decl.Initializer.Value, map, model))
+                    {
+                        if (AddContext(map, localSym, ctx))
+                            changed = true;
+                    }
+                }
+            }
+
+            foreach (var assign in assignments)
+            {
+                if (model.GetSymbolInfo(assign.Left).Symbol is (ILocalSymbol or IParameterSymbol) and var lhsSym)
+                {
+                    foreach (var ctx in CollectGenericBuilderContexts(assign.Right, map, model))
+                    {
+                        if (AddContext(map, lhsSym, ctx))
+                            changed = true;
+                    }
+                }
+            }
+
+            if (!changed)
+                break;
+        }
+
+        // Mark symbols uncertain if they collect multiple contexts, or if any initializer/assignment
+        // can flow an untyped/conditional/uncertain builder value into them.
+        foreach (var (sym, ctxSet) in map)
+        {
+            if (ctxSet.Count > 1)
+                uncertain.Add(sym);
+        }
+
+        for (var pass = 0; pass < 4; pass++)
+        {
+            var changed = false;
+            foreach (var decl in declarators)
+            {
+                if (decl.Initializer is null)
+                    continue;
+                if (model.GetDeclaredSymbol(decl) is ILocalSymbol localSym
+                    && map.ContainsKey(localSym)
+                    && !uncertain.Contains(localSym)
+                    && IsUncertainGenericBuilderRhs(decl.Initializer.Value, map, uncertain, model))
+                {
+                    uncertain.Add(localSym);
                     changed = true;
                 }
             }
@@ -2428,10 +2500,11 @@ public static partial class EfCoreMigrationContextLinkExtractor
             foreach (var assign in assignments)
             {
                 if (model.GetSymbolInfo(assign.Left).Symbol is (ILocalSymbol or IParameterSymbol) and var lhsSym
-                    && !map.ContainsKey(lhsSym)
-                    && TryGetGenericBuilderContext(assign.Right, map, model) is { } ctx)
+                    && map.ContainsKey(lhsSym)
+                    && !uncertain.Contains(lhsSym)
+                    && IsUncertainGenericBuilderRhs(assign.Right, map, uncertain, model))
                 {
-                    map[lhsSym] = ctx;
+                    uncertain.Add(lhsSym);
                     changed = true;
                 }
             }
@@ -2440,74 +2513,125 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 break;
         }
 
-        return map;
+        return (map, uncertain);
     }
 
-    private static INamedTypeSymbol? TryGetGenericBuilderContext(
+    private static bool IsUncertainGenericBuilderRhs(
+        ExpressionSyntax rhs,
+        Dictionary<ISymbol, HashSet<INamedTypeSymbol>> map,
+        HashSet<ISymbol> uncertain,
+        SemanticModel model)
+    {
+        var unwrapped = UnwrapExpression(rhs, t => IsTrustedDbContextOptionsBuilder(t, out _), model);
+        if (unwrapped is ConditionalExpressionSyntax or SwitchExpressionSyntax
+            || (unwrapped is BinaryExpressionSyntax bin && bin.IsKind(SyntaxKind.CoalesceExpression)))
+        {
+            return true;
+        }
+
+        var rhsContexts = CollectGenericBuilderContexts(rhs, map, model);
+        if (rhsContexts.Count != 1)
+            return true;
+
+        if (unwrapped is not null
+            && model.GetSymbolInfo(unwrapped).Symbol is { } rhsSym
+            && uncertain.Contains(rhsSym))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static IReadOnlyList<INamedTypeSymbol> CollectGenericBuilderContexts(
         ExpressionSyntax? expr,
-        Dictionary<ISymbol, INamedTypeSymbol> map,
+        Dictionary<ISymbol, HashSet<INamedTypeSymbol>> map,
+        SemanticModel model)
+    {
+        var results = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        CollectGenericBuilderContextsCore(expr, map, model, results, 0);
+        if (results.Count <= 1)
+            return results.ToArray();
+        return results
+            .OrderBy(c => CSharpSymbolIdentityProvider.TryCreate(c)?.SymbolId ?? c.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat), StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private static void CollectGenericBuilderContextsCore(
+        ExpressionSyntax? expr,
+        Dictionary<ISymbol, HashSet<INamedTypeSymbol>> map,
         SemanticModel model,
-        int depth = 0)
+        HashSet<INamedTypeSymbol> results,
+        int depth)
     {
         if (expr is null || depth > 12)
-            return null;
+            return;
 
         if (model.GetTypeInfo(expr).Type is { } exprType
             && IsTrustedDbContextOptionsBuilder(exprType, out var directCtx)
             && directCtx is not null)
         {
-            return directCtx;
+            results.Add(directCtx);
         }
 
         var unwrapped = UnwrapExpression(expr, t => IsTrustedDbContextOptionsBuilder(t, out _), model);
         if (unwrapped is null)
-            return null;
+            return;
 
         if (!ReferenceEquals(unwrapped, expr)
             && model.GetTypeInfo(unwrapped).Type is { } unwrappedType
             && IsTrustedDbContextOptionsBuilder(unwrappedType, out var unwrappedCtx)
             && unwrappedCtx is not null)
         {
-            return unwrappedCtx;
+            results.Add(unwrappedCtx);
         }
 
-        if (model.GetSymbolInfo(unwrapped).Symbol is { } sym && map.TryGetValue(sym, out var mappedCtx))
+        if (model.GetSymbolInfo(unwrapped).Symbol is { } sym && map.TryGetValue(sym, out var mappedSet))
         {
-            return mappedCtx;
+            foreach (var mappedCtx in mappedSet)
+                results.Add(mappedCtx);
         }
 
-        return unwrapped switch
+        switch (unwrapped)
         {
-            ConditionalExpressionSyntax cond =>
-                TryGetGenericBuilderContext(cond.WhenTrue, map, model, depth + 1)
-                ?? TryGetGenericBuilderContext(cond.WhenFalse, map, model, depth + 1),
-            BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.CoalesceExpression) =>
-                TryGetGenericBuilderContext(bin.Left, map, model, depth + 1)
-                ?? TryGetGenericBuilderContext(bin.Right, map, model, depth + 1),
-            SwitchExpressionSyntax sw => sw.Arms
-                .Select(a => TryGetGenericBuilderContext(a.Expression, map, model, depth + 1))
-                .FirstOrDefault(c => c is not null),
-            AssignmentExpressionSyntax assign =>
-                TryGetGenericBuilderContext(assign.Right, map, model, depth + 1),
-            InitializerExpressionSyntax init => init.Expressions
-                .Select(e => TryGetGenericBuilderContext(e, map, model, depth + 1))
-                .FirstOrDefault(c => c is not null),
-            ArrayCreationExpressionSyntax arr when arr.Initializer is not null =>
-                TryGetGenericBuilderContext(arr.Initializer, map, model, depth + 1),
-            ImplicitArrayCreationExpressionSyntax impArr =>
-                TryGetGenericBuilderContext(impArr.Initializer, map, model, depth + 1),
-            CollectionExpressionSyntax col => col.Elements
-                .OfType<ExpressionElementSyntax>()
-                .Select(e => TryGetGenericBuilderContext(e.Expression, map, model, depth + 1))
-                .FirstOrDefault(c => c is not null),
-            TupleExpressionSyntax tuple => tuple.Arguments
-                .Select(a => TryGetGenericBuilderContext(a.Expression, map, model, depth + 1))
-                .FirstOrDefault(c => c is not null),
-            AnonymousObjectCreationExpressionSyntax anon => anon.Initializers
-                .Select(i => TryGetGenericBuilderContext(i.Expression, map, model, depth + 1))
-                .FirstOrDefault(c => c is not null),
-            _ => null
-        };
+            case ConditionalExpressionSyntax cond:
+                CollectGenericBuilderContextsCore(cond.WhenTrue, map, model, results, depth + 1);
+                CollectGenericBuilderContextsCore(cond.WhenFalse, map, model, results, depth + 1);
+                break;
+            case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.CoalesceExpression):
+                CollectGenericBuilderContextsCore(bin.Left, map, model, results, depth + 1);
+                CollectGenericBuilderContextsCore(bin.Right, map, model, results, depth + 1);
+                break;
+            case SwitchExpressionSyntax sw:
+                foreach (var arm in sw.Arms)
+                    CollectGenericBuilderContextsCore(arm.Expression, map, model, results, depth + 1);
+                break;
+            case AssignmentExpressionSyntax assign:
+                CollectGenericBuilderContextsCore(assign.Right, map, model, results, depth + 1);
+                break;
+            case InitializerExpressionSyntax init:
+                foreach (var e in init.Expressions)
+                    CollectGenericBuilderContextsCore(e, map, model, results, depth + 1);
+                break;
+            case ArrayCreationExpressionSyntax arr when arr.Initializer is not null:
+                CollectGenericBuilderContextsCore(arr.Initializer, map, model, results, depth + 1);
+                break;
+            case ImplicitArrayCreationExpressionSyntax impArr:
+                CollectGenericBuilderContextsCore(impArr.Initializer, map, model, results, depth + 1);
+                break;
+            case CollectionExpressionSyntax col:
+                foreach (var elem in col.Elements.OfType<ExpressionElementSyntax>())
+                    CollectGenericBuilderContextsCore(elem.Expression, map, model, results, depth + 1);
+                break;
+            case TupleExpressionSyntax tuple:
+                foreach (var arg in tuple.Arguments)
+                    CollectGenericBuilderContextsCore(arg.Expression, map, model, results, depth + 1);
+                break;
+            case AnonymousObjectCreationExpressionSyntax anon:
+                foreach (var init in anon.Initializers)
+                    CollectGenericBuilderContextsCore(init.Expression, map, model, results, depth + 1);
+                break;
+        }
     }
 
     private static bool ExpressionReferencesTrackedBuilder(
@@ -2651,12 +2775,12 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
     private static IReadOnlyList<INamedTypeSymbol> ResolveTargetContextsForOperand(
         ExpressionSyntax expr,
-        Dictionary<ISymbol, INamedTypeSymbol> genericContextMap,
+        Dictionary<ISymbol, HashSet<INamedTypeSymbol>> genericContextMap,
         IReadOnlyList<INamedTypeSymbol> factoryContexts,
         SemanticModel model)
     {
-        var genericCtx = TryGetGenericBuilderContext(expr, genericContextMap, model);
-        return genericCtx is not null ? [genericCtx] : factoryContexts;
+        var genericContexts = CollectGenericBuilderContexts(expr, genericContextMap, model);
+        return genericContexts.Count > 0 ? genericContexts : factoryContexts;
     }
 
     private static bool IsDeclaredInsideScope(ISymbol symbol, SyntaxNode scopeNode)
@@ -2702,8 +2826,8 @@ public static partial class EfCoreMigrationContextLinkExtractor
         return null;
     }
 
-    private static (INamedTypeSymbol Context, string ConfigKind, string ConfigSurface, SyntaxNode? ScopeNode, bool UncertainReceiver)?
-        ResolveContextBinding(
+    private static IReadOnlyList<(INamedTypeSymbol Context, string ConfigKind, string ConfigSurface, SyntaxNode? ScopeNode, bool UncertainReceiver)>
+        ResolveContextBindings(
             InvocationExpressionSyntax invocation,
             ExpressionSyntax? receiverExpression,
             SemanticModel model)
@@ -2720,9 +2844,9 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 && model.GetDeclaredSymbol(enclosingType) is INamedTypeSymbol typeSymbol
                 && ImplementsDesignTimeFactoryFor(typeSymbol, genericContext))
             {
-                return (genericContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethod ?? enclosingType, false);
+                return [(genericContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethod ?? enclosingType, false)];
             }
-            return (genericContext, "options-builder-generic", "runtime", (SyntaxNode?)enclosingMethod ?? invocation, false);
+            return [(genericContext, "options-builder-generic", "runtime", (SyntaxNode?)enclosingMethod ?? invocation, false)];
         }
 
         // 2. Walk back along trusted fluent/cast/parenthesized DbContextOptionsBuilder chain to root expression.
@@ -2753,7 +2877,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     model);
                 if (rootSymbol is not null && provenOptions.Contains(rootSymbol))
                 {
-                    return (diContext, diKind, "runtime", enclosingLambda, false);
+                    return [(diContext, diKind, "runtime", enclosingLambda, false)];
                 }
 
                 var mayOptions = CollectSeededMayAliases(
@@ -2767,7 +2891,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     t => IsTrustedDbContextOptionsBuilder(t, out _),
                     model))
                 {
-                    return (diContext, diKind, "runtime", enclosingLambda, true);
+                    return [(diContext, diKind, "runtime", enclosingLambda, true)];
                 }
             }
         }
@@ -2791,7 +2915,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     model);
                 if (rootSymbol is not null && provenOptions.Contains(rootSymbol))
                 {
-                    return (onConfiguringContext, "on-configuring", "runtime", enclosingMethodNode, false);
+                    return [(onConfiguringContext, "on-configuring", "runtime", enclosingMethodNode, false)];
                 }
 
                 var mayOptions = CollectSeededMayAliases(
@@ -2805,73 +2929,92 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     t => IsTrustedDbContextOptionsBuilder(t, out _),
                     model))
                 {
-                    return (onConfiguringContext, "on-configuring", "runtime", enclosingMethodNode, true);
+                    return [(onConfiguringContext, "on-configuring", "runtime", enclosingMethodNode, true)];
                 }
             }
         }
 
-        // 2c. Generic DbContextOptionsBuilder<TContext> local or alias, or untyped local inside single-context IDesignTimeDbContextFactory<T>.
+        // 2c. Generic DbContextOptionsBuilder<TContext> local, multi-context alias/ternary, or untyped local in IDesignTimeDbContextFactory<T>.
+        var enclosingTypeNode = invocation.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
+        if (enclosingMethodNode is not null && receiverExpression is not null)
+        {
+            var (methodGenericMap, uncertainSymbols) = CollectGenericBuilderContextMap(enclosingMethodNode, model);
+            var aliasedGenericContexts = CollectGenericBuilderContexts(receiverExpression, methodGenericMap, model);
+            if (aliasedGenericContexts.Count > 0)
+            {
+                var isUncertain = aliasedGenericContexts.Count > 1
+                    || (rootSymbol is not null && uncertainSymbols.Contains(rootSymbol))
+                    || rootExpr is ConditionalExpressionSyntax or SwitchExpressionSyntax
+                    || (rootExpr is BinaryExpressionSyntax bin && bin.IsKind(SyntaxKind.CoalesceExpression));
+
+                var results = new List<(INamedTypeSymbol, string, string, SyntaxNode?, bool)>(aliasedGenericContexts.Count);
+                var enclosingTypeSym = enclosingTypeNode is not null
+                    ? model.GetDeclaredSymbol(enclosingTypeNode) as INamedTypeSymbol
+                    : null;
+                foreach (var ctx in aliasedGenericContexts)
+                {
+                    if (enclosingTypeSym is not null && ImplementsDesignTimeFactoryFor(enclosingTypeSym, ctx))
+                    {
+                        results.Add((ctx, "design-time-factory", "design-time", enclosingMethodNode, isUncertain));
+                    }
+                    else
+                    {
+                        results.Add((ctx, "options-builder-generic", "runtime", enclosingMethodNode, isUncertain));
+                    }
+                }
+                return results;
+            }
+        }
+
         if (rootSymbol is ILocalSymbol local)
         {
-            var enclosingType = invocation.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
             if (IsTrustedDbContextOptionsBuilder(local.Type, out var localContext) && localContext is not null)
             {
-                if (enclosingType is not null
-                    && model.GetDeclaredSymbol(enclosingType) is INamedTypeSymbol typeSymbol
+                if (enclosingTypeNode is not null
+                    && model.GetDeclaredSymbol(enclosingTypeNode) is INamedTypeSymbol typeSymbol
                     && ImplementsDesignTimeFactoryFor(typeSymbol, localContext))
                 {
-                    return (localContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethodNode ?? enclosingType, false);
+                    return [(localContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethodNode ?? enclosingTypeNode, false)];
                 }
-                return (localContext, "options-builder-generic", "runtime", (SyntaxNode?)enclosingMethodNode ?? invocation, false);
+                return [(localContext, "options-builder-generic", "runtime", (SyntaxNode?)enclosingMethodNode ?? invocation, false)];
             }
 
-            if (enclosingMethodNode is not null)
-            {
-                var methodGenericMap = CollectGenericBuilderContextMap(enclosingMethodNode, model);
-                if (methodGenericMap.TryGetValue(local, out var aliasedGenericContext))
-                {
-                    if (enclosingType is not null
-                        && model.GetDeclaredSymbol(enclosingType) is INamedTypeSymbol typeSymbol
-                        && ImplementsDesignTimeFactoryFor(typeSymbol, aliasedGenericContext))
-                    {
-                        return (aliasedGenericContext, "design-time-factory", "design-time", enclosingMethodNode, false);
-                    }
-                    return (aliasedGenericContext, "options-builder-generic", "runtime", enclosingMethodNode, false);
-                }
-            }
-
-            if (enclosingType is not null
-                && model.GetDeclaredSymbol(enclosingType) is INamedTypeSymbol factoryType
+            if (enclosingTypeNode is not null
+                && model.GetDeclaredSymbol(enclosingTypeNode) is INamedTypeSymbol factoryType
                 && TryGetSingleDesignTimeFactoryContext(factoryType, out var factoryContext)
                 && factoryContext is not null)
             {
-                return (factoryContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethodNode ?? enclosingType, false);
+                return [(factoryContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethodNode ?? enclosingTypeNode, false)];
             }
         }
 
-        return null;
+        return [];
     }
 
-    private static (INamedTypeSymbol Context, string ConfigKind)? TryResolveContextFromEnclosingScope(
+    private static IReadOnlyList<(INamedTypeSymbol Context, string ConfigKind)> TryResolveContextsFromEnclosingScope(
         InvocationExpressionSyntax invocation,
+        Dictionary<ISymbol, HashSet<INamedTypeSymbol>> fileGenericBuilderMap,
         SemanticModel model)
     {
-        if (invocation.Expression is MemberAccessExpressionSyntax memberAccess
-            && model.GetTypeInfo(memberAccess.Expression).Type is { } receiverType
-            && IsTrustedDbContextOptionsBuilder(receiverType, out var genericContext)
-            && genericContext is not null)
+        var genericContexts = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        if (invocation.Expression is MemberAccessExpressionSyntax memberAccess)
         {
-            return (genericContext, "options-builder-generic");
+            foreach (var ctx in CollectGenericBuilderContexts(memberAccess.Expression, fileGenericBuilderMap, model))
+                genericContexts.Add(ctx);
         }
 
         foreach (var arg in invocation.ArgumentList.Arguments)
         {
-            if (model.GetTypeInfo(arg.Expression).Type is { } argType
-                && IsTrustedDbContextOptionsBuilder(argType, out var argGenericContext)
-                && argGenericContext is not null)
-            {
-                return (argGenericContext, "options-builder-generic");
-            }
+            foreach (var ctx in CollectGenericBuilderContexts(arg.Expression, fileGenericBuilderMap, model))
+                genericContexts.Add(ctx);
+        }
+
+        if (genericContexts.Count > 0)
+        {
+            return genericContexts
+                .OrderBy(c => CSharpSymbolIdentityProvider.TryCreate(c)?.SymbolId ?? c.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat), StringComparer.Ordinal)
+                .Select(c => (c, "options-builder-generic"))
+                .ToArray();
         }
 
         var lambda = invocation.Ancestors().OfType<AnonymousFunctionExpressionSyntax>().FirstOrDefault();
@@ -2879,7 +3022,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
             && TryGetTrustedDiRegistrationFromInvocation(outerCall, model, out var diKind, out var diContext, out _, out _)
             && diContext is not null)
         {
-            return (diContext, diKind);
+            return [(diContext, diKind)];
         }
 
         var methodNode = invocation.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault();
@@ -2889,7 +3032,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
             && methodSymbol.ContainingType is { } onConfiguringContext
             && DerivesFromTrustedDbContext(onConfiguringContext))
         {
-            return (onConfiguringContext, "on-configuring");
+            return [(onConfiguringContext, "on-configuring")];
         }
 
         var typeNode = invocation.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
@@ -2898,10 +3041,10 @@ public static partial class EfCoreMigrationContextLinkExtractor
             && TryGetSingleDesignTimeFactoryContext(factoryType, out var factoryContext)
             && factoryContext is not null)
         {
-            return (factoryContext, "design-time-factory");
+            return [(factoryContext, "design-time-factory")];
         }
 
-        return null;
+        return [];
     }
 
     private static bool TryGetTrustedDiRegistrationFromInvocation(

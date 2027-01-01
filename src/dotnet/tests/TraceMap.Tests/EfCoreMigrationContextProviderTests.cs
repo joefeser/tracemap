@@ -1923,6 +1923,148 @@ public sealed class EfCoreMigrationContextProviderTests
     }
 
     [Fact]
+    public void Fail_closed_invariant_tracks_all_context_origins_across_reassigned_and_multi_context_builder_aliases()
+    {
+        // 1. PRRT_kwDOS4xeu87LM0aV: Untyped builder local reassigned from OtherContext to OrdersContext
+        // and calling UseSqlServer alongside AddDbContext<OrdersContext>(UseNpgsql) -> MUST emit MultipleProvidersConfiguredForContext!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn, string sqlConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                        DbContextOptionsBuilder shared = new DbContextOptionsBuilder<OtherContext>();
+                        shared = new DbContextOptionsBuilder<OrdersContext>();
+                        shared.UseSqlServer(sqlConn, b => b.MigrationsAssembly("Orders.Migrations"));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var gap = Assert.Single(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.Properties.GetValueOrDefault("gapKind") == "MultipleProvidersConfiguredForContext");
+            Assert.Equal("postgresql,sqlserver", gap.Properties["configuredProviders"]);
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 2. Sibling: Ternary between two generic builders calling UseSqlServer -> MUST emit MultipleProvidersConfiguredForContext!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, bool flag, string pgConn, string sqlConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                        DbContextOptionsBuilder shared = flag
+                            ? new DbContextOptionsBuilder<OtherContext>()
+                            : new DbContextOptionsBuilder<OrdersContext>();
+                        shared.UseSqlServer(sqlConn, b => b.MigrationsAssembly("Orders.Migrations"));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.Properties.GetValueOrDefault("gapKind") == "MultipleProvidersConfiguredForContext");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+        }
+
+        // 3. Sibling: Reassigned multi-context alias passed to opaque helper (and array containing both builders) -> MUST emit ProviderConfigurationWrapperUnavailable for OrdersContext!
+        var helperBodies = new[]
+        {
+            "DbContextOptionsBuilder shared = new DbContextOptionsBuilder<OtherContext>(); shared = new DbContextOptionsBuilder<OrdersContext>(); ConfigureHelper(shared);",
+            "ConfigureArray(new object[] { new DbContextOptionsBuilder<OtherContext>(), new DbContextOptionsBuilder<OrdersContext>() });"
+        };
+        foreach (var body in helperBodies)
+        {
+            using var repo = new TempDirectory();
+            using var output = new TempDirectory();
+            BuildFx11Repo(repo.Path, customProgramSource: $$"""
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                        {{body}}
+                    }
+                    private static void ConfigureHelper(DbContextOptionsBuilder b) => b.UseSqlServer("Server=other");
+                    private static void ConfigureArray(object[] items) { }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.RuleId == RuleIds.DatabaseEfCoreProviderConfig
+                && f.Properties.GetValueOrDefault("gapKind") == "ProviderConfigurationWrapperUnavailable");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+        }
+
+        // 4. Sibling: Sole provider configured through alias reassigned to untyped new DbContextOptionsBuilder() -> MUST stay unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(bool flag, string pgConn)
+                    {
+                        DbContextOptionsBuilder b = new DbContextOptionsBuilder<OrdersContext>();
+                        if (flag) b = new DbContextOptionsBuilder();
+                        b.UseNpgsql(pgConn, r => r.MigrationsAssembly("Orders.Migrations"));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+        }
+
+        // 5. Positive control: Single-context untyped alias never reassigned to another builder still resolves cleanly!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(string pgConn)
+                    {
+                        DbContextOptionsBuilder b = new DbContextOptionsBuilder<OrdersContext>();
+                        b.UseNpgsql(pgConn, r => r.MigrationsAssembly("Orders.Migrations"));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("postgresql", resolved.Properties["providerScope"]);
+            Assert.Equal("resolved", resolved.Properties["resolutionStatus"]);
+        }
+    }
+
+    [Fact]
     public async Task Reporting_consumers_validate_provenance_for_efcore_linkage_facts_and_reject_stale_or_mismatched_rows()
     {
         using var repo = new TempDirectory();
