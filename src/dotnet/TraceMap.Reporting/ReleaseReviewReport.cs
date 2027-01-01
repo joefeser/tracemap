@@ -276,7 +276,10 @@ public static class ReleaseReviewReporter
         RuleIds.DatabaseFrameworkMigrationOperation,
         RuleIds.DatabaseFrameworkMigrationGap,
         RuleIds.DatabaseSqlProjectRefactorIntent,
-        RuleIds.DatabaseSqlProjectRefactorIntentGap
+        RuleIds.DatabaseSqlProjectRefactorIntentGap,
+        RuleIds.DatabaseSqlOwnership,
+        RuleIds.DatabaseSqlOwnershipGap,
+        RuleIds.DatabaseSqlProviderAttribution
     };
 
     private static readonly HashSet<string> SqlSchemaMigrationMetadataKeys = new(StringComparer.Ordinal)

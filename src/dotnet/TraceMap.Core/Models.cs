@@ -246,6 +246,11 @@ public static class FactTypes
     public const string FileInventoried = nameof(FileInventoried);
     public const string SolutionDeclared = nameof(SolutionDeclared);
     public const string ProjectDeclared = nameof(ProjectDeclared);
+    public const string ProjectReferenceDeclared = nameof(ProjectReferenceDeclared);
+    public const string ProjectFileMembershipDeclared = nameof(ProjectFileMembershipDeclared);
+    public const string ProjectPurposeDeclared = nameof(ProjectPurposeDeclared);
+    public const string SqlFileOwnershipResolved = nameof(SqlFileOwnershipResolved);
+    public const string SqlProviderAttributionResolved = nameof(SqlProviderAttributionResolved);
     public const string PackageReferenced = nameof(PackageReferenced);
     public const string NuGetPackageOperation = nameof(NuGetPackageOperation);
     public const string CentralPackageVersionDeclared = nameof(CentralPackageVersionDeclared);
@@ -521,6 +526,10 @@ public static class RuleIds
     public const string ScannerStageReceipt = "scanner.stage-receipt.v1";
     public const string FileInventory = "file.inventory.v1";
     public const string ProjectFile = "project.file.v1";
+    public const string ProjectReference = "project.reference.v1";
+    public const string ProjectFileMembership = "project.file-membership.v1";
+    public const string ProjectPurpose = "project.purpose.v1";
+    public const string ProjectOwnershipGap = "project.ownership.gap.v1";
     public const string CSharpSyntaxDeclarations = "csharp.syntax.declarations.v1";
     public const string CSharpSyntaxMemberAccess = "csharp.syntax.memberaccess.v1";
     public const string CSharpSyntaxInvocation = "csharp.syntax.invocation.v1";
@@ -618,6 +627,9 @@ public static class RuleIds
     public const string DatabaseSqlSchemaMigrationGap = "database.sql.schema-migration.gap.v1";
     public const string DatabaseSqlProjectRefactorIntent = "database.sql-project.refactor-intent.v1";
     public const string DatabaseSqlProjectRefactorIntentGap = "database.sql-project.refactor-intent.gap.v1";
+    public const string DatabaseSqlOwnership = "database.sql.ownership.v1";
+    public const string DatabaseSqlOwnershipGap = "database.sql.ownership.gap.v1";
+    public const string DatabaseSqlProviderAttribution = "database.sql.provider-attribution.v1";
     public const string BuildMsBuildBinlogObservation = "build.msbuild-binlog.observation.v1";
     public const string BuildMsBuildBinlogGap = "build.msbuild-binlog.gap.v1";
     public const string DatabaseSqlOperatorRunbookPacket = "database.sql.operator-runbook-packet.v1";
@@ -799,6 +811,8 @@ public static class ScannerVersions
     public const string PostgresPermissionEvidenceExtractor = "postgres-permission-evidence/0.2.1"; // 0.2.1: inherits identifier-internal $ disambiguation from shared SQL lexer (#1022); 0.2.0: portable permission statements use the engine-unknown database.sql.permission.* rules unless engine evidence is explicit; prerequisite candidates, coverage and gaps carry the engine evidence (#1025)
     public const string PostgresSchemaMigrationExtractor = "postgres-schema-migration/0.7.3"; // 0.7.3: inherits identifier-internal $ disambiguation from shared SQL lexer (#1022); 0.7.2: report omitted CREATE TABLE clauses (#1037); 0.7.1: inherits standalone GO batch boundary splitting and ambiguous v1 sidecar engine-declaration gating from shared SQL lexer/context (#1040, #1041); 0.7.0: shared DDL grammar emits engine-unknown Sql* facts under database.sql.schema-migration.v1; Postgres* facts require declared or format-control engine evidence (#1025)
     public const string SqlProjectRefactorExtractor = "sql-project-refactor/0.1.0";
+    public const string ProjectOwnershipExtractor = "project-ownership/0.1.0";
+    public const string SqlProviderAttributionExtractor = "sql-provider-attribution/0.1.0";
     public const string MsBuildBinlogExtractor = "msbuild-binlog/0.1.0";
     public const string LegacyWcfExtractor = "legacy-wcf/0.3.1";
     public const string LegacyAsmxExtractor = "legacy-asmx/0.2.0";

@@ -207,6 +207,7 @@ public static class MarkdownReportWriter
             lines.Add($"  Receiver evidence: `{parameter.Properties.GetValueOrDefault("commandReceiverAssociation", "unavailable-in-source-fact")}`; declaration line `{parameter.Properties.GetValueOrDefault("commandDeclarationStartLine", "unavailable")}`; execution evidence: `{parameter.Properties.GetValueOrDefault("commandExecutionEvidence", "unavailable-in-source-fact")}`. Association reason: `{parameter.Properties.GetValueOrDefault("commandAssociationReason", "unavailable-in-source-fact")}`. Parameter extraction, receiver association and execution are separate coverage checks; no runtime reachability or verified procedure contract is established.");
         }
         AddSqlExecutionContext(lines, result);
+        AddProjectOwnershipAndAttribution(lines, result);
         AddSqlProtectedMaterial(lines, result);
         AddPostgresArchiveLinks(lines, result);
         AddPostgresPermissionPrerequisites(lines, result);
@@ -1043,6 +1044,86 @@ public static class MarkdownReportWriter
             && (left.Properties.GetValueOrDefault("serverRole") != right.Properties.GetValueOrDefault("serverRole")
                 || left.Properties.GetValueOrDefault("databaseRole") != right.Properties.GetValueOrDefault("databaseRole")
                 || left.Properties.GetValueOrDefault("executionMode") != right.Properties.GetValueOrDefault("executionMode"));
+    }
+
+    private static void AddProjectOwnershipAndAttribution(List<string> lines, ScanResult result)
+    {
+        var ownership = result.Facts
+            .Where(f => f.FactType == FactTypes.SqlFileOwnershipResolved)
+            .OrderBy(f => f.Evidence.FilePath, StringComparer.Ordinal)
+            .ThenBy(f => f.FactId, StringComparer.Ordinal)
+            .ToArray();
+        var attributions = result.Facts
+            .Where(f => f.FactType == FactTypes.SqlProviderAttributionResolved)
+            .GroupBy(f => f.Evidence.FilePath, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        var purposes = result.Facts
+            .Where(f => f.FactType == FactTypes.ProjectPurposeDeclared)
+            .OrderBy(f => f.Evidence.FilePath, StringComparer.Ordinal)
+            .ThenBy(f => f.FactId, StringComparer.Ordinal)
+            .ToArray();
+        var projectRefs = result.Facts
+            .Where(f => f.FactType == FactTypes.ProjectReferenceDeclared)
+            .ToArray();
+        var memberships = result.Facts
+            .Where(f => f.FactType == FactTypes.ProjectFileMembershipDeclared)
+            .ToArray();
+
+        if (ownership.Length == 0 && purposes.Length == 0 && projectRefs.Length == 0 && memberships.Length == 0)
+            return;
+
+        lines.Add("");
+        lines.Add("## Static Project Ownership & SQL Attribution");
+        lines.Add("");
+        lines.Add("Static ownership and layered provider attribution only. Nearest directory, single project, solution membership, startup project, project references, and MigrationsAssembly alone remain candidates and never prove ownership. Scoped direct dependency hints carry `useProven=false` and never switch the SQL parser.");
+        lines.Add("");
+        lines.Add($"- Project references recorded (separate from file inclusion): `{projectRefs.Length}`");
+        lines.Add($"- Project file membership records: `{memberships.Length}`");
+        lines.Add($"- Project purpose records: `{purposes.Length}`");
+        lines.Add($"- SQL ownership records: `{ownership.Length}` (`owned`: `{ownership.Count(f => f.Properties.GetValueOrDefault("ownershipStatus") == "owned")}`, `unowned`: `{ownership.Count(f => f.Properties.GetValueOrDefault("ownershipStatus") == "unowned")}`, `competing-owners`: `{ownership.Count(f => f.Properties.GetValueOrDefault("ownershipStatus") == "competing-owners")}`)");
+
+        if (ownership.Length > 0)
+        {
+            lines.Add("");
+            lines.Add("| SQL File | Ownership | Owner Project | Migration Set | Selected Intent | Format | Configured | Dependency Hint (`useProven=false`) | Textual Hint | Resolved |");
+            lines.Add("|---|---|---|---|---|---|---|---|---|---|");
+            foreach (var own in ownership.Take(50))
+            {
+                var sqlPath = DisplayCodeValue(CombinedReportHelpers.SafePath(own.Evidence.FilePath));
+                attributions.TryGetValue(own.Evidence.FilePath, out var attr);
+                var status = DisplayCodeValue(own.Properties.GetValueOrDefault("ownershipStatus") ?? "unowned");
+                var owner = DisplayCodeValue(own.Properties.GetValueOrDefault("ownerProject") ?? "unknown");
+                var migSet = DisplayCodeValue(own.Properties.GetValueOrDefault("migrationSetId") ?? "unknown");
+                var intent = DisplayCodeValue(attr?.Properties.GetValueOrDefault("selectedIntentEngine") ?? "unknown");
+                var fmt = DisplayCodeValue(attr?.Properties.GetValueOrDefault("formatEngine") ?? "unknown");
+                var cfg = DisplayCodeValue(attr?.Properties.GetValueOrDefault("configuredFamily") ?? "unknown");
+                var dep = DisplayCodeValue(attr?.Properties.GetValueOrDefault("dependencyHintFamily") ?? "unknown");
+                var txt = DisplayCodeValue(attr?.Properties.GetValueOrDefault("textualHintFamily") ?? "unknown");
+                var res = DisplayCodeValue(attr?.Properties.GetValueOrDefault("resolvedProviderFamily") ?? "unknown");
+                lines.Add($"| `{sqlPath}` | `{status}` | `{owner}` | `{migSet}` | `{intent}` | `{fmt}` | `{cfg}` | `{dep}` | `{txt}` | `{res}` |");
+            }
+            if (ownership.Length > 50)
+                lines.Add($"- Omitted `{ownership.Length - 50}` additional SQL ownership rows; full evidence remains in `facts.ndjson` and `index.sqlite`.");
+        }
+
+        if (purposes.Length > 0)
+        {
+            lines.Add("");
+            lines.Add("| Project | Kind | Purpose | Basis | Hint Eligibility | Signals |");
+            lines.Add("|---|---|---|---|---|---|");
+            foreach (var purpose in purposes.Take(50))
+            {
+                var proj = DisplayCodeValue(CombinedReportHelpers.SafePath(purpose.ProjectPath ?? purpose.Evidence.FilePath));
+                var kind = DisplayCodeValue(purpose.Properties.GetValueOrDefault("projectKind") ?? "unknown");
+                var role = DisplayCodeValue(purpose.Properties.GetValueOrDefault("projectPurpose") ?? "unknown");
+                var basis = DisplayCodeValue(purpose.Properties.GetValueOrDefault("purposeBasis") ?? "unknown");
+                var elig = DisplayCodeValue(purpose.Properties.GetValueOrDefault("productionHintEligibility") ?? "unknown");
+                var sigs = DisplayCodeValue(purpose.Properties.GetValueOrDefault("purposeSignals") ?? string.Empty);
+                lines.Add($"| `{proj}` | `{kind}` | `{role}` | `{basis}` | `{elig}` | `{sigs}` |");
+            }
+            if (purposes.Length > 50)
+                lines.Add($"- Omitted `{purposes.Length - 50}` additional project purpose rows; full evidence remains in `facts.ndjson` and `index.sqlite`.");
+        }
     }
 
     private static void AddSqlRunbookPacketSummary(List<string> lines, ScanResult result, SqlRunbookPacket? suppliedPacket)
