@@ -783,6 +783,178 @@ public sealed class EfCoreMigrationContextProviderTests
     }
 
     [Fact]
+    public void Fail_closed_invariant_blocks_scope_on_unresolved_provider_opaque_relational_helper_and_conditional_migrations_assembly()
+    {
+        // 1. PRRT_kwDOS4xeu87LLjax: Context has BOTH a valid UseNpgsql AND an unresolved UseSqlite call (SemanticBindingUnavailable) -> MUST stay unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, bool alt, string conn)
+                    {
+                        services.AddDbContext<OrdersContext>(options =>
+                        {
+                            if (alt)
+                                options.UseSqlite(conn);
+                            else
+                                options.UseNpgsql(conn, b => b.MigrationsAssembly("Orders.Migrations"));
+                        });
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.RuleId == RuleIds.DatabaseEfCoreProviderConfig
+                && f.Properties.GetValueOrDefault("gapKind") == "SemanticBindingUnavailable");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+            Assert.Equal("provider-semantic-binding-unavailable", resolved.Properties["reason"]);
+        }
+
+        // 2. PRRT_kwDOS4xeu87LLja1: Provider options lambda passes relational options builder to opaque helper (b => ConfigureMigrations(b)) -> MUST stay unknown even when migration is in DbContext's own assembly!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            var refsDir = WriteStubRefs(repo.Path);
+            Write(repo.Path, "SingleApp/SingleApp.csproj", Csproj("SingleApp", refsDir,
+                includeEfCore: true, includeRelational: true,
+                providerDlls: ["Npgsql.EntityFrameworkCore.PostgreSQL.dll"]));
+            Write(repo.Path, "SingleApp/App.cs", """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.EntityFrameworkCore.Infrastructure;
+                using Microsoft.EntityFrameworkCore.Migrations;
+                using Microsoft.Extensions.DependencyInjection;
+                using Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure;
+                namespace SingleApp;
+                public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options) { }
+                [DbContext(typeof(AppDbContext))]
+                public sealed class Init : Migration
+                {
+                    protected override void Up(MigrationBuilder b) => b.DropTable("orders");
+                    protected override void Down(MigrationBuilder b) { }
+                }
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string conn)
+                        => services.AddDbContext<AppDbContext>(o => o.UseNpgsql(conn, b => ConfigureMigrations(b)));
+                    private static void ConfigureMigrations(NpgsqlDbContextOptionsBuilder b)
+                        => b.MigrationsAssembly("Other.Migrations");
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var cfg = Assert.Single(scan.Facts, f => f.FactType == FactTypes.EfCoreProviderConfigured);
+            Assert.Equal("wrapper-unavailable", cfg.Properties["migrationsAssemblyStatus"]);
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.RuleId == RuleIds.DatabaseEfCoreProviderConfig
+                && f.Properties.GetValueOrDefault("gapKind") == "ProviderConfigurationWrapperUnavailable"
+                && f.Properties.GetValueOrDefault("reason") == "relational-options-builder-passed-to-helper");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 3. PRRT_kwDOS4xeu87LLja2: Unconditional UseNpgsql with #if/#else selecting MigrationsAssembly inside options callback -> MUST stay unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string conn)
+                    {
+                        services.AddDbContext<OrdersContext>(options =>
+                            options.UseNpgsql(conn, b =>
+                            {
+                #if ALT_MIGRATIONS
+                                b.MigrationsAssembly("Alt.Migrations");
+                #else
+                                b.MigrationsAssembly("Orders.Migrations");
+                #endif
+                            }));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var cfg = Assert.Single(scan.Facts, f => f.FactType == FactTypes.EfCoreProviderConfigured);
+            Assert.Equal("conditional-unavailable", cfg.Properties["migrationsAssemblyStatus"]);
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 4. Sibling: Runtime branch-conditioned MigrationsAssembly inside options callback (if (flag) b.MigrationsAssembly(...)) -> MUST stay unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, bool separate, string conn)
+                    {
+                        services.AddDbContext<OrdersContext>(options =>
+                            options.UseNpgsql(conn, b =>
+                            {
+                                if (separate)
+                                    b.MigrationsAssembly("Orders.Migrations");
+                            }));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var cfg = Assert.Single(scan.Facts, f => f.FactType == FactTypes.EfCoreProviderConfigured);
+            Assert.Equal("dynamic-unavailable", cfg.Properties["migrationsAssemblyStatus"]);
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 5. Sibling: Design-time factory passing builder local to an opaque helper -> MUST stay unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, extraApiFileName: "DesignTimeFactory.cs", extraApiSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.EntityFrameworkCore.Design;
+                using Orders.Data;
+                namespace Orders.Api;
+                public sealed class OrdersDesignTimeFactory : IDesignTimeDbContextFactory<OrdersContext>
+                {
+                    public OrdersContext CreateDbContext(string[] args)
+                    {
+                        var builder = new DbContextOptionsBuilder<OrdersContext>();
+                        builder.UseNpgsql("Host=localhost", b => b.MigrationsAssembly("Orders.Migrations"));
+                        OverrideInHelper(builder);
+                        return new OrdersContext(builder.Options);
+                    }
+                    private static void OverrideInHelper(DbContextOptionsBuilder b) => b.UseSqlServer("Server=other");
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.RuleId == RuleIds.DatabaseEfCoreProviderConfig
+                && f.Properties.GetValueOrDefault("gapKind") == "ProviderConfigurationWrapperUnavailable");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+    }
+
+    [Fact]
     public void Rule_catalog_registers_all_new_efcore_migration_context_provider_rules_with_limitations()
     {
         var catalog = File.ReadAllText(Path.Combine(FindRepoRoot(), "rules", "rule-catalog.yml"));

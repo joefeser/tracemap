@@ -107,6 +107,9 @@ public static partial class EfCoreMigrationContextLinkExtractor
         List<SemanticFactCandidate> gaps,
         List<ProtectedSourceSpan>? protectedSourceSpans)
     {
+        // Precompute directive conditional-compilation map for this syntax tree once.
+        var conditionalRanges = ComputeConditionalDirectiveSpans(root);
+
         // 1. Extract [DbContext(typeof(TContext))] attributes on admitted migrations in THIS file
         // (supports partial *.Designer.cs declarations cleanly without duplication across partials).
         foreach (var declaration in root.DescendantNodes().OfType<TypeDeclarationSyntax>().OrderBy(n => n.SpanStart))
@@ -123,6 +126,17 @@ public static partial class EfCoreMigrationContextLinkExtractor
             var isPartialDesigner = migrationSymbol.DeclaringSyntaxReferences.Length > 1
                 || filePath.EndsWith(".Designer.cs", StringComparison.OrdinalIgnoreCase);
 
+            if (HasDisabledDbContextAttribute(declaration))
+            {
+                gaps.Add(CreateSemanticGap(
+                    projectPath,
+                    filePath,
+                    declaration,
+                    RuleIds.DatabaseFrameworkMigrationContextLink,
+                    "ConditionalCompilationContextUnavailable",
+                    migrationSymbolId: migrationIdentity.SymbolId));
+            }
+
             foreach (var attrList in declaration.AttributeLists)
             {
                 foreach (var attrSyntax in attrList.Attributes)
@@ -133,6 +147,17 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
                     if (IsTrustedDbContextAttribute(attrType))
                     {
+                        if (IsInsideSpan(attrSyntax.SpanStart, conditionalRanges))
+                        {
+                            gaps.Add(CreateSemanticGap(
+                                projectPath,
+                                filePath,
+                                attrSyntax,
+                                RuleIds.DatabaseFrameworkMigrationContextLink,
+                                "ConditionalCompilationContextUnavailable",
+                                migrationSymbolId: migrationIdentity.SymbolId));
+                            continue;
+                        }
                         var typeOfExpr = attrSyntax.ArgumentList?.Arguments
                             .Select(arg => arg.Expression)
                             .OfType<TypeOfExpressionSyntax>()
@@ -194,9 +219,6 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 }
             }
         }
-
-        // Precompute directive conditional-compilation map for this syntax tree once.
-        var conditionalRanges = ComputeConditionalDirectiveSpans(root);
 
         // 2. Inspect DI registrations (AddDbContext*, AddDbContextFactory, AddPooledDbContextFactory)
         // for opaque wrappers, generic context type parameters, and disabled #if-only branches.
@@ -377,12 +399,31 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
             var (contextSymbol, configKind, configSurface, enclosingScopeNode) = resolvedBinding.Value;
 
+            // If a DbContextOptionsBuilder<T> local (e.g. inside IDesignTimeDbContextFactory<T>) is also passed to an opaque helper, fail closed.
+            if (configKind is "design-time-factory" or "options-builder-generic"
+                && enclosingScopeNode is not null
+                && UnwrapFluentOptionsBuilder(receiverExpression, model) is { } unwrappedLocalExpr
+                && model.GetSymbolInfo(unwrappedLocalExpr).Symbol is ILocalSymbol localBuilderSymbol
+                && PassesOptionsBuilderToOpaqueHelper(enclosingScopeNode, localBuilderSymbol, model))
+            {
+                gaps.Add(CreateSemanticGap(
+                    projectPath,
+                    filePath,
+                    enclosingScopeNode,
+                    RuleIds.DatabaseEfCoreProviderConfig,
+                    "ProviderConfigurationWrapperUnavailable",
+                    contextSymbolId: boundContextId,
+                    extra: ("reason", "options-builder-passed-to-helper")));
+            }
+
             // Extract MigrationsAssembly(...) from provider options lambda (strictly constant strings on trusted RelationalDbContextOptionsBuilder).
             var (migAssemblyStatus, migAssemblyValue) = ExtractMigrationsAssembly(
                 projectPath,
                 filePath,
                 invocation,
                 targetMethod,
+                originalMethod.ContainingAssembly,
+                conditionalRanges,
                 model,
                 boundContextId,
                 gaps);
@@ -615,6 +656,14 @@ public static partial class EfCoreMigrationContextLinkExtractor
             .GroupBy(f => f.Properties["migrationTypeSymbolId"], StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.OrderBy(x => x.FactId, StringComparer.Ordinal).ToArray(), StringComparer.Ordinal);
 
+        // Index migration-scoped context-link gaps (untrusted/unresolved/conditional [DbContext] attributes).
+        var contextLinkGapsByMigration = facts
+            .Where(f => f.FactType == FactTypes.AnalysisGap
+                && f.RuleId == RuleIds.DatabaseFrameworkMigrationContextLink
+                && !string.IsNullOrWhiteSpace(f.Properties.GetValueOrDefault("migrationTypeSymbolId")))
+            .GroupBy(f => f.Properties["migrationTypeSymbolId"], StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.OrderBy(x => x.FactId, StringComparer.Ordinal).ToArray(), StringComparer.Ordinal);
+
         // Index semantic provider configs by contextTypeSymbolId.
         var providersByContext = facts
             .Where(f => f.FactType == FactTypes.EfCoreProviderConfigured
@@ -707,7 +756,14 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 nameof(EfCoreMigrationContextLinkExtractor),
                 ScannerVersions.EfCoreMigrationContextLinkExtractor);
 
-            // Step 1: Verify unique compiler-bound [DbContext(typeof(...))] link.
+            // Step 1: Verify unique compiler-bound [DbContext(typeof(...))] link and absence of migration-scoped context-link gaps.
+            var migrationLinkGaps = contextLinkGapsByMigration.GetValueOrDefault(migSymbolId) ?? [];
+            if (migrationLinkGaps.Length > 0)
+            {
+                EmitUnavailable(manifest, span, migration.ProjectPath, migSymbolId, migTypeName, migAssemblyName, migProjectPath,
+                    "unknown", "unknown", "migration-context-binding-gap", emitted);
+                continue;
+            }
             var contextLinks = contextLinksByMigration.GetValueOrDefault(migSymbolId) ?? [];
             var distinctContexts = contextLinks
                 .Select(l => l.Properties["contextTypeSymbolId"])
@@ -805,7 +861,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 continue;
             }
 
-            // Check blocking context gaps (opaque wrappers, untrusted extensions, conditional-only compilation, unresolved binding).
+            // Check blocking context gaps (opaque wrappers, untrusted extensions, conditional-only compilation, unresolved bindings, or any other provider-config gap).
             if (ctxGaps.Any(g => g.Properties.GetValueOrDefault("gapKind") == "ProviderConfigurationWrapperUnavailable"))
             {
                 EmitUnavailable(manifest, span, migration.ProjectPath, migSymbolId, migTypeName, migAssemblyName, migProjectPath,
@@ -824,6 +880,24 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     contextSymbolId, contextTypeName, "conditional-compilation-provider", emitted);
                 continue;
             }
+            if (ctxGaps.Any(g => g.Properties.GetValueOrDefault("gapKind") == "SemanticBindingUnavailable"))
+            {
+                EmitUnavailable(manifest, span, migration.ProjectPath, migSymbolId, migTypeName, migAssemblyName, migProjectPath,
+                    contextSymbolId, contextTypeName, "provider-semantic-binding-unavailable", emitted);
+                continue;
+            }
+            if (ctxGaps.Any(g => g.Properties.GetValueOrDefault("gapKind") == "DynamicMigrationsAssemblyUnavailable"))
+            {
+                EmitUnavailable(manifest, span, migration.ProjectPath, migSymbolId, migTypeName, migAssemblyName, migProjectPath,
+                    contextSymbolId, contextTypeName, "dynamic-migrations-assembly", emitted);
+                continue;
+            }
+            if (ctxGaps.Length > 0)
+            {
+                EmitUnavailable(manifest, span, migration.ProjectPath, migSymbolId, migTypeName, migAssemblyName, migProjectPath,
+                    contextSymbolId, contextTypeName, "provider-configuration-gap", emitted);
+                continue;
+            }
             if (configs.Length == 0)
             {
                 EmitUnavailable(manifest, span, migration.ProjectPath, migSymbolId, migTypeName, migAssemblyName, migProjectPath,
@@ -831,11 +905,19 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 continue;
             }
 
-            // Check dynamic / conflicting / unresolved MigrationsAssembly calls on configs for this context.
-            if (configs.Any(c => c.Properties.GetValueOrDefault("migrationsAssemblyStatus") is "dynamic-unavailable" or "conflicting-unavailable" or "unresolved" or "wrapper-unavailable"))
+            // Check dynamic / conditional / conflicting / unresolved / wrapped MigrationsAssembly calls on configs for this context.
+            if (configs.Any(c => c.Properties.GetValueOrDefault("migrationsAssemblyStatus") is "dynamic-unavailable" or "conditional-unavailable" or "conflicting-unavailable" or "unresolved" or "wrapper-unavailable"))
             {
+                var statusReason = configs.Select(c => c.Properties.GetValueOrDefault("migrationsAssemblyStatus")).FirstOrDefault(s =>
+                    s is "dynamic-unavailable" or "conditional-unavailable" or "conflicting-unavailable" or "unresolved" or "wrapper-unavailable") switch
+                {
+                    "conditional-unavailable" => "conditional-migrations-assembly",
+                    "wrapper-unavailable" => "opaque-wrapper-unavailable",
+                    "unresolved" => "provider-semantic-binding-unavailable",
+                    _ => "dynamic-migrations-assembly"
+                };
                 EmitUnavailable(manifest, span, migration.ProjectPath, migSymbolId, migTypeName, migAssemblyName, migProjectPath,
-                    contextSymbolId, contextTypeName, "dynamic-migrations-assembly", emitted);
+                    contextSymbolId, contextTypeName, statusReason, emitted);
                 continue;
             }
 
@@ -1223,6 +1305,8 @@ public static partial class EfCoreMigrationContextLinkExtractor
         string filePath,
         InvocationExpressionSyntax providerInvocation,
         IMethodSymbol providerMethod,
+        IAssemblySymbol? providerAssembly,
+        List<(int Start, int End)> conditionalRanges,
         SemanticModel model,
         string contextSymbolId,
         List<SemanticFactCandidate> gaps)
@@ -1244,57 +1328,194 @@ public static partial class EfCoreMigrationContextLinkExtractor
             return ("wrapper-unavailable", null);
         }
 
+        var relParam = (model.GetSymbolInfo(lambda).Symbol as IMethodSymbol)?.Parameters
+            .FirstOrDefault(p => IsTrustedRelationalOptionsBuilder(p.Type));
+
         var foundLiterals = new SortedSet<string>(StringComparer.Ordinal);
         var hadDynamic = false;
+        var hadConditional = false;
         var hadUnresolved = false;
+        var hadWrapper = false;
+
+        // Fail closed if disabled #if/#elif/#else branches inside the options callback mention MigrationsAssembly.
+        if (HasDisabledMigrationsAssembly(lambda))
+        {
+            hadConditional = true;
+            gaps.Add(CreateSemanticGap(
+                projectPath,
+                filePath,
+                lambda,
+                RuleIds.DatabaseEfCoreProviderConfig,
+                "ConditionalCompilationProviderUnavailable",
+                contextSymbolId: contextSymbolId,
+                extra: ("reason", "conditional-migrations-assembly")));
+        }
 
         foreach (var call in lambda.DescendantNodes().OfType<InvocationExpressionSyntax>().OrderBy(n => n.SpanStart))
         {
-            if (!string.Equals(InvocationName(call), "MigrationsAssembly", StringComparison.Ordinal))
-                continue;
-
+            var callName = InvocationName(call);
             var callSymbol = model.GetSymbolInfo(call).Symbol as IMethodSymbol;
             if (callSymbol is null)
             {
-                hadUnresolved = true;
-                gaps.Add(CreateSemanticGap(
-                    projectPath,
-                    filePath,
-                    call,
-                    RuleIds.DatabaseEfCoreProviderConfig,
-                    "SemanticBindingUnavailable",
-                    contextSymbolId: contextSymbolId));
+                if (string.Equals(callName, "MigrationsAssembly", StringComparison.Ordinal)
+                    || (relParam is not null && CallReferencesSymbolSyntacticallyOrSemantically(call, relParam, model)))
+                {
+                    hadUnresolved = true;
+                    gaps.Add(CreateSemanticGap(
+                        projectPath,
+                        filePath,
+                        call,
+                        RuleIds.DatabaseEfCoreProviderConfig,
+                        "SemanticBindingUnavailable",
+                        contextSymbolId: contextSymbolId));
+                }
                 continue;
             }
 
-            if (!IsTrustedRelationalOptionsBuilder(callSymbol.ContainingType))
-                continue;
+            if (string.Equals(callName, "MigrationsAssembly", StringComparison.Ordinal)
+                && IsTrustedRelationalOptionsBuilder(callSymbol.ContainingType))
+            {
+                if (IsInsideSpan(call.SpanStart, conditionalRanges))
+                {
+                    hadConditional = true;
+                    gaps.Add(CreateSemanticGap(
+                        projectPath,
+                        filePath,
+                        call,
+                        RuleIds.DatabaseEfCoreProviderConfig,
+                        "ConditionalCompilationProviderUnavailable",
+                        contextSymbolId: contextSymbolId,
+                        extra: ("reason", "conditional-migrations-assembly")));
+                    continue;
+                }
 
-            var asmArg = call.ArgumentList.Arguments.FirstOrDefault();
-            if (asmArg is not null
-                && model.GetConstantValue(asmArg.Expression) is { HasValue: true, Value: string literal }
-                && !string.IsNullOrWhiteSpace(literal))
-            {
-                foundLiterals.Add(literal);
+                if (IsInsideRuntimeBranch(call, lambda))
+                {
+                    hadDynamic = true;
+                    gaps.Add(CreateSemanticGap(
+                        projectPath,
+                        filePath,
+                        call,
+                        RuleIds.DatabaseEfCoreProviderConfig,
+                        "DynamicMigrationsAssemblyUnavailable",
+                        contextSymbolId: contextSymbolId,
+                        extra: ("reason", "branch-conditioned-migrations-assembly")));
+                    continue;
+                }
+
+                var asmArg = call.ArgumentList.Arguments.FirstOrDefault();
+                if (asmArg is not null
+                    && model.GetConstantValue(asmArg.Expression) is { HasValue: true, Value: string literal }
+                    && !string.IsNullOrWhiteSpace(literal))
+                {
+                    foundLiterals.Add(literal);
+                }
+                else
+                {
+                    hadDynamic = true;
+                    gaps.Add(CreateSemanticGap(
+                        projectPath,
+                        filePath,
+                        call,
+                        RuleIds.DatabaseEfCoreProviderConfig,
+                        "DynamicMigrationsAssemblyUnavailable",
+                        contextSymbolId: contextSymbolId));
+                }
+                continue;
             }
-            else
+
+            // Detect opaque helpers receiving the relational options builder (e.g., b => ConfigureMigrations(b) or b => b.ApplyCustomMigrations()).
+            if (relParam is not null)
             {
-                hadDynamic = true;
-                gaps.Add(CreateSemanticGap(
-                    projectPath,
-                    filePath,
-                    call,
-                    RuleIds.DatabaseEfCoreProviderConfig,
-                    "DynamicMigrationsAssemblyUnavailable",
-                    contextSymbolId: contextSymbolId));
+                var original = (callSymbol.ReducedFrom ?? callSymbol).OriginalDefinition;
+                if (IsTrustedRelationalBuilderMethod(original, providerAssembly))
+                    continue;
+
+                var receiverExpr = UnwrapFluentRelationalBuilder(GetExtensionReceiverExpression(call, callSymbol), model);
+                var passedAsReceiver = receiverExpr is not null
+                    && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(receiverExpr).Symbol, relParam);
+                var passedAsArg = !passedAsReceiver && call.ArgumentList.Arguments.Any(arg =>
+                {
+                    var unwrappedArg = UnwrapFluentRelationalBuilder(arg.Expression, model);
+                    return unwrappedArg is not null
+                        && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(unwrappedArg).Symbol, relParam);
+                });
+
+                if (passedAsReceiver || passedAsArg)
+                {
+                    hadWrapper = true;
+                    gaps.Add(CreateSemanticGap(
+                        projectPath,
+                        filePath,
+                        call,
+                        RuleIds.DatabaseEfCoreProviderConfig,
+                        "ProviderConfigurationWrapperUnavailable",
+                        contextSymbolId: contextSymbolId,
+                        extra: ("reason", "relational-options-builder-passed-to-helper")));
+                }
             }
         }
 
+        if (hadWrapper) return ("wrapper-unavailable", null);
         if (hadUnresolved) return ("unresolved", null);
+        if (hadConditional) return ("conditional-unavailable", null);
         if (hadDynamic) return ("dynamic-unavailable", null);
         if (foundLiterals.Count > 1) return ("conflicting-unavailable", null);
         if (foundLiterals.Count == 1) return ("literal", foundLiterals.First());
         return ("none", null);
+    }
+
+    private static bool IsTrustedRelationalBuilderMethod(IMethodSymbol originalMethod, IAssemblySymbol? providerAssembly)
+    {
+        if (IsTrustedEfCoreOptionsBuilderMethod(originalMethod))
+            return true;
+        var asm = originalMethod.ContainingAssembly;
+        return asm is not null
+            && providerAssembly is not null
+            && originalMethod.DeclaringSyntaxReferences.Length == 0
+            && originalMethod.Locations.All(l => !l.IsInSource)
+            && asm.Locations.All(l => !l.IsInSource)
+            && SymbolEqualityComparer.Default.Equals(asm, providerAssembly);
+    }
+
+    private static ExpressionSyntax? UnwrapFluentRelationalBuilder(ExpressionSyntax? expression, SemanticModel model)
+    {
+        var current = expression;
+        var guard = 0;
+        while (current is InvocationExpressionSyntax call && guard++ < 16)
+        {
+            if (call.Expression is MemberAccessExpressionSyntax memberAccess
+                && model.GetTypeInfo(call).Type is { } returnType
+                && IsTrustedRelationalOptionsBuilder(returnType))
+            {
+                current = memberAccess.Expression;
+                continue;
+            }
+            break;
+        }
+        return current;
+    }
+
+    private static bool CallReferencesSymbolSyntacticallyOrSemantically(InvocationExpressionSyntax call, ISymbol targetSymbol, SemanticModel model)
+    {
+        foreach (var id in call.DescendantNodes().OfType<IdentifierNameSyntax>())
+        {
+            if (SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, targetSymbol))
+                return true;
+            if (string.Equals(id.Identifier.ValueText, targetSymbol.Name, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsInsideRuntimeBranch(SyntaxNode node, SyntaxNode boundary)
+    {
+        for (var current = node.Parent; current is not null && current != boundary; current = current.Parent)
+        {
+            if (current is IfStatementSyntax or SwitchStatementSyntax or SwitchExpressionSyntax or ConditionalExpressionSyntax)
+                return true;
+        }
+        return false;
     }
 
     private static ArgumentSyntax? FindProviderOptionsActionArgument(InvocationExpressionSyntax invocation, IMethodSymbol method)
@@ -1384,8 +1605,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
             {
                 var lambda = invocation.Ancestors().OfType<AnonymousFunctionExpressionSyntax>().FirstOrDefault();
                 if (lambda?.Parent is ArgumentSyntax arg && arg.Parent?.Parent is InvocationExpressionSyntax outerCall
-                    && model.GetSymbolInfo(outerCall).Symbol is IMethodSymbol outerMethod
-                    && TryGetTrustedDiRegistration(outerMethod, out var diKind, out var diContext, out _)
+                    && TryGetTrustedDiRegistrationFromInvocation(outerCall, model, out var diKind, out var diContext, out _)
                     && diContext is not null)
                 {
                     return (diContext, diKind, "runtime", lambda);
@@ -1410,10 +1630,17 @@ public static partial class EfCoreMigrationContextLinkExtractor
         InvocationExpressionSyntax invocation,
         SemanticModel model)
     {
+        if (invocation.Expression is MemberAccessExpressionSyntax memberAccess
+            && model.GetTypeInfo(memberAccess.Expression).Type is { } receiverType
+            && IsTrustedDbContextOptionsBuilder(receiverType, out var genericContext)
+            && genericContext is not null)
+        {
+            return (genericContext, "options-builder-generic");
+        }
+
         var lambda = invocation.Ancestors().OfType<AnonymousFunctionExpressionSyntax>().FirstOrDefault();
         if (lambda?.Parent is ArgumentSyntax arg && arg.Parent?.Parent is InvocationExpressionSyntax outerCall
-            && model.GetSymbolInfo(outerCall).Symbol is IMethodSymbol outerMethod
-            && TryGetTrustedDiRegistration(outerMethod, out var diKind, out var diContext, out _)
+            && TryGetTrustedDiRegistrationFromInvocation(outerCall, model, out var diKind, out var diContext, out _)
             && diContext is not null)
         {
             return (diContext, diKind);
@@ -1429,7 +1656,69 @@ public static partial class EfCoreMigrationContextLinkExtractor
             return (onConfiguringContext, "on-configuring");
         }
 
+        var typeNode = invocation.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
+        if (typeNode is not null
+            && model.GetDeclaredSymbol(typeNode) is INamedTypeSymbol factoryType
+            && TryGetSingleDesignTimeFactoryContext(factoryType, out var factoryContext)
+            && factoryContext is not null)
+        {
+            return (factoryContext, "design-time-factory");
+        }
+
         return null;
+    }
+
+    private static bool TryGetTrustedDiRegistrationFromInvocation(
+        InvocationExpressionSyntax outerCall,
+        SemanticModel model,
+        out string configurationKind,
+        out INamedTypeSymbol? concreteContext,
+        out bool isGenericTypeParameterContext)
+    {
+        configurationKind = string.Empty;
+        concreteContext = null;
+        isGenericTypeParameterContext = false;
+
+        var info = model.GetSymbolInfo(outerCall);
+        if (info.Symbol is IMethodSymbol resolved)
+        {
+            return TryGetTrustedDiRegistration(resolved, out configurationKind, out concreteContext, out isGenericTypeParameterContext);
+        }
+
+        // When a lambda body contains a compilation error (e.g., an unresolved UseSqlite call),
+        // Roslyn may leave info.Symbol null while keeping the trusted AddDbContext* overload(s) in CandidateSymbols.
+        INamedTypeSymbol? matchedContext = null;
+        string? matchedKind = null;
+        var sawGenericParam = false;
+        foreach (var candidate in info.CandidateSymbols.OfType<IMethodSymbol>())
+        {
+            if (!TryGetTrustedDiRegistration(candidate, out var kind, out var ctx, out var isGen))
+                continue;
+            if (isGen)
+            {
+                sawGenericParam = true;
+                continue;
+            }
+            if (ctx is null)
+                continue;
+            if (matchedContext is not null && !SymbolEqualityComparer.Default.Equals(matchedContext, ctx))
+                return false;
+            matchedContext = ctx;
+            matchedKind ??= kind;
+        }
+
+        if (matchedContext is not null && matchedKind is not null)
+        {
+            configurationKind = matchedKind;
+            concreteContext = matchedContext;
+            return true;
+        }
+        if (sawGenericParam)
+        {
+            isGenericTypeParameterContext = true;
+            return true;
+        }
+        return false;
     }
 
     private static ExpressionSyntax? UnwrapFluentOptionsBuilder(ExpressionSyntax? expression, SemanticModel model)
@@ -1561,7 +1850,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
         return lambdaSymbol.Parameters.FirstOrDefault(p => IsTrustedDbContextOptionsBuilder(p.Type, out _));
     }
 
-    private static bool PassesOptionsBuilderToOpaqueHelper(SyntaxNode scopeNode, IParameterSymbol optionsParam, SemanticModel model)
+    private static bool PassesOptionsBuilderToOpaqueHelper(SyntaxNode scopeNode, ISymbol optionsSymbol, SemanticModel model)
     {
         foreach (var call in scopeNode.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
@@ -1575,10 +1864,10 @@ public static partial class EfCoreMigrationContextLinkExtractor
             if (IsTrustedEfCoreOptionsBuilderMethod(original))
                 continue;
 
-            // Check if optionsParam is the receiver (direct or after fluent EF calls) or an argument to this non-EF helper!
+            // Check if optionsSymbol is the receiver (direct or after fluent EF calls) or an argument to this non-EF helper!
             var receiverExpr = UnwrapFluentOptionsBuilder(GetExtensionReceiverExpression(call, callSymbol), model);
             if (receiverExpr is not null
-                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(receiverExpr).Symbol, optionsParam))
+                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(receiverExpr).Symbol, optionsSymbol))
             {
                 // Untrusted Use* lookalike is handled separately as UntrustedProviderExtensionMethod.
                 if (AllowlistedMethodFamilies.ContainsKey(InvocationName(call)))
@@ -1588,7 +1877,9 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
             foreach (var arg in call.ArgumentList.Arguments)
             {
-                if (SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(arg.Expression).Symbol, optionsParam))
+                var unwrappedArg = UnwrapFluentOptionsBuilder(arg.Expression, model);
+                if (unwrappedArg is not null
+                    && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(unwrappedArg).Symbol, optionsSymbol))
                     return true;
             }
         }
@@ -1900,6 +2191,22 @@ public static partial class EfCoreMigrationContextLinkExtractor
             syntaxFallback ? ScannerVersions.FrameworkMigrationSyntaxFallbackExtractor : ScannerVersions.FrameworkMigrationEvidenceExtractor);
     }
 
+    private static bool HasDisabledMigrationsAssembly(SyntaxNode scopeNode) =>
+        scopeNode.DescendantTrivia(descendIntoTrivia: true)
+            .Where(t => t.IsKind(SyntaxKind.DisabledTextTrivia))
+            .Any(t => DisabledMigrationsAssemblyRegex().IsMatch(t.ToString()));
+
+    private static bool HasDisabledDbContextAttribute(SyntaxNode scopeNode) =>
+        scopeNode.DescendantTrivia(descendIntoTrivia: true)
+            .Where(t => t.IsKind(SyntaxKind.DisabledTextTrivia))
+            .Any(t => DisabledDbContextAttributeRegex().IsMatch(t.ToString()));
+
     [GeneratedRegex(@"\b(?<method>UseNpgsql|UseSqlServer|UseSqlite|UseMySql|UseMySQL|UseOracle)\s*(?:<[^>]+>)?\s*\(", RegexOptions.CultureInvariant)]
     private static partial Regex DisabledProviderCallRegex();
+
+    [GeneratedRegex(@"\bMigrationsAssembly\s*\(", RegexOptions.CultureInvariant)]
+    private static partial Regex DisabledMigrationsAssemblyRegex();
+
+    [GeneratedRegex(@"\bDbContext(?:Attribute)?\s*\(\s*typeof\s*\(", RegexOptions.CultureInvariant)]
+    private static partial Regex DisabledDbContextAttributeRegex();
 }
