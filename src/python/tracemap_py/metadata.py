@@ -23,6 +23,8 @@ class ParsedRequirement:
 
 
 _MAX_INCLUDE_DEPTH = 16
+_MAX_INCLUDE_EXPANSIONS = 128
+_MAX_REQUIREMENTS_FILE_BYTES = 2 * 1024 * 1024
 
 _KNOWN_GLOBAL_OPTIONS_NO_ARG = frozenset({
     "--pre",
@@ -49,6 +51,7 @@ _KNOWN_GLOBAL_OPTIONS_WITH_ARG = (
 _PER_REQ_OPTION_RE = re.compile(
     r"(?:^|\s+)(?:--hash|--install-option|--global-option|--config-settings|--no-binary|--only-binary)(?:=\S+|\s+\S+)"
 )
+_TRAILING_OPTION_RE = re.compile(r"(?:^|\s)(?:--[A-Za-z0-9][A-Za-z0-9_-]*|-[A-Za-z](?:=|\s|$))")
 
 _INCLUDE_DIRECTIVE_RE = re.compile(r"^(?P<flag>-r|--requirement|-c|--constraint)(?:=|\s+)(?P<target>.+)$")
 _BARE_INCLUDE_DIRECTIVE_RE = re.compile(r"^(?:-r|--requirement|-c|--constraint)\s*$")
@@ -60,10 +63,13 @@ _PEP508_DIRECT_RE = re.compile(
     r"\s*@\s*(?P<ref>.+)$"
 )
 
+_PEP440_CLAUSE = r"(?:===|==|!=|<=|>=|~=|<|>)\s*[A-Za-z0-9._+*!-]+"
+_PEP440_SPEC_LIST_RE = re.compile(rf"^{_PEP440_CLAUSE}(?:\s*,\s*{_PEP440_CLAUSE})*$")
+
 _PEP508_SPEC_RE = re.compile(
     r"^(?P<name>[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)"
     r"(?:\s*\[\s*(?P<extras>[A-Za-z0-9._,\s-]+?)\s*\])?"
-    r"(?:\s*\((?P<paren_ver>[^)]*)\)|\s*(?P<ver>(?:===|==|!=|<=|>=|~=|<|>).*))?$"
+    rf"(?:\s*\((?P<paren_ver>[^)]*)\)|\s*(?P<ver>{_PEP440_CLAUSE}(?:\s*,\s*{_PEP440_CLAUSE})*))?$"
 )
 
 _LOCAL_OR_URL_PREFIXES = (
@@ -80,7 +86,41 @@ _LOCAL_OR_URL_PREFIXES = (
     "bzr+",
 )
 
+_WINDOWS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|[A-Za-z]:[^\s\\/@]+[\\/]|\.\\|\.\.\\|\\)")
+
 _ARCHIVE_SUFFIXES = (".whl", ".tar.gz", ".tgz", ".zip", ".tar.bz2", ".tar.xz")
+
+_SAFE_MARKER_IDENTIFIERS = frozenset({
+    "os_name",
+    "sys_platform",
+    "platform_machine",
+    "platform_python_implementation",
+    "platform_release",
+    "platform_system",
+    "platform_version",
+    "python_version",
+    "python_full_version",
+    "implementation_name",
+    "implementation_version",
+    "extra",
+    "and",
+    "or",
+    "in",
+    "not",
+})
+
+_MARKER_TOKEN_RE = re.compile(
+    r"""\s*(?:(?P<str>'[^']*'|"[^"]*")|(?P<op>===|==|!=|<=|>=|~=|<>|<|>|\(|\))|(?P<id>[A-Za-z_][A-Za-z0-9_]*)|(?P<bad>.))"""
+)
+_SAFE_MARKER_LITERAL_RE = re.compile(r"^[A-Za-z0-9._+*! -]{0,48}$")
+_CREDENTIAL_MARKER_HINT_RE = re.compile(
+    r"(?:secret|token|password|passwd|apikey|api_key|bearer|credential|private_key|ghp_|github_pat_|akia|sk-)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_pep503(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name.strip()).lower()
 
 
 def read_package_metadata(
@@ -162,7 +202,7 @@ def _read_poetry_section(poetry: dict, rel: str, manifest: ScanManifest, deps: d
         for extra_name, members in sorted(poetry_extras.items()):
             if isinstance(members, list):
                 for member in members:
-                    key = str(member).strip().lower()
+                    key = _normalize_pep503(str(member))
                     if key:
                         extras_by_pkg.setdefault(key, []).append(str(extra_name))
 
@@ -191,7 +231,8 @@ def _read_poetry_section(poetry: dict, rel: str, manifest: ScanManifest, deps: d
         for group_name, group_body in sorted(groups.items()):
             if not isinstance(group_body, dict):
                 continue
-            group_scope = _poetry_group_scope(str(group_name))
+            group_optional = bool(group_body.get("optional", False))
+            group_scope = "optional" if group_optional else _poetry_group_scope(str(group_name))
             _emit_poetry_mapping(
                 group_body.get("dependencies", {}),
                 rel,
@@ -201,6 +242,8 @@ def _read_poetry_section(poetry: dict, rel: str, manifest: ScanManifest, deps: d
                 dependency_group=f"tool.poetry.group.{group_name}.dependencies",
                 default_scope=group_scope,
                 extras_by_pkg=extras_by_pkg,
+                group_optional=group_optional,
+                optional_group_name=str(group_name) if group_optional else None,
             )
 
 
@@ -223,6 +266,8 @@ def _emit_poetry_mapping(
     dependency_group: str,
     default_scope: str,
     extras_by_pkg: dict[str, list[str]],
+    group_optional: bool = False,
+    optional_group_name: str | None = None,
 ) -> None:
     if not isinstance(values, dict):
         return
@@ -230,7 +275,7 @@ def _emit_poetry_mapping(
         name = str(raw_key).strip().lower()
         if not name or name == "python":
             continue
-        linked_extras = sorted(set(extras_by_pkg.get(name, [])))
+        linked_extras = sorted(set(extras_by_pkg.get(_normalize_pep503(name), [])))
         if isinstance(raw_value, list):
             for idx, item in enumerate(raw_value):
                 if not isinstance(item, dict):
@@ -247,6 +292,8 @@ def _emit_poetry_mapping(
                     default_scope=default_scope,
                     linked_extras=linked_extras,
                     alternative_index=idx,
+                    group_optional=group_optional,
+                    optional_group_name=optional_group_name,
                 )
         elif isinstance(raw_value, dict):
             _emit_poetry_table_entry(
@@ -260,20 +307,27 @@ def _emit_poetry_mapping(
                 default_scope=default_scope,
                 linked_extras=linked_extras,
                 alternative_index=None,
+                group_optional=group_optional,
+                optional_group_name=optional_group_name,
             )
         elif isinstance(raw_value, str):
             if default_scope == "runtime":
                 deps[name] = raw_value.strip()
             props = _package_properties(name, raw_value, "pyproject.toml", dependency_group, default_scope, "poetry")
+            if group_optional:
+                props["optional"] = "true"
+                if optional_group_name:
+                    props["optionalGroup"] = optional_group_name
             if linked_extras:
                 props["poetryExtras"] = ",".join(linked_extras)
+            snippet_hash = sha256_hex(f"{dependency_group}:{name}={raw_value}", 32)
             facts.append(
                 create_fact(
                     manifest,
                     FactTypes.PACKAGE_REFERENCED,
                     RuleIds.PY_PACKAGE,
                     EvidenceTiers.TIER2,
-                    evidence(rel, 1, 1, "PythonMetadataExtractor", ScannerVersions.METADATA),
+                    evidence(rel, 1, 1, "PythonMetadataExtractor", ScannerVersions.METADATA, snippet_hash=snippet_hash),
                     target_symbol=name,
                     contract_element=name,
                     properties=props,
@@ -295,8 +349,10 @@ def _emit_poetry_table_entry(
     default_scope: str,
     linked_extras: list[str],
     alternative_index: int | None,
+    group_optional: bool = False,
+    optional_group_name: str | None = None,
 ) -> None:
-    is_optional = bool(table.get("optional", False))
+    is_optional = bool(table.get("optional", False)) or group_optional
     scope = "optional" if is_optional else default_scope
     version = str(table.get("version", "")).strip() if table.get("version") is not None else ""
     direct_ref = ""
@@ -314,6 +370,8 @@ def _emit_poetry_table_entry(
     props = _package_properties(name, "" if direct_ref else version, "pyproject.toml", dependency_group, scope, "poetry")
     if is_optional:
         props["optional"] = "true"
+        if optional_group_name:
+            props["optionalGroup"] = optional_group_name
     if linked_extras:
         props["poetryExtras"] = ",".join(linked_extras)
     if extras:
@@ -335,13 +393,14 @@ def _emit_poetry_table_entry(
     else:
         tier = EvidenceTiers.TIER2
 
+    snippet_repr = f"{dependency_group}:{name}:{sorted((str(k), str(v)) for k, v in table.items())}"
     facts.append(
         create_fact(
             manifest,
             FactTypes.PACKAGE_REFERENCED,
             RuleIds.PY_PACKAGE,
             tier,
-            evidence(rel, 1, 1, "PythonMetadataExtractor", ScannerVersions.METADATA),
+            evidence(rel, 1, 1, "PythonMetadataExtractor", ScannerVersions.METADATA, snippet_hash=sha256_hex(snippet_repr, 32)),
             target_symbol=name,
             contract_element=name,
             properties=props,
@@ -350,7 +409,7 @@ def _emit_poetry_table_entry(
 
 
 def _read_setup_cfg(path: Path, rel: str, manifest: ScanManifest, deps: dict[str, str], facts: list[CodeFact]) -> None:
-    parser = configparser.ConfigParser()
+    parser = configparser.ConfigParser(delimiters=("=",))
     parser.read(path, encoding="utf-8-sig")
     name = parser.get("metadata", "name", fallback="")
     version = parser.get("metadata", "version", fallback="")
@@ -362,19 +421,50 @@ def _read_setup_cfg(path: Path, rel: str, manifest: ScanManifest, deps: dict[str
             deps[req.name] = req.version
     _append_parsed_dependency_facts(manifest, facts, rel, setup_reqs, "setup.cfg", "options.install_requires", "runtime", "setuptools")
     if parser.has_section("options.extras_require"):
-        for extra_name, raw_extra in sorted(parser.items("options.extras_require")):
-            extra_reqs = _reqs_from_list(raw_extra.splitlines())
-            _append_parsed_dependency_facts(
-                manifest,
-                facts,
-                rel,
-                extra_reqs,
-                "setup.cfg",
-                f"options.extras_require.{extra_name}",
-                "optional",
-                "setuptools",
-                extra_props={"optional": "true", "optionalGroup": extra_name},
-            )
+        for raw_extra_key, raw_extra in sorted(parser.items("options.extras_require")):
+            extra_group, has_colon, key_marker_raw = raw_extra_key.partition(":")
+            extra_group = extra_group.strip()
+            key_marker = key_marker_raw.strip() if has_colon else ""
+            parsed_reqs = _reqs_from_list(raw_extra.splitlines())
+            if key_marker:
+                extra_reqs = [
+                    ParsedRequirement(
+                        name=req.name,
+                        version=req.version,
+                        extras=req.extras,
+                        marker=f"({req.marker}) and ({key_marker})" if req.marker else key_marker,
+                        direct_ref=req.direct_ref,
+                    )
+                    for req in parsed_reqs
+                ]
+            else:
+                extra_reqs = parsed_reqs
+            if extra_group:
+                _append_parsed_dependency_facts(
+                    manifest,
+                    facts,
+                    rel,
+                    extra_reqs,
+                    "setup.cfg",
+                    f"options.extras_require.{extra_group}",
+                    "optional",
+                    "setuptools",
+                    extra_props={"optional": "true", "optionalGroup": extra_group},
+                )
+            else:
+                for req in extra_reqs:
+                    if req.name and not req.direct_ref:
+                        deps[req.name] = req.version
+                _append_parsed_dependency_facts(
+                    manifest,
+                    facts,
+                    rel,
+                    extra_reqs,
+                    "setup.cfg",
+                    "options.extras_require",
+                    "runtime",
+                    "setuptools",
+                )
 
 
 def _package_fact(manifest: ScanManifest, rel: str, line: int, name: str, version: str, source: str) -> CodeFact:
@@ -383,20 +473,36 @@ def _package_fact(manifest: ScanManifest, rel: str, line: int, name: str, versio
         FactTypes.PACKAGE_REFERENCED,
         RuleIds.PY_PACKAGE,
         EvidenceTiers.TIER2,
-        evidence(rel, line, line, "PythonMetadataExtractor", ScannerVersions.METADATA),
+        evidence(rel, line, line, "PythonMetadataExtractor", ScannerVersions.METADATA, snippet_hash=sha256_hex(f"{source}:{name}:{version}", 32)),
         target_symbol=name or source,
         contract_element=name or source,
         properties=_package_properties(name, version, source, "project", "runtime", _package_manager(source)),
     )
 
 
-def _gap_fact(manifest: ScanManifest, rel: str, kind: str, message: str, start_line: int = 1, end_line: int | None = None) -> CodeFact:
+def _gap_fact(
+    manifest: ScanManifest,
+    rel: str,
+    kind: str,
+    message: str,
+    start_line: int = 1,
+    end_line: int | None = None,
+    *,
+    snippet: str | None = None,
+) -> CodeFact:
     return create_fact(
         manifest,
         FactTypes.ANALYSIS_GAP,
         RuleIds.PY_PACKAGE,
         EvidenceTiers.TIER4,
-        evidence(rel, start_line, end_line or start_line, "PythonMetadataExtractor", ScannerVersions.METADATA),
+        evidence(
+            rel,
+            start_line,
+            end_line or start_line,
+            "PythonMetadataExtractor",
+            ScannerVersions.METADATA,
+            snippet_hash=sha256_hex(snippet if snippet is not None else message, 32),
+        ),
         target_symbol=rel,
         properties={"gapKind": kind, "messageHash": sha256_hex(message, 32)},
     )
@@ -440,13 +546,14 @@ def _append_parsed_dependency_facts(
             tier = EvidenceTiers.TIER3
         else:
             tier = EvidenceTiers.TIER2
+        snippet_repr = f"{dependency_group}:{req.name}:{req.extras}:{req.version}:{req.direct_ref}:{req.marker}"
         facts.append(
             create_fact(
                 manifest,
                 FactTypes.PACKAGE_REFERENCED,
                 RuleIds.PY_PACKAGE,
                 tier,
-                evidence(rel, 1, 1, "PythonMetadataExtractor", ScannerVersions.METADATA),
+                evidence(rel, 1, 1, "PythonMetadataExtractor", ScannerVersions.METADATA, snippet_hash=sha256_hex(snippet_repr, 32)),
                 target_symbol=req.name,
                 contract_element=req.name,
                 properties=props,
@@ -530,10 +637,12 @@ def _deps_from_requirements(
     *,
     admitted_include_paths: set[Path] | None = None,
     skipped_include_paths: set[Path] | None = None,
+    max_file_byte_size: int = _MAX_REQUIREMENTS_FILE_BYTES,
 ) -> dict[str, str]:
     root_rel = _rel(path, repo)
     root_role, root_scope, root_provenance = _classify_requirements_file_role(path.name)
     runtime_deps: dict[str, str] = {}
+    expansion_count = [0]
     _walk_requirements_file(
         path=path,
         repo=repo,
@@ -551,6 +660,8 @@ def _deps_from_requirements(
         chain=(path.resolve(),),
         admitted_include_paths=admitted_include_paths,
         skipped_include_paths=skipped_include_paths,
+        expansion_count=expansion_count,
+        max_file_byte_size=max_file_byte_size,
     )
     return runtime_deps
 
@@ -573,14 +684,22 @@ def _walk_requirements_file(
     chain: tuple[Path, ...],
     admitted_include_paths: set[Path] | None,
     skipped_include_paths: set[Path] | None,
+    expansion_count: list[int],
+    max_file_byte_size: int,
 ) -> None:
     rel = _rel(path, repo)
     target_role, target_scope, _ = _classify_requirements_file_role(path.name)
-    text = path.read_text(encoding="utf-8-sig")
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        if included_from is None:
+            raise
+        facts.append(_gap_fact(manifest, rel, "requirements-include-read-error", f"read failed for include {rel}: {type(exc).__name__}"))
+        return
     for start_line, end_line, logical_line in _logical_requirement_lines(text):
         # 1. Include / constraint directives (-r, --requirement, -c, --constraint).
         if _BARE_INCLUDE_DIRECTIVE_RE.match(logical_line):
-            facts.append(_gap_fact(manifest, rel, "requirements-malformed-option", f"missing include target at {rel}:{start_line}", start_line, end_line))
+            facts.append(_gap_fact(manifest, rel, "requirements-malformed-option", f"missing include target at {rel}:{start_line}", start_line, end_line, snippet=logical_line))
             continue
         inc_match = _INCLUDE_DIRECTIVE_RE.match(logical_line)
         if inc_match:
@@ -593,6 +712,7 @@ def _walk_requirements_file(
                 raw_target=raw_target,
                 start_line=start_line,
                 end_line=end_line,
+                logical_line=logical_line,
                 repo=repo,
                 manifest=manifest,
                 facts=facts,
@@ -608,6 +728,8 @@ def _walk_requirements_file(
                 chain=chain,
                 admitted_include_paths=admitted_include_paths,
                 skipped_include_paths=skipped_include_paths,
+                expansion_count=expansion_count,
+                max_file_byte_size=max_file_byte_size,
             )
             continue
 
@@ -629,6 +751,8 @@ def _walk_requirements_file(
                 edge_kind=edge_kind,
                 included_from=included_from,
                 scope_provenance=root_provenance,
+                effective_scope=effective_scope,
+                scope_conflict=scope_conflict,
             )
             continue
 
@@ -636,17 +760,17 @@ def _walk_requirements_file(
         if logical_line.startswith("-"):
             if _is_known_global_option(logical_line):
                 continue
-            facts.append(_gap_fact(manifest, rel, "requirements-malformed-option", f"option line at {rel}:{start_line}", start_line, end_line))
+            facts.append(_gap_fact(manifest, rel, "requirements-malformed-option", f"option line at {rel}:{start_line}", start_line, end_line, snippet=logical_line))
             continue
 
         # 4. Strip per-requirement trailing options (--hash=..., --config-settings=..., etc.).
         cleaned = _strip_per_requirement_options(logical_line)
-        if not cleaned:
-            facts.append(_gap_fact(manifest, rel, "requirements-malformed-option", f"empty after option strip at {rel}:{start_line}", start_line, end_line))
+        if not cleaned or _TRAILING_OPTION_RE.search(cleaned):
+            facts.append(_gap_fact(manifest, rel, "requirements-malformed-option", f"malformed option at {rel}:{start_line}", start_line, end_line, snippet=logical_line))
             continue
 
         # 5. Unnamed local paths, directories, archives, or URLs/VCS refs.
-        if _is_unnamed_path_or_url(cleaned, path.parent):
+        if _is_unnamed_path_or_url(cleaned):
             ref_kind = "direct-url" if ("://" in cleaned or cleaned.lower().startswith(("git+", "hg+", "svn+", "bzr+", "file:"))) else "local-path"
             _append_boundary_fact(
                 manifest,
@@ -664,13 +788,15 @@ def _walk_requirements_file(
                 edge_kind=edge_kind,
                 included_from=included_from,
                 scope_provenance=root_provenance,
+                effective_scope=effective_scope,
+                scope_conflict=scope_conflict,
             )
             continue
 
         # 6. Parse PEP 508 requirement (registry or named direct reference).
         parsed = _parse_requirement_details(cleaned)
         if not parsed or not parsed.name:
-            facts.append(_gap_fact(manifest, rel, "requirements-unparsed-line", f"unparsed requirement at {rel}:{start_line}", start_line, end_line))
+            facts.append(_gap_fact(manifest, rel, "requirements-unparsed-line", f"unparsed requirement at {rel}:{start_line}", start_line, end_line, snippet=logical_line))
             continue
 
         props = _package_properties(
@@ -714,7 +840,7 @@ def _walk_requirements_file(
                 FactTypes.PACKAGE_REFERENCED,
                 RuleIds.PY_PACKAGE,
                 tier,
-                evidence(rel, start_line, end_line, "PythonMetadataExtractor", ScannerVersions.METADATA),
+                evidence(rel, start_line, end_line, "PythonMetadataExtractor", ScannerVersions.METADATA, snippet_hash=sha256_hex(logical_line, 32)),
                 target_symbol=parsed.name,
                 contract_element=parsed.name,
                 properties=props,
@@ -729,6 +855,7 @@ def _follow_include(
     raw_target: str,
     start_line: int,
     end_line: int,
+    logical_line: str,
     repo: Path,
     manifest: ScanManifest,
     facts: list[CodeFact],
@@ -744,36 +871,49 @@ def _follow_include(
     chain: tuple[Path, ...],
     admitted_include_paths: set[Path] | None,
     skipped_include_paths: set[Path] | None,
+    expansion_count: list[int],
+    max_file_byte_size: int,
 ) -> None:
-    if not raw_target or "://" in raw_target or raw_target.startswith(("/", "~")):
-        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-unsupported", f"unsupported include at {parent_rel}:{start_line}", start_line, end_line))
+    if not raw_target or "://" in raw_target or raw_target.startswith(("/", "~")) or _WINDOWS_PATH_RE.match(raw_target):
+        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-unsupported", f"unsupported include at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
         return
     if len(chain) >= _MAX_INCLUDE_DEPTH:
-        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-depth-limit", f"include depth limit at {parent_rel}:{start_line}", start_line, end_line))
+        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-depth-limit", f"include depth limit at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
+        return
+    if expansion_count[0] >= _MAX_INCLUDE_EXPANSIONS:
+        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-expansion-limit", f"include expansion limit at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
         return
     repo_resolved = repo.resolve()
     candidate = (parent_path.parent / raw_target).resolve()
     try:
         rel_parts = candidate.relative_to(repo_resolved).parts
     except ValueError:
-        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-unsupported", f"escape include at {parent_rel}:{start_line}", start_line, end_line))
+        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-unsupported", f"escape include at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
         return
     if any(part in EXCLUDED_DIRS for part in rel_parts):
-        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-unsupported", f"excluded include at {parent_rel}:{start_line}", start_line, end_line))
+        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-unsupported", f"excluded include at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
         return
     if candidate in chain:
-        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-cycle", f"cycle at {parent_rel}:{start_line}", start_line, end_line))
+        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-cycle", f"cycle at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
         return
     if not candidate.is_file():
-        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-missing", f"missing include at {parent_rel}:{start_line}", start_line, end_line))
+        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-missing", f"missing include at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
         return
     if skipped_include_paths is not None and candidate in skipped_include_paths:
-        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-skipped", f"skipped include at {parent_rel}:{start_line}", start_line, end_line))
+        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-skipped", f"skipped include at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
+        return
+    try:
+        if candidate.stat().st_size > max_file_byte_size:
+            facts.append(_gap_fact(manifest, parent_rel, "requirements-include-skipped", f"oversized include at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
+            return
+    except OSError:
+        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-read-error", f"stat failed at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
         return
     if admitted_include_paths is not None and candidate not in admitted_include_paths:
-        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-excluded", f"excluded include at {parent_rel}:{start_line}", start_line, end_line))
+        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-excluded", f"excluded include at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
         return
 
+    expansion_count[0] += 1
     target_role, target_scope, _ = _classify_requirements_file_role(candidate.name)
     # Constraint edges always keep constraint scope; requirement edges never elevate dev/test/unknown to runtime
     # and mark conflicting target filename hints (e.g. -r requirements-constraints.txt) explicitly ambiguous.
@@ -802,6 +942,8 @@ def _follow_include(
         chain=chain + (candidate,),
         admitted_include_paths=admitted_include_paths,
         skipped_include_paths=skipped_include_paths,
+        expansion_count=expansion_count,
+        max_file_byte_size=max_file_byte_size,
     )
 
 
@@ -846,10 +988,12 @@ def _append_boundary_fact(
     edge_kind: str,
     included_from: str | None,
     scope_provenance: str,
+    effective_scope: str = "unknown",
+    scope_conflict: bool = False,
 ) -> None:
     ref_hash = sha256_hex(raw_text, 32)
     props: dict[str, str] = {
-        "dependencyScope": "unknown",
+        "dependencyScope": effective_scope,
         "ecosystem": "python",
         "includeRootFile": root_rel,
         "manifestKind": filename,
@@ -867,13 +1011,15 @@ def _append_boundary_fact(
     }
     if included_from is not None:
         props["includedFrom"] = included_from
+    if scope_conflict:
+        props["scopeConflict"] = "true"
     facts.append(
         create_fact(
             manifest,
             FactTypes.PACKAGE_REFERENCED,
             RuleIds.PY_PACKAGE,
             EvidenceTiers.TIER3,
-            evidence(rel, start_line, end_line, "PythonMetadataExtractor", ScannerVersions.METADATA),
+            evidence(rel, start_line, end_line, "PythonMetadataExtractor", ScannerVersions.METADATA, snippet_hash=ref_hash),
             target_symbol="dependency-boundary",
             properties=props,
         )
@@ -895,22 +1041,22 @@ def _strip_per_requirement_options(line: str) -> str:
     return _PER_REQ_OPTION_RE.sub("", line).strip()
 
 
-def _is_unnamed_path_or_url(line: str, req_dir: Path) -> bool:
+def _is_unnamed_path_or_url(line: str) -> bool:
     stripped = line.strip()
     lower = stripped.lower()
     if lower.startswith(_LOCAL_OR_URL_PREFIXES):
+        return True
+    if _WINDOWS_PATH_RE.match(stripped):
         return True
     if "://" in stripped and " @ " not in stripped and "@" not in stripped.split()[0]:
         return True
     head = stripped.split(";", 1)[0].strip()
     if head.endswith("/") or head.endswith("\\"):
         return True
+    if "@" not in head and ("/" in head or "\\" in head):
+        return True
     if head.lower().endswith(_ARCHIVE_SUFFIXES) and "@" not in head:
         return True
-    if not any(ch in head for ch in ("=", "<", ">", "!", "~", "@", "[")):
-        candidate = req_dir / head
-        if candidate.exists():
-            return True
     return False
 
 
@@ -934,9 +1080,16 @@ def _parse_requirement_details(value: str) -> ParsedRequirement | None:
     spec_match = _PEP508_SPEC_RE.match(body)
     if not spec_match:
         return None
+    paren_ver = spec_match.group("paren_ver")
+    if paren_ver is not None:
+        paren_clean = paren_ver.strip()
+        if paren_clean and not _PEP440_SPEC_LIST_RE.match(paren_clean):
+            return None
+        version = paren_clean
+    else:
+        version = (spec_match.group("ver") or "").strip()
     name = spec_match.group("name").lower()
     extras = _parse_extras(spec_match.group("extras"))
-    version = (spec_match.group("paren_ver") or spec_match.group("ver") or "").strip()
     return ParsedRequirement(name=name, version=version, extras=extras, marker=marker)
 
 
@@ -953,11 +1106,37 @@ def _parse_requirement(value: str) -> tuple[str, str]:
     return parsed.name, parsed.version
 
 
+def _is_safe_environment_marker(marker: str) -> bool:
+    if len(marker) > 256 or _unsafe_package_version(marker) or _CREDENTIAL_MARKER_HINT_RE.search(marker):
+        return False
+    pos = 0
+    saw_token = False
+    while pos < len(marker):
+        match = _MARKER_TOKEN_RE.match(marker, pos)
+        if not match or match.group("bad") is not None:
+            return False
+        pos = match.end()
+        if match.group("id") is not None:
+            saw_token = True
+            if match.group("id") not in _SAFE_MARKER_IDENTIFIERS:
+                return False
+        elif match.group("str") is not None:
+            saw_token = True
+            inner = match.group("str")[1:-1]
+            if not _SAFE_MARKER_LITERAL_RE.match(inner) or _CREDENTIAL_MARKER_HINT_RE.search(inner):
+                return False
+        elif match.group("op") is not None:
+            saw_token = True
+        else:
+            break
+    return saw_token
+
+
 def _marker_properties(marker: str) -> dict[str, str]:
     trimmed = marker.strip()
     if not trimmed:
         return {}
-    if _unsafe_package_version(trimmed):
+    if not _is_safe_environment_marker(trimmed):
         return {"markerHash": sha256_hex(trimmed, 32), "markerRedactionReason": "unsafe-environment-marker"}
     return {"environmentMarker": trimmed}
 

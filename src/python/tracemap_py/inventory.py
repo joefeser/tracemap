@@ -10,6 +10,7 @@ from .pathing import matches_any, relative_to
 
 _INCLUDE_TARGET_RE = re.compile(r"^(?:-r|--requirement|-c|--constraint)(?:=|\s+)(?P<target>.+)$")
 _MAX_INCLUDE_DISCOVERY_DEPTH = 16
+_MAX_INCLUDE_DISCOVERY_FILES = 128
 
 EXCLUDED_DIRS = {
     ".git",
@@ -89,6 +90,7 @@ def _discover_requirements_include_targets(
         and Path(item.absolute_path).suffix == ".txt"
     ]
     seen_paths: set[Path] = set()
+    discovered_includes = 0
     while queue:
         current, depth = queue.pop(0)
         if current in seen_paths or depth >= _MAX_INCLUDE_DISCOVERY_DEPTH:
@@ -96,9 +98,11 @@ def _discover_requirements_include_targets(
         seen_paths.add(current)
         try:
             text = current.read_text(encoding="utf-8-sig")
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
         for raw_target in _extract_raw_include_targets(text):
+            if discovered_includes >= _MAX_INCLUDE_DISCOVERY_FILES:
+                return
             if not raw_target or "://" in raw_target or raw_target.startswith(("/", "~")):
                 continue
             candidate = (current.parent / raw_target).resolve()
@@ -117,6 +121,7 @@ def _discover_requirements_include_targets(
             if options.exclude_globs and matches_any(rel, options.exclude_globs):
                 continue
             if rel not in by_rel:
+                discovered_includes += 1
                 size = candidate.stat().st_size
                 skipped = size > options.max_file_byte_size
                 by_rel[rel] = FileInventoryItem(rel, str(candidate), "PythonRequirementsInclude", size, skipped)

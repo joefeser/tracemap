@@ -444,3 +444,260 @@ def test_1034_class_body_imports_stay_tier2_and_subsequent_class_rebind_shadows(
     assert by_path["/class-httpx"].properties["receiverBinding"] == "imported"
     assert by_path["/class-shadowed"].evidence_tier == "Tier3SyntaxOrTextual"
     assert by_path["/class-shadowed"].properties["receiverBinding"] == "shadowed-local"
+
+
+def test_review_trailing_malformed_options_and_credential_markers_never_leak(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        "repo-review-redaction",
+        {
+            "requirements.txt": (
+                "demo==1 --index-url https://user:topsecret99@example.invalid/simple\n"
+                "paren-bad(==1 --extra-index-url https://tok:hidden42@example.invalid/simple)\n"
+                'cred-marker==1.0; extra == "token=ghp_supersecret123456"\n'
+                'ok-marker==2.0; python_version < "3.12" and sys_platform == "linux"\n'
+            ),
+            "app.py": "x = 1\n",
+        },
+    )
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    serialized = json.dumps([f.to_json() for f in facts])
+
+    assert "topsecret99" not in serialized
+    assert "hidden42" not in serialized
+    assert "ghp_supersecret123456" not in serialized
+    assert "example.invalid" not in serialized
+
+    gaps = [f for f in facts if f.fact_type == "AnalysisGap" and f.properties.get("gapKind") == "requirements-malformed-option"]
+    assert len(gaps) == 2
+
+    pkgs = {f.properties.get("packageName"): f for f in facts if f.fact_type == "PackageReferenced"}
+    assert "demo" not in pkgs
+    assert "paren-bad" not in pkgs
+    assert pkgs["cred-marker"].properties.get("environmentMarker") is None
+    assert pkgs["cred-marker"].properties.get("markerRedactionReason") == "unsafe-environment-marker"
+    assert pkgs["cred-marker"].properties.get("markerHash")
+    assert pkgs["ok-marker"].properties.get("environmentMarker") == 'python_version < "3.12" and sys_platform == "linux"'
+
+
+def test_review_include_bounds_read_errors_and_snippet_hashes(tmp_path: Path) -> None:
+    # Diamond include graph + invalid UTF-8 include + oversized include.
+    files: dict[str, str] = {
+        "requirements.txt": (
+            "fastapi==0.115.0\n"
+            "-r bad-utf8.txt\n"
+            "-r big.txt\n"
+            "-r fanout.txt\n"
+            "uvicorn==0.30.0\n"
+        ),
+        "big.txt": "x==1.0\n" * 1000,
+        "fanout.txt": "\n".join(f"-r leaf{i}.txt" for i in range(135)) + "\n",
+        "app.py": "import fastapi\napp = fastapi.FastAPI()\n@app.get('/ping')\ndef ping(): return {}\n",
+    }
+    for i in range(135):
+        files[f"leaf{i}.txt"] = f"leafpkg{i}==1.0\n"
+    repo = _init_repo(tmp_path, "repo-review-include-bounds", files)
+    (repo / "bad-utf8.txt").write_bytes(b"\xff\xfe\xfa\n")
+
+    from dataclasses import replace
+
+    opts = replace(make_options(str(repo), str(tmp_path / "out")), max_file_byte_size=4096)
+    _, facts = scan(opts)
+
+    pkgs = {f.properties.get("packageName"): f for f in facts if f.fact_type == "PackageReferenced"}
+    assert "fastapi" in pkgs
+    assert "uvicorn" in pkgs
+    # Runtime deps collected before bad-utf8.txt still power FastAPI route extraction.
+    assert any(f.fact_type == "HttpRouteBinding" and f.properties.get("normalizedPathTemplate") == "/ping" for f in facts)
+
+    gap_kinds = {f.properties.get("gapKind") for f in facts if f.fact_type == "AnalysisGap"}
+    assert "requirements-include-read-error" in gap_kinds
+    assert "requirements-include-skipped" in gap_kinds
+    assert "requirements-include-expansion-limit" in gap_kinds or "requirements-include-excluded" in gap_kinds
+
+    # Every PythonMetadataExtractor fact (package, boundary, gap) carries a non-empty snippet_hash.
+    meta_facts = [f for f in facts if f.evidence.extractor_id == "PythonMetadataExtractor"]
+    assert meta_facts
+    assert all(f.evidence.snippet_hash and len(f.evidence.snippet_hash) == 32 for f in meta_facts)
+
+
+def test_review_windows_paths_bare_dir_collision_and_boundary_scope(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        "repo-review-paths-scope",
+        {
+            "requests/__init__.py": "VALUE = 1\n",
+            "requirements.txt": (
+                "requests==2.32.3\n"
+                "C:\\vendor\\internal-lib\n"
+                ".\\local\\helper\n"
+            ),
+            "requirements-dev.txt": (
+                "-e ./tools/devpkg\n"
+                "-c constraints.txt\n"
+            ),
+            "constraints.txt": (
+                "./pinned-local\n"
+            ),
+        },
+    )
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+
+    # Sibling requests/ directory must NOT mask bare registry requirement `requests`.
+    req_facts = [f for f in facts if f.fact_type == "PackageReferenced" and f.properties.get("packageName") == "requests"]
+    assert len(req_facts) == 1
+    assert req_facts[0].evidence_tier == "Tier2Structural"
+    assert req_facts[0].properties.get("packageVersion") == "==2.32.3"
+
+    # Windows paths are classified as local-path boundaries (not unparsed gaps).
+    boundaries = [f for f in facts if f.fact_type == "PackageReferenced" and f.target_symbol == "dependency-boundary"]
+    win_boundaries = [b for b in boundaries if b.evidence.file_path == "requirements.txt"]
+    assert len(win_boundaries) == 2
+    assert all(b.properties.get("referenceKind") == "local-path" for b in win_boundaries)
+    assert all(b.properties.get("dependencyScope") == "runtime" for b in win_boundaries)
+
+    dev_editable = [b for b in boundaries if b.evidence.file_path == "requirements-dev.txt"]
+    assert len(dev_editable) == 1
+    assert dev_editable[0].properties.get("dependencyScope") == "development"
+
+    constraint_boundary = [b for b in boundaries if b.evidence.file_path == "constraints.txt"]
+    assert len(constraint_boundary) == 1
+    assert constraint_boundary[0].properties.get("dependencyScope") == "constraint"
+
+    assert not any(
+        f.fact_type == "AnalysisGap" and f.properties.get("gapKind") == "requirements-unparsed-line"
+        for f in facts
+    )
+
+
+def test_review_poetry_optional_group_pep503_extras_setup_cfg_marker_and_bom_lockfile(tmp_path: Path) -> None:
+    pyproject_body = (
+        "[tool.poetry]\n"
+        'name = "demo-app"\n'
+        'version = "1.0.0"\n'
+        "\n"
+        "[tool.poetry.dependencies]\n"
+        'python = "^3.11"\n'
+        'my-pkg = { version = "^1.2", optional = true }\n'
+        "\n"
+        "[tool.poetry.extras]\n"
+        'accel = ["my_pkg"]\n'
+        "\n"
+        "[tool.poetry.group.dev]\n"
+        "optional = true\n"
+        "\n"
+        "[tool.poetry.group.dev.dependencies]\n"
+        'pytest = "^8.0"\n'
+    )
+    poetry_lock = (
+        "[[package]]\n"
+        'name = "my-pkg"\n'
+        'version = "1.2.3"\n'
+        "\n"
+        "[[package]]\n"
+        'name = "transitive-lib"\n'
+        'version = "0.5.0"\n'
+        "\n"
+        "[metadata]\n"
+        'lock-version = "2.0"\n'
+    )
+    setup_cfg = (
+        "[metadata]\n"
+        "name = demo-app\n"
+        "version = 1.0.0\n"
+        "[options.extras_require]\n"
+        'testing:python_version < "3.12" =\n'
+        "    coverage>=7.0\n"
+    )
+    repo = _init_repo(
+        tmp_path,
+        "repo-review-poetry-setup-bom",
+        {
+            "pyproject.toml": "\ufeff" + pyproject_body,
+            "poetry.lock": "\ufeff" + poetry_lock,
+            "setup.cfg": setup_cfg,
+            "app.py": "x = 1\n",
+        },
+    )
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    pkgs = [f for f in facts if f.fact_type == "PackageReferenced"]
+
+    my_pkg = next(f for f in pkgs if f.properties.get("packageName") == "my-pkg" and f.properties.get("packageManager") == "poetry" and f.properties.get("manifestKind") == "pyproject.toml")
+    assert my_pkg.properties.get("poetryExtras") == "accel"
+
+    dev_pytest = next(f for f in pkgs if f.properties.get("packageName") == "pytest")
+    assert dev_pytest.properties.get("dependencyScope") == "optional"
+    assert dev_pytest.properties.get("optional") == "true"
+    assert dev_pytest.properties.get("optionalGroup") == "dev"
+
+    coverage = next(f for f in pkgs if f.properties.get("packageName") == "coverage")
+    assert coverage.properties.get("optionalGroup") == "testing"
+    assert coverage.properties.get("environmentMarker") == 'python_version < "3.12"'
+
+    lock_my_pkg = next(f for f in pkgs if f.properties.get("packageName") == "my-pkg" and f.properties.get("manifestKind") == "poetry.lock")
+    assert lock_my_pkg.properties.get("dependencyRelation") == "direct"
+    lock_trans = next(f for f in pkgs if f.properties.get("packageName") == "transitive-lib" and f.properties.get("manifestKind") == "poetry.lock")
+    assert lock_trans.properties.get("dependencyRelation") == "transitive"
+
+
+def test_review_http_execution_order_global_nonlocal_and_conditional_imports(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path,
+        "repo-review-http-flow",
+        {
+            "app.py": (
+                "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING:\n"
+                "    import httpx\n"
+                'httpx.get("/type-checking-only")\n'
+                'requests.get("/before-module-import")\n'
+                "import requests\n"
+                'requests.get("/after-module-import")\n'
+                "\n"
+                "def late_local_import():\n"
+                '    requests.get("/before-local-import")\n'
+                "    import requests\n"
+                '    requests.get("/after-local-import")\n'
+                "\n"
+                "def uses_global_without_rebind():\n"
+                "    global requests\n"
+                '    requests.get("/global-read")\n'
+                "\n"
+                "def outer_with_nonlocal():\n"
+                "    import httpx as hx\n"
+                "    def inner_read():\n"
+                "        nonlocal hx\n"
+                '        hx.get("/nonlocal-read")\n'
+                "    return inner_read\n"
+                "\n"
+                "def conditional_branch(flag):\n"
+                "    if flag:\n"
+                "        import httpx\n"
+                "        import httpx as chx\n"
+                '    httpx.get("/conditional-import")\n'
+                '    chx.get("/conditional-alias")\n'
+                "\n"
+                "class BodyOrder:\n"
+                '    a = requests.get("/class-inherits-module")\n'
+                "    requests = build_fake()\n"
+                '    b = requests.get("/class-after-shadow")\n'
+            ),
+        },
+    )
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    by_path = {f.properties["normalizedPathTemplate"]: f for f in facts if f.fact_type == "HttpCallDetected"}
+
+    assert by_path["/type-checking-only"].evidence_tier == "Tier3SyntaxOrTextual"
+    assert by_path["/before-module-import"].evidence_tier == "Tier3SyntaxOrTextual"
+    assert by_path["/after-module-import"].evidence_tier == "Tier2Structural"
+    assert by_path["/before-local-import"].evidence_tier == "Tier3SyntaxOrTextual"
+    assert by_path["/after-local-import"].evidence_tier == "Tier2Structural"
+    assert by_path["/global-read"].evidence_tier == "Tier2Structural"
+    assert by_path["/global-read"].properties["receiverBinding"] == "imported"
+    assert by_path["/nonlocal-read"].evidence_tier == "Tier2Structural"
+    assert by_path["/nonlocal-read"].properties["receiverBinding"] == "imported"
+    assert by_path["/conditional-import"].evidence_tier == "Tier3SyntaxOrTextual"
+    assert "/conditional-alias" not in by_path or by_path["/conditional-alias"].evidence_tier == "Tier3SyntaxOrTextual"
+    assert by_path["/class-inherits-module"].evidence_tier == "Tier2Structural"
+    assert by_path["/class-after-shadow"].evidence_tier == "Tier3SyntaxOrTextual"
+    assert by_path["/class-after-shadow"].properties["receiverBinding"] == "shadowed-local"
