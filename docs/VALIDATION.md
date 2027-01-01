@@ -756,7 +756,8 @@ To keep single-change pull requests fast without reducing `dev`/`main` coverage:
 - **Per-adapter gating (`adapter-validation.yml`)**: `select_adapters()` in
   `scripts/select_dotnet_test_lane.py` emits `run_typescript`, `run_python`, `run_jvm`,
   `run_swift`, and `run_combine`. On pull requests, non-.NET adapters run when their
-  `src/<adapter>/` or `samples/<adapter>-*` paths are touched; changes to cross-adapter
+  `src/<adapter>/`, `samples/<adapter>-*`, or adapter-consumed schema paths (such as
+  `docs/contracts/base44-static-evidence.v1.schema.json` for TypeScript) are touched; changes to cross-adapter
   contract or shared-fixture paths (`TraceMap.Combine`, `TraceMap.Storage`,
   `TraceMap.Cli/Program.cs`, `TraceMap.Reporting/CombinedDependencyReport.cs`,
   `samples/sql-shape-fixtures/`, `samples/contract-deltas/`, `samples/modern-sample/`,

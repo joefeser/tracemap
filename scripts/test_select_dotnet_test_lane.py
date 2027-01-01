@@ -388,6 +388,9 @@ class AdapterSelectionTests(unittest.TestCase):
     def test_single_adapter_pr_triggers_only_that_adapter(self) -> None:
         ts = MODULE.select_adapters(["src/typescript/src/index.ts"], PR)
         self.assertEqual((True, False, False, False, False), (ts.typescript, ts.python, ts.jvm, ts.swift, ts.combine))
+        ts_schema = MODULE.select_adapters(["docs/contracts/base44-static-evidence.v1.schema.json"], PR)
+        self.assertEqual((True, False, False, False, False),
+                         (ts_schema.typescript, ts_schema.python, ts_schema.jvm, ts_schema.swift, ts_schema.combine))
         py = MODULE.select_adapters(["samples/python-fastapi-sample/app.py"], PR)
         self.assertEqual((False, True, False, False, False), (py.typescript, py.python, py.jvm, py.swift, py.combine))
         jvm = MODULE.select_adapters(["src/jvm/src/main/java/App.java"], PR)

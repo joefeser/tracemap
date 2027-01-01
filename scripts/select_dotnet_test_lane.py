@@ -120,7 +120,7 @@ CROSS_ADAPTER_PREFIXES: tuple[str, ...] = (
 
 # Non-.NET adapters -> changed path prefixes that trigger that adapter on pull requests.
 ADAPTER_TRIGGERS: dict[str, tuple[str, ...]] = {
-    "typescript": ("src/typescript/", "samples/typescript-"),
+    "typescript": ("src/typescript/", "samples/typescript-", "docs/contracts/base44-static-evidence.v1.schema.json"),
     "python": ("src/python/", "samples/python-"),
     "jvm": ("src/jvm/", "samples/jvm-"),
     "swift": ("src/swift/", "samples/swift-"),
