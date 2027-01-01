@@ -48,7 +48,7 @@ prLoopPacket:
       - site/scripts/validate.ts
   hostedReviewers:
     baz:
-      authority: advisory
+      authority: advisory_only
       quorumGroups: []
       # Baz is advisory-only while retiring; unresolved Baz threads still block until addressed.
       maxFixCycles: 5

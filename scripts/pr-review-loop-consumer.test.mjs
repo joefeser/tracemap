@@ -23,7 +23,7 @@ const loadedPacket = await loadPacket(options)
 assert.equal(loadedPacket.configSource.laneConfig.status, 'loaded')
 assert.equal(loadedPacket.configSource.laneConfig.repoLocal, true)
 assert.equal(loadedPacket.configSource.laneConfig.committed, true)
-assert.equal(loadedPacket.hostedReviewers.baz.authority, 'advisory')
+assert.equal(loadedPacket.hostedReviewers.baz.authority, 'advisory_only')
 
 for (const invalid of ['missing', 'altered', 'external', 'untracked', 'overlay']) {
   test(`real ACK loader rejects ${invalid} lane authority`, async () => {

@@ -32,7 +32,7 @@ function boundedCurrentHeadRecoveryEligible({ codexCurrent, qodoRequestCountZero
     && /requirement:\s*disabled\b/.test(qodo)
     && /waitUntilReturnedBeforeProcessing:\s*false\b/.test(qodo)
     && /requestRetryCeiling:\s*0\b/.test(qodo)
-    && /authority:\s*advisory\b/.test(baz)
+    && /authority:\s*advisory_only\b/.test(baz)
     && !/- trustedCodeReview\b/.test(baz)
     && /requirement:\s*required\b/.test(codex)
     && /waitUntilReturnedBeforeProcessing:\s*true\b/.test(codex)
@@ -56,7 +56,7 @@ test('TraceMap admits stable ACK v0.5.2 through v0.5.x with Codex required and B
 })
 
 test('freshness cycle limits match the documented scoped contract', () => {
-  assert.match(baz, /authority:\s*advisory\b/)
+  assert.match(baz, /authority:\s*advisory_only\b/)
   assert.doesNotMatch(baz, /localReviewFallback:/)
   assert.match(reviewFreshnessPolicy, /^    maxFreshReviewFixCycles: 6\s*$/m)
   assert.match(runbook, /Codex freshness recovery allows at most six fix cycles/)
@@ -95,5 +95,5 @@ test('WITS publication opt-in retains owner and CI gates', () => {
     requireGitHubApproval: true,
     requireOwnerPasskeyMerge: true,
   })
-  assert.match(baz, /authority:\s*advisory\b/)
+  assert.match(baz, /authority:\s*advisory_only\b/)
 })
