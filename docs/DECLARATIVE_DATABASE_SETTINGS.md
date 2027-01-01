@@ -105,6 +105,7 @@ With `tracemap-typescript/0.3.0`:
   - `sqlserver`: `mssql`, `tedious`
   - `mongodb`: `mongodb`, `mongoose`
   - Multi-engine ORMs (`@prisma/client`, `prisma`, `drizzle-orm`, `knex`, `typeorm`, `sequelize`, `kysely`), `devDependencies`, `peerDependencies`, `optionalDependencies`, `package-lock.json` entries, and sibling packages NEVER establish a production provider hint.
+  - Wire-compatible dialect/driver pairs are treated as consistent without overwriting the declared provider token or family: `turso` with `sqlite` (`@libsql/client`), `cockroachdb` with `postgresql` (`pg`), and `singlestore` with `mysql` (`mysql2`). Incompatible pairs (for example `turso` + `pg` or `postgresql` + `mysql2`) fail closed as conflicts.
 
 #### TypeScript Explicit SQL Linkage
 

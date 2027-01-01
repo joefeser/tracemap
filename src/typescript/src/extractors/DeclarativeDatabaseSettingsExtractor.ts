@@ -75,6 +75,20 @@ const NPM_PROVIDER_PACKAGES: Readonly<Record<string, string>> = Object.freeze({
   mongoose: "mongodb"
 });
 
+// Closed compatibility map for declarative dialects/providers that legitimately use a
+// wire-compatible runtime driver family (preserving the declared token and family).
+const COMPATIBLE_DRIVER_FAMILIES: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
+  turso: new Set(["sqlite"]),
+  cockroachdb: new Set(["postgresql"]),
+  singlestore: new Set(["mysql"])
+});
+
+function isCompatibleSettingAndDriverFamily(configuredFamily: string, driverOrIntentFamily: string): boolean {
+  if (configuredFamily === driverOrIntentFamily) {
+    return true;
+  }
+  return COMPATIBLE_DRIVER_FAMILIES[configuredFamily]?.has(driverOrIntentFamily) ?? false;
+}
 const SAFE_DATASOURCE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const SAFE_MIGRATION_SET_ID = /^[A-Za-z0-9._-]{1,128}$/;
 const SAFE_PACKAGE_NAME = /^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i;
@@ -1536,7 +1550,7 @@ function reconcileModule(
   let settingDependencyConflict = false;
   if (configuredSettingStatus === "resolved"
     && depHint.status === "resolved"
-    && configuredFamily !== depHint.family) {
+    && !isCompatibleSettingAndDriverFamily(configuredFamily, depHint.family)) {
     settingDependencyConflict = true;
     facts.push(createDbGap(manifest, {
       filePath: state.moduleScope.modulePath || primaryFile,
@@ -1945,7 +1959,7 @@ function emitSqlResourceFact(
     resolvedProviderFamily = explicitIntentEngine;
     resolvedProviderBasis = "explicit-sql-ownership-intent";
     resolvedTier = EvidenceTiers.Tier2Structural;
-    const configuredDisagrees = observedConfiguredFamilies.some((family) => family !== explicitIntentEngine);
+    const configuredDisagrees = observedConfiguredFamilies.some((family) => !isCompatibleSettingAndDriverFamily(family, explicitIntentEngine));
     const dependencyDisagrees = observedDependencyFamilies.some((family) => family !== explicitIntentEngine);
     if (configuredDisagrees || dependencyDisagrees) {
       lowerLayerDisagreement = true;

@@ -1144,6 +1144,84 @@ describe("DeclarativeDatabaseSettings (FX-14a)", () => {
     expect(drizzleSql?.properties.resolvedProviderFamily).toBe("postgresql");
   });
 
+  it("accepts wire-compatible dialect/driver pairs (turso+@libsql/client, cockroachdb+pg, singlestore+mysql2) while failing closed on incompatible pairs", async () => {
+    const repo = await createGitRepo({
+      // Compatible pairs:
+      "packages/turso-ok/package.json": JSON.stringify({ name: "turso-ok", dependencies: { "@libsql/client": "^0.14.0" } }, null, 2),
+      "packages/turso-ok/drizzle.config.ts": [
+        "import { defineConfig } from 'drizzle-kit';",
+        "export default defineConfig({ dialect: 'turso', out: './drizzle' });"
+      ].join("\n"),
+      "packages/turso-ok/drizzle/001.sql": "CREATE TABLE t1 (id INT);\n",
+
+      "packages/cockroach-ok/package.json": JSON.stringify({ name: "cockroach-ok", dependencies: { pg: "^8.11.0" } }, null, 2),
+      "packages/cockroach-ok/prisma/schema.prisma": "datasource db {\n  provider = \"cockroachdb\"\n}\n",
+      "packages/cockroach-ok/sql/001.sql": "CREATE TABLE t2 (id INT);\n",
+      "packages/cockroach-ok/sql/001.sql.tracemap-sql-ownership.json": JSON.stringify({
+        schemaVersion: "sql-ownership/v1",
+        ownerProject: "../package.json",
+        migrationSetId: "cockroach-set"
+      }, null, 2),
+
+      "packages/singlestore-ok/package.json": JSON.stringify({ name: "singlestore-ok", dependencies: { mysql2: "^3.9.0" } }, null, 2),
+      "packages/singlestore-ok/drizzle.config.ts": [
+        "import { defineConfig } from 'drizzle-kit';",
+        "export default defineConfig({ dialect: 'singlestore', out: './drizzle' });"
+      ].join("\n"),
+      "packages/singlestore-ok/drizzle/001.sql": "CREATE TABLE t3 (id INT);\n",
+
+      // Incompatible negative controls:
+      "packages/turso-bad/package.json": JSON.stringify({ name: "turso-bad", dependencies: { pg: "^8.11.0" } }, null, 2),
+      "packages/turso-bad/drizzle.config.ts": [
+        "import { defineConfig } from 'drizzle-kit';",
+        "export default defineConfig({ dialect: 'turso', out: './drizzle' });"
+      ].join("\n"),
+      "packages/turso-bad/drizzle/001.sql": "CREATE TABLE t4 (id INT);\n",
+
+      "packages/singlestore-bad/package.json": JSON.stringify({ name: "singlestore-bad", dependencies: { pg: "^8.11.0" } }, null, 2),
+      "packages/singlestore-bad/drizzle.config.ts": [
+        "import { defineConfig } from 'drizzle-kit';",
+        "export default defineConfig({ dialect: 'singlestore', out: './drizzle' });"
+      ].join("\n"),
+      "packages/singlestore-bad/drizzle/001.sql": "CREATE TABLE t5 (id INT);\n"
+    });
+
+    const out = await tempDir();
+    const result = await scan(scanOptions(repo, out));
+    const sqlResources = result.facts.filter((fact) => fact.factType === FactTypes.SqlResourceDeclared);
+    const conflictGaps = result.facts.filter((fact) =>
+      fact.factType === FactTypes.AnalysisGap
+      && fact.properties.gapKind === "database-setting-dependency-conflict"
+    );
+
+    const tursoOk = sqlResources.find((fact) => fact.evidence.filePath === "packages/turso-ok/drizzle/001.sql");
+    expect(tursoOk?.evidenceTier).toBe("Tier2Structural");
+    expect(tursoOk?.properties.resolvedProviderFamily).toBe("turso");
+    expect(tursoOk?.properties.resolvedProviderBasis).toBe("declarative-database-setting");
+    expect(tursoOk?.properties.dependencyHintFamily).toBe("sqlite");
+
+    const cockroachOk = sqlResources.find((fact) => fact.evidence.filePath === "packages/cockroach-ok/sql/001.sql");
+    expect(cockroachOk?.evidenceTier).toBe("Tier2Structural");
+    expect(cockroachOk?.properties.resolvedProviderFamily).toBe("cockroachdb");
+    expect(cockroachOk?.properties.dependencyHintFamily).toBe("postgresql");
+
+    const singlestoreOk = sqlResources.find((fact) => fact.evidence.filePath === "packages/singlestore-ok/drizzle/001.sql");
+    expect(singlestoreOk?.evidenceTier).toBe("Tier2Structural");
+    expect(singlestoreOk?.properties.resolvedProviderFamily).toBe("singlestore");
+    expect(singlestoreOk?.properties.dependencyHintFamily).toBe("mysql");
+
+    expect(conflictGaps.map((fact) => fact.properties.module).sort()).toEqual([
+      "packages/singlestore-bad",
+      "packages/turso-bad"
+    ]);
+    for (const badSqlPath of ["packages/turso-bad/drizzle/001.sql", "packages/singlestore-bad/drizzle/001.sql"]) {
+      const resource = sqlResources.find((fact) => fact.evidence.filePath === badSqlPath);
+      expect(resource?.evidenceTier).toBe("Tier4Unknown");
+      expect(resource?.properties.resolvedProviderFamily).toBe("unknown");
+      expect(resource?.properties.resolvedProviderBasis).toBe("conflicting-inference");
+    }
+  });
+
   it("preserves legacy compatibility by not manufacturing settings on repos without Prisma, Drizzle, or SQL files", async () => {
     const out = await tempDir();
     const result = await scan(scanOptions(path.join(repoRoot, "samples/typescript-modern-sample"), out));
