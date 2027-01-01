@@ -820,5 +820,49 @@ namespace PublicSql.CSharp
             new SqlDataAdapter(command).Fill(result);
             return result;
         }
+        public DataSet ClosureJaggedArrayStoreProduce(string connection)
+        {
+            // #926 jagged-array positive control: compatible stores into jagged
+            // reference arrays (exact inner array, covariant reference inner array
+            // into object[][], and null inner slot) must succeed.
+            string[][] groups = new string[][] { new string[] { "public.jagged_group" }, null };
+            object[][] covariantGroups = new object[2][];
+            covariantGroups[0] = new string[] { connection };
+            covariantGroups[1] = null;
+            var stored = new SqlConnection("public-jagged-store");
+            var command = new SqlCommand(groups[0][0], stored);
+            command.CommandType = CommandType.StoredProcedure;
+            var result = new DataSet();
+            new SqlDataAdapter(command).Fill(result);
+            return result;
+        }
+        public DataSet ClosureCovariantJaggedStoreProduce(string connection)
+        {
+            // #926 jagged-array negative pin: storing an incompatible inner array
+            // (SqlParameter[] into string[][] via covariant object[] alias) throws
+            // ArrayTypeMismatchException and must refuse lifecycle-array-store-type.
+            object[] alias = new string[1][];
+            alias[0] = new SqlParameter[1];
+            var stored = new SqlConnection("public-jagged-bad");
+            var command = new SqlCommand("public.jagged_bad", stored);
+            command.CommandType = CommandType.StoredProcedure;
+            var result = new DataSet();
+            new SqlDataAdapter(command).Fill(result);
+            return result;
+        }
+        public DataSet ClosureCovariantValueArrayStoreProduce(string connection)
+        {
+            // #926 jagged-array negative pin: value-type arrays are not covariant
+            // with object[], so storing int[] into object[][] via object[] alias
+            // throws ArrayTypeMismatchException and must refuse lifecycle-array-store-type.
+            object[] alias = new object[1][];
+            alias[0] = new int[1];
+            var stored = new SqlConnection("public-jagged-value-bad");
+            var command = new SqlCommand("public.jagged_value_bad", stored);
+            command.CommandType = CommandType.StoredProcedure;
+            var result = new DataSet();
+            new SqlDataAdapter(command).Fill(result);
+            return result;
+        }
     }
 }

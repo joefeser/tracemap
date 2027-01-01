@@ -483,6 +483,61 @@ internal static partial class IlSqlLifecycleExtractor
             }
             return false;
         }
+        private static readonly string[] CorePrimitiveArrayNames =
+            ["Object", "String", "Boolean", "Byte", "SByte", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Single", "Double", "Char", "IntPtr", "UIntPtr"];
+        private static string CanonicalArrayElement(string bareType)
+        {
+            foreach (var primitive in CorePrimitiveArrayNames)
+                if (IlSqlLifecycleApis.TypeOperand("t:" + bareType, primitive))
+                    return $"type(namespace:6:System|names:{primitive.Length}:{primitive})";
+            return bareType;
+        }
+        private bool IsKnownReferenceType(string bareType)
+        {
+            if (bareType.EndsWith("[]", StringComparison.Ordinal)) return true;
+            var canonical = CanonicalArrayElement(bareType);
+            if (canonical is "type(namespace:6:System|names:6:Object)" or "type(namespace:6:System|names:6:String)")
+                return true;
+            var operand = "t:" + bareType;
+            return IlSqlLifecycleApis.CoreTypeOperand(operand, "System.Collections", "ArrayList")
+                || IlSqlLifecycleApis.DataTypeOperand(operand, "System.Data.SqlClient", "SqlParameter")
+                || IlSqlLifecycleApis.DataTypeOperand(operand, "System.Data.Common", "DbParameter")
+                || IlSqlLifecycleApis.DataTypeOperand(operand, "System.Data", "DataSet")
+                || IlSqlLifecycleApis.DataTypeOperand(operand, "System.Data", "DataTable")
+                || IlSqlLifecycleApis.DataTypeOperand(operand, "System.Data", "DataRow")
+                || IlSqlLifecycleApis.DataTypeOperand(operand, "System.Data.SqlClient", "SqlCommand")
+                || IlSqlLifecycleApis.DataTypeOperand(operand, "System.Data.Common", "DbCommand")
+                || IlSqlLifecycleApis.DataTypeOperand(operand, "System.Data.SqlClient", "SqlConnection")
+                || IlSqlLifecycleApis.DataTypeOperand(operand, "System.Data.Common", "DbConnection")
+                || IlSqlLifecycleApis.DataTypeOperand(operand, "System.Data.SqlClient", "SqlDataAdapter")
+                || IsTrackedReferenceCustomType(bareType);
+        }
+        private bool IsArrayElementAssignable(string expectedBareElement, string actualBareElement, int depth = 0)
+        {
+            if (depth >= 8) return false;
+            var expected = CanonicalArrayElement(expectedBareElement);
+            var actual = CanonicalArrayElement(actualBareElement);
+            if (actual == expected) return true;
+            if (expected == "type(namespace:6:System|names:6:Object)")
+                return IsKnownReferenceType(actual);
+            static string ScopePrefix(string bare)
+            {
+                var index = bare.IndexOf("type(", StringComparison.Ordinal);
+                return index > 0 ? bare[..index] : "";
+            }
+            if (ScopePrefix(expected) == ScopePrefix(actual)
+                && (IlSqlLifecycleApis.DataTypeOperand("t:" + expected, "System.Data.Common", "DbParameter")
+                        && IlSqlLifecycleApis.DataTypeOperand("t:" + actual, "System.Data.SqlClient", "SqlParameter")
+                    || IlSqlLifecycleApis.DataTypeOperand("t:" + expected, "System.Data.Common", "DbCommand")
+                        && IlSqlLifecycleApis.DataTypeOperand("t:" + actual, "System.Data.SqlClient", "SqlCommand")
+                    || IlSqlLifecycleApis.DataTypeOperand("t:" + expected, "System.Data.Common", "DbConnection")
+                        && IlSqlLifecycleApis.DataTypeOperand("t:" + actual, "System.Data.SqlClient", "SqlConnection")))
+                return true;
+            if (expected.EndsWith("[]", StringComparison.Ordinal)
+                && actual.EndsWith("[]", StringComparison.Ordinal))
+                return IsArrayElementAssignable(expected[..^2], actual[..^2], depth + 1);
+            return false;
+        }
         private bool IsCompatibleArrayStore(ObjectState array, Value value)
         {
             // Covariant reference-type array stores validate the stored value
@@ -492,6 +547,11 @@ internal static partial class IlSqlLifecycleExtractor
             if (array.Type.Kind != "type") return false;
             if (value.Kind is "local-address" or "field-address") return false;
             var bareElement = BareTypeText(array.Type.Text);
+            if (bareElement.EndsWith("[]", StringComparison.Ordinal))
+                return value.Kind == "null"
+                    || value.Kind == "object" && heap.TryGetValue(value.Text, out var innerArray)
+                        && innerArray.Kind == "array" && innerArray.Type.Kind == "type"
+                        && IsArrayElementAssignable(bareElement[..^2], BareTypeText(innerArray.Type.Text));
             var elementOperand = "t:" + bareElement;
             if (IlSqlLifecycleApis.TypeOperand(elementOperand, "Object"))
                 return value.Kind is "null" or "string" or "computed-string" or "int" or "computed-int"
@@ -524,6 +584,9 @@ internal static partial class IlSqlLifecycleExtractor
                 || IlSqlLifecycleApis.DataTypeOperand(elementOperand, "System.Data.Common", "DbConnection"))
                 return value.Kind == "null"
                     || value.Kind == "object" && heap.TryGetValue(value.Text, out var connState) && connState.Kind == "sql-connection";
+            if (IlSqlLifecycleApis.DataTypeOperand(elementOperand, "System.Data.SqlClient", "SqlDataAdapter"))
+                return value.Kind == "null"
+                    || value.Kind == "object" && heap.TryGetValue(value.Text, out var adapterState) && adapterState.Kind == "adapter";
             if (IlSqlLifecycleApis.CoreTypeOperand(elementOperand, "System.Collections", "ArrayList"))
                 return value.Kind == "null"
                     || value.Kind == "object" && heap.TryGetValue(value.Text, out var listState) && listState.Kind == "arraylist";

@@ -1103,6 +1103,23 @@ public sealed class IlSqlClosureShapeTests
         Assert.Single(compatible.Executions);
         Assert.NotNull(compatible.Entry);
         Assert.Single(Assert.Single(compatible.Entry!.Commands).Parameters);
+
+        // Jagged reference arrays: compatible inner array stores (exact string[],
+        // covariant string[] into object[][], and null slots) succeed, while
+        // incompatible inner arrays (SqlParameter[] into string[][], int[] into
+        // object[][]) refuse lifecycle-array-store-type.
+        var jaggedCompatible = Extract(bodies, "ClosureJaggedArrayStoreProduce");
+        Assert.True(jaggedCompatible.Gaps.Count == 0, "GAPS->> " + string.Join(" <<OR>> ", jaggedCompatible.Gaps) + " <<-");
+        Assert.Single(jaggedCompatible.Executions);
+        Assert.NotNull(jaggedCompatible.Entry);
+
+        var jaggedIncompatible = Extract(bodies, "ClosureCovariantJaggedStoreProduce");
+        Assert.Equal("lifecycle-array-store-type", Assert.Single(jaggedIncompatible.Gaps));
+        Assert.Empty(jaggedIncompatible.Executions);
+
+        var jaggedValueIncompatible = Extract(bodies, "ClosureCovariantValueArrayStoreProduce");
+        Assert.Equal("lifecycle-array-store-type", Assert.Single(jaggedValueIncompatible.Gaps));
+        Assert.Empty(jaggedValueIncompatible.Executions);
     }
 
     [Fact]
