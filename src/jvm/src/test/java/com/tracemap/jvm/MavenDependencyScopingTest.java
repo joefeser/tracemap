@@ -88,7 +88,7 @@ final class MavenDependencyScopingTest {
             assertEquals("dependencyManagement", managed.properties().get("dependencyScope"));
             assertEquals("dependency-management", managed.properties().get("declarationRole"));
             assertEquals("managed", managed.properties().get("directness"));
-            assertEquals("parent", managed.properties().get("projectRole"));
+            assertEquals("aggregator", managed.properties().get("projectRole"));
             assertEquals(".", managed.properties().get("modulePath"));
             assertTrue(managed.evidence().startLine() > 1, "expected real start line, got " + managed.evidence().startLine());
             assertTrue(managed.evidence().endLine() >= managed.evidence().startLine());
@@ -624,6 +624,114 @@ final class MavenDependencyScopingTest {
 
         CodeFact helper = pkgs.stream().filter(f -> "compiler-helper".equals(f.properties().get("artifactId"))).findFirst().orElseThrow();
         assertEquals("org.apache.maven.plugins:maven-compiler-plugin", helper.properties().get("pluginCoordinate"));
+    }
+
+    @Test
+    void handlesBomOnlyRoleInheritsParentPrefixedChildSectionsStandaloneCrInvalidRootSpanAndSafeGaps() throws Exception {
+        Path repo = Files.createDirectory(temp.resolve("sourcery-controls"));
+        Files.createDirectories(repo.resolve("bom"));
+        Files.createDirectories(repo.resolve("child-no-reactor"));
+        Files.createDirectories(repo.resolve("prefixed-children"));
+        Files.createDirectories(repo.resolve("cr-only"));
+        Files.createDirectories(repo.resolve("invalid-root-prolog"));
+
+        // Standalone BOM with packaging=pom and no <modules> must NOT claim parent role.
+        Files.writeString(repo.resolve("bom/pom.xml"), """
+            <project>
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>standalone-bom</artifactId>
+              <version>1.0.0</version>
+              <packaging>pom</packaging>
+            </project>
+            """);
+
+        // Project with <parent> not listed in any aggregator's <modules> must NOT claim reactor module.
+        Files.writeString(repo.resolve("child-no-reactor/pom.xml"), """
+            <project>
+              <modelVersion>4.0.0</modelVersion>
+              <parent>
+                <groupId>com.example</groupId>
+                <artifactId>external-parent</artifactId>
+                <version>1.0.0</version>
+              </parent>
+              <artifactId>independent-child</artifactId>
+              <dependencies>
+                <dependency>
+                  <groupId>${bad}\n<b>inject</b></groupId>
+                  <artifactId>safe-gap-test</artifactId>
+                  <version>1.0.0</version>
+                </dependency>
+              </dependencies>
+            </project>
+            """);
+
+        // Prefixed child sections under unprefixed <project> must still be extracted.
+        Files.writeString(repo.resolve("prefixed-children/pom.xml"), """
+            <project xmlns:m="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>prefixed-child-app</artifactId>
+              <version>1.0.0</version>
+              <m:dependencies>
+                <m:dependency>
+                  <m:groupId>org.slf4j</m:groupId>
+                  <m:artifactId>slf4j-api</m:artifactId>
+                  <m:version>2.0.13</m:version>
+                </m:dependency>
+              </m:dependencies>
+            </project>
+            """);
+
+        // Standalone CR line endings must slice per-dependency snippets instead of hashing the whole POM.
+        String crPom = "<project>\r<modelVersion>4.0.0</modelVersion>\r<groupId>com.example</groupId>\r<artifactId>cr-app</artifactId>\r<version>1.0.0</version>\r<dependencies>\r<dependency>\r<groupId>com.example</groupId>\r<artifactId>cr-a</artifactId>\r<version>1.0.0</version>\r</dependency>\r<dependency>\r<groupId>com.example</groupId>\r<artifactId>cr-b</artifactId>\r<version>2.0.0</version>\r</dependency>\r</dependencies>\r</project>\r";
+        Files.writeString(repo.resolve("cr-only/pom.xml"), crPom);
+
+        // Prefixed root after XML prolog + comment must point gap span at line 3 and still emit MavenLockfileUnavailable.
+        Files.writeString(repo.resolve("invalid-root-prolog/pom.xml"), """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!-- prolog comment -->
+            <m:project xmlns:m="http://maven.apache.org/POM/4.0.0">
+              <m:modelVersion>4.0.0</m:modelVersion>
+            </m:project>
+            """);
+        initGit(repo);
+
+        ScanResult result = scan(repo, temp.resolve("sourcery-controls-out"));
+
+        CodeFact bomProject = result.facts().stream()
+            .filter(f -> FactTypes.PROJECT_DECLARED.equals(f.factType()) && "bom/pom.xml".equals(f.evidence().filePath()))
+            .findFirst().orElseThrow();
+        assertEquals("pom-only", bomProject.properties().get("projectRole"));
+
+        CodeFact childProject = result.facts().stream()
+            .filter(f -> FactTypes.PROJECT_DECLARED.equals(f.factType()) && "child-no-reactor/pom.xml".equals(f.evidence().filePath()))
+            .findFirst().orElseThrow();
+        assertEquals("inherits-parent", childProject.properties().get("projectRole"));
+
+        // Raw markup / newlines from unresolved coordinate must never leak into manifest gaps or report.md.
+        assertFalse(result.manifest().knownGaps().stream().anyMatch(g -> g.contains("<b>inject</b>") || g.contains("\n")));
+        String reportMd = Files.readString(temp.resolve("sourcery-controls-out/report.md"));
+        assertFalse(reportMd.contains("<b>inject</b>"));
+
+        assertTrue(packages(result).stream().anyMatch(f ->
+            "prefixed-children/pom.xml".equals(f.evidence().filePath())
+                && "org.slf4j:slf4j-api".equals(f.properties().get("packageName"))));
+
+        List<CodeFact> crDeps = packages(result).stream()
+            .filter(f -> "cr-only/pom.xml".equals(f.evidence().filePath()))
+            .toList();
+        assertEquals(2, crDeps.size());
+        assertNotEquals(crDeps.get(0).evidence().snippetHash(), crDeps.get(1).evidence().snippetHash());
+
+        CodeFact invalidRootGap = result.facts().stream()
+            .filter(f -> FactTypes.ANALYSIS_GAP.equals(f.factType())
+                && "MavenInvalidRootElement".equals(f.properties().get("gapKind"))
+                && "invalid-root-prolog/pom.xml".equals(f.evidence().filePath()))
+            .findFirst().orElseThrow();
+        assertEquals(3, invalidRootGap.evidence().startLine());
+        assertEquals(5, invalidRootGap.evidence().endLine());
+        assertTrue(result.manifest().knownGaps().contains("MavenLockfileUnavailable: invalid-root-prolog/pom.xml"));
     }
 
     private static List<CodeFact> packages(ScanResult result) {

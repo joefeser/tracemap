@@ -48,12 +48,13 @@ public final class BuildFileExtractor {
 
     public static List<CodeFact> extract(ScanManifest manifest, List<FileInventoryItem> files, AnalysisGapCollector gaps) {
         List<CodeFact> facts = new ArrayList<>();
+        java.util.Set<java.nio.file.Path> reactorModules = collectReactorModulePoms(files);
         for (FileInventoryItem file : files) {
             if (file.skipped()) {
                 continue;
             }
             switch (file.kind()) {
-                case "MavenProject" -> extractMaven(manifest, file, facts, gaps);
+                case "MavenProject" -> extractMaven(manifest, file, reactorModules, facts, gaps);
                 case "GradleBuild", "GradleSettings" -> extractGradle(manifest, file, facts, gaps);
                 default -> {
                 }
@@ -62,19 +63,71 @@ public final class BuildFileExtractor {
         return facts;
     }
 
+    private static java.util.Set<java.nio.file.Path> collectReactorModulePoms(List<FileInventoryItem> files) {
+        java.util.Set<java.nio.file.Path> modules = new java.util.HashSet<>();
+        for (FileInventoryItem file : files) {
+            if (file.skipped() || !"MavenProject".equals(file.kind())) {
+                continue;
+            }
+            try {
+                byte[] rawBytes = Files.readAllBytes(file.absolutePath());
+                String decodedText = decodeXmlText(rawBytes);
+                Document document = parseXmlWithLines(rawBytes, decodedText);
+                Element project = document.getDocumentElement();
+                if (project == null || !"project".equals(project.getTagName())) {
+                    continue;
+                }
+                Element modulesEl = firstDirectChild(project, "modules");
+                if (modulesEl == null) {
+                    continue;
+                }
+                var pomDir = file.absolutePath().getParent();
+                if (pomDir == null) {
+                    continue;
+                }
+                for (Element moduleEl : directChildren(modulesEl, "module")) {
+                    String modText = moduleEl.getTextContent();
+                    if (modText == null || modText.isBlank()) {
+                        continue;
+                    }
+                    String trimmed = modText.trim();
+                    var candidate = pomDir.resolve(trimmed).normalize();
+                    if (Files.isDirectory(candidate)) {
+                        candidate = candidate.resolve("pom.xml").normalize();
+                    } else if (!candidate.getFileName().toString().endsWith(".xml")) {
+                        candidate = candidate.resolve("pom.xml").normalize();
+                    }
+                    modules.add(candidate.toAbsolutePath().normalize());
+                }
+            } catch (Exception ignored) {
+                // Parse failures are reported during extractMaven.
+            }
+        }
+        return modules;
+    }
+
     private static final Pattern XML_ENCODING_DECL = Pattern.compile("<\\?xml\\b[^>]*\\bencoding\\s*=\\s*['\"]([^'\"]+)['\"]");
 
-    private static void extractMaven(ScanManifest manifest, FileInventoryItem file, List<CodeFact> facts, AnalysisGapCollector gaps) {
+    private static void extractMaven(
+        ScanManifest manifest,
+        FileInventoryItem file,
+        java.util.Set<java.nio.file.Path> reactorModules,
+        List<CodeFact> facts,
+        AnalysisGapCollector gaps) {
         try {
             byte[] rawBytes = Files.readAllBytes(file.absolutePath());
             String decodedText = decodeXmlText(rawBytes);
-            String[] sourceLines = decodedText.split("\r?\n", -1);
+            String[] sourceLines = decodedText.split("\r\n|\n|\r", -1);
             Document document = parseXmlWithLines(rawBytes, decodedText);
             Element project = document.getDocumentElement();
             if (project == null || !"project".equals(project.getTagName())) {
+                int rootStart = project == null ? 1 : elementStartLine(project);
+                int rootEnd = project == null ? 1 : elementEndLine(project);
                 String message = "Maven POM root element must be unprefixed <project>";
-                facts.add(mavenGap(manifest, file, 1, 1, sourceLines, "MavenInvalidRootElement", message, Map.of()));
+                facts.add(mavenGap(manifest, file, rootStart, rootEnd, sourceLines, "MavenInvalidRootElement", message, Map.of()));
                 gaps.add("MavenInvalidRootElement: " + file.relativePath());
+                facts.add(mavenLockfileCapabilityGap(manifest, file));
+                gaps.add("MavenLockfileUnavailable: " + file.relativePath());
                 return;
             }
             String groupId = firstDirectText(project, "groupId");
@@ -101,16 +154,24 @@ public final class BuildFileExtractor {
                 }
             }
             Element modulesElement = firstDirectChild(project, "modules");
-            boolean hasModules = modulesElement != null && !directChildren(modulesElement, "module").isEmpty();
-            boolean isParentProject = "pom".equalsIgnoreCase(packaging) || hasModules;
+            boolean isAggregator = modulesElement != null && !directChildren(modulesElement, "module").isEmpty();
+            boolean isReactorModule = reactorModules.contains(file.absolutePath().toAbsolutePath().normalize());
             boolean hasParent = parent != null;
-            String projectRole = (isParentProject && hasParent)
-                ? "parent-and-module"
-                : isParentProject
-                    ? "parent"
-                    : hasParent
-                        ? "module"
-                        : "standalone";
+            boolean isPomPackaging = "pom".equalsIgnoreCase(packaging);
+            String projectRole;
+            if (isAggregator && isReactorModule) {
+                projectRole = "aggregator-and-module";
+            } else if (isAggregator) {
+                projectRole = "aggregator";
+            } else if (isReactorModule) {
+                projectRole = "module";
+            } else if (isPomPackaging) {
+                projectRole = "pom-only";
+            } else if (hasParent) {
+                projectRole = "inherits-parent";
+            } else {
+                projectRole = "standalone";
+            }
             String modulePath = moduleDirectory(file.relativePath());
             String packageName = safe(groupId) + ":" + safe(artifactId);
 
@@ -311,15 +372,17 @@ public final class BuildFileExtractor {
             boolean unresolvedCoordinate = depGroup.contains("${") || depArtifact.contains("${");
             if (unresolvedCoordinate) {
                 String coordRaw = depGroup + ":" + depArtifact;
+                String coordHash = Hashes.sha256(coordRaw, 32);
                 String message = "Unresolved Maven coordinate expression in " + sectionPath;
                 ctx.facts().add(mavenGap(ctx.manifest(), ctx.file(), startLine, endLine, ctx.sourceLines(),
                     "MavenUnresolvedCoordinateExpression", message,
-                    props("coordinateHash", Hashes.sha256(coordRaw, 32), "declarationOrdinal", String.valueOf(ordinal),
+                    props("coordinateHash", coordHash, "declarationOrdinal", String.valueOf(ordinal),
                         "declarationRole", effectiveRole, "sectionPath", sectionPath)));
-                ctx.gaps().add("DynamicBuildValue: " + ctx.file().relativePath() + " dependency " + coordRaw);
+                ctx.gaps().add("DynamicBuildValue: " + ctx.file().relativePath() + ":" + startLine + " (" + effectiveRole + ", coordinateHash=" + coordHash.substring(0, 16) + ")");
             }
             if (depVersion != null && depVersion.contains("${")) {
-                ctx.gaps().add("DynamicBuildValue: " + ctx.file().relativePath() + " dependency " + depGroup + ":" + depArtifact);
+                String coordHash = Hashes.sha256(depGroup + ":" + depArtifact, 16);
+                ctx.gaps().add("DynamicBuildValue: " + ctx.file().relativePath() + ":" + startLine + " (version, coordinateHash=" + coordHash + ")");
             }
 
             String dependencyName = depGroup + ":" + depArtifact;
@@ -613,6 +676,12 @@ public final class BuildFileExtractor {
         return slash < 0 ? "." : relativePath.substring(0, slash);
     }
 
+    private static String localTagName(Element element) {
+        String tagName = element.getTagName();
+        int colon = tagName.indexOf(':');
+        return colon >= 0 ? tagName.substring(colon + 1) : tagName;
+    }
+
     private static List<Element> directChildren(Element parent, String tag) {
         List<Element> result = new ArrayList<>();
         if (parent == null) {
@@ -621,7 +690,7 @@ public final class BuildFileExtractor {
         NodeList children = parent.getChildNodes();
         for (int i = 0; i < children.getLength(); i++) {
             Node child = children.item(i);
-            if (child instanceof Element element && tag.equals(element.getTagName())) {
+            if (child instanceof Element element && tag.equals(localTagName(element))) {
                 result.add(element);
             }
         }
@@ -719,7 +788,7 @@ public final class BuildFileExtractor {
         NodeList children = parent.getChildNodes();
         for (int i = 0; i < children.getLength(); i++) {
             Node child = children.item(i);
-            if (child instanceof Element element && tag.equals(element.getTagName())) {
+            if (child instanceof Element element && tag.equals(localTagName(element))) {
                 return element;
             }
         }
