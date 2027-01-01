@@ -113,9 +113,11 @@ interface ModuleSettingSummary {
   configuredSettingKey: string;
   configuredSettingStatus: "resolved" | "ambiguous" | "conflicting" | "dynamic" | "none";
   configuredTier: string;
+  observedConfiguredFamilies: string[];
   dependencyHintFamily: string;
   dependencyHintStatus: "resolved" | "conflicting-families" | "none";
   dependencyHintPackages: string[];
+  observedDependencyFamilies: string[];
   settingDependencyConflict: boolean;
 }
 
@@ -197,7 +199,8 @@ export async function extractDeclarativeDatabaseSettingsFacts(
     const depHint = dependencyHintsByModulePath.get(state.moduleScope.modulePath) ?? {
       family: "unknown",
       status: "none" as const,
-      packages: [] as string[]
+      packages: [] as string[],
+      observedFamilies: [] as string[]
     };
     const summary = reconcileModule(manifest, state, depHint, facts, gapCollector);
     summariesByModulePath.set(key, summary);
@@ -209,7 +212,8 @@ export async function extractDeclarativeDatabaseSettingsFacts(
       const depHint = dependencyHintsByModulePath.get(pkgPath) ?? {
         family: "unknown",
         status: "none" as const,
-        packages: [] as string[]
+        packages: [] as string[],
+        observedFamilies: [] as string[]
       };
       summariesByModulePath.set(pkgPath, {
         moduleScope: pkgScope,
@@ -221,9 +225,11 @@ export async function extractDeclarativeDatabaseSettingsFacts(
         configuredSettingKey: "none",
         configuredSettingStatus: "none",
         configuredTier: EvidenceTiers.Tier4Unknown,
+        observedConfiguredFamilies: [],
         dependencyHintFamily: depHint.family,
         dependencyHintStatus: depHint.status,
         dependencyHintPackages: depHint.packages,
+        observedDependencyFamilies: depHint.observedFamilies,
         settingDependencyConflict: false
       });
     }
@@ -232,14 +238,18 @@ export async function extractDeclarativeDatabaseSettingsFacts(
   // Collect explicit SQL ownership links (sql-ownership/v1 manifests & sidecars + static Drizzle `out` paths).
   const sqlPathsSet = new Set(sqlItems.map((item) => item.relativePath));
   const ownershipClaims = new Map<string, OwnershipClaim[]>();
+  const invalidExplicitSqlPaths = new Set<string>();
   const addClaim = (claim: OwnershipClaim) => {
     const existing = ownershipClaims.get(claim.sqlPath) ?? [];
     existing.push(claim);
     ownershipClaims.set(claim.sqlPath, existing);
   };
+  const markInvalidExplicit = (sqlPath: string) => {
+    invalidExplicitSqlPaths.add(sqlPath);
+  };
 
   for (const item of ownershipItems) {
-    await parseOwnershipFile(manifest, repoPath, item, packageJsonByPath, packageBoundaryCache, sqlItems, sqlPathsSet, addClaim, facts, gapCollector);
+    await parseOwnershipFile(manifest, repoPath, item, packageJsonByPath, packageBoundaryCache, sqlItems, sqlPathsSet, addClaim, markInvalidExplicit, facts, gapCollector);
   }
 
   for (const link of drizzleOutLinks) {
@@ -276,6 +286,7 @@ export async function extractDeclarativeDatabaseSettingsFacts(
       manifest,
       sqlItem,
       ownershipClaims.get(sqlItem.relativePath) ?? [],
+      invalidExplicitSqlPaths.has(sqlItem.relativePath),
       summariesByModulePath,
       facts,
       gapCollector
@@ -376,7 +387,7 @@ function collectScopedRuntimeDependencyHints(
   packageJsonByPath: ReadonlyMap<string, ModuleScope>,
   facts: CodeFact[],
   gapCollector?: AnalysisGapCollector
-): Map<string, { family: string; status: "resolved" | "conflicting-families" | "none"; packages: string[] }> {
+): Map<string, { family: string; status: "resolved" | "conflicting-families" | "none"; packages: string[]; observedFamilies: string[] }> {
   const driversByPkgJson = new Map<string, Map<string, Set<string>>>();
 
   for (const fact of existingFacts) {
@@ -408,7 +419,7 @@ function collectScopedRuntimeDependencyHints(
     names.add(pkgName);
   }
 
-  const result = new Map<string, { family: string; status: "resolved" | "conflicting-families" | "none"; packages: string[] }>();
+  const result = new Map<string, { family: string; status: "resolved" | "conflicting-families" | "none"; packages: string[]; observedFamilies: string[] }>();
   for (const [pkgPath, byFamily] of [...driversByPkgJson.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     const families = [...byFamily.keys()].sort();
     const allPackages = [...byFamily.values()].flatMap((set) => [...set]).sort();
@@ -432,9 +443,9 @@ function collectScopedRuntimeDependencyHints(
           dependencyHintPackages: allPackages.join(",")
         }
       }, gapCollector, "Package declares conflicting runtime database driver families."));
-      result.set(pkgPath, { family: "unknown", status: "conflicting-families", packages: allPackages });
+      result.set(pkgPath, { family: "unknown", status: "conflicting-families", packages: allPackages, observedFamilies: families });
     } else if (families.length === 1) {
-      result.set(pkgPath, { family: families[0], status: "resolved", packages: allPackages });
+      result.set(pkgPath, { family: families[0], status: "resolved", packages: allPackages, observedFamilies: families });
     }
   }
   return result;
@@ -1472,7 +1483,7 @@ function reconcileModule(
     prismaDatasourceCount: number;
     hasDynamicOrInvalidGap: boolean;
   },
-  depHint: { family: string; status: "resolved" | "conflicting-families" | "none"; packages: string[] },
+  depHint: { family: string; status: "resolved" | "conflicting-families" | "none"; packages: string[]; observedFamilies: string[] },
   facts: CodeFact[],
   gapCollector?: AnalysisGapCollector
 ): ModuleSettingSummary {
@@ -1552,9 +1563,11 @@ function reconcileModule(
     configuredSettingKey,
     configuredSettingStatus,
     configuredTier,
+    observedConfiguredFamilies: distinctFamilies,
     dependencyHintFamily: depHint.family,
     dependencyHintStatus: depHint.status,
     dependencyHintPackages: depHint.packages,
+    observedDependencyFamilies: depHint.observedFamilies,
     settingDependencyConflict
   };
 }
@@ -1572,11 +1585,36 @@ async function parseOwnershipFile(
   sqlItems: readonly FileInventoryItem[],
   sqlPathsSet: ReadonlySet<string>,
   addClaim: (claim: OwnershipClaim) => void,
+  markInvalidExplicit: (sqlPath: string) => void,
   facts: CodeFact[],
   gapCollector?: AnalysisGapCollector
 ): Promise<void> {
   const scope = await resolveModuleScope(repoPath, item.relativePath, packageJsonByPath, packageBoundaryCache);
-  const failInvalid = () => {
+  const baseDir = posixDirname(item.relativePath);
+  const isSidecar = item.relativePath.endsWith(OWNERSHIP_SIDECAR_SUFFIX);
+  const sidecarTargetSql = isSidecar
+    ? item.relativePath.slice(0, -".tracemap-sql-ownership.json".length)
+    : null;
+
+  const markRootInvalidScope = () => {
+    if (sidecarTargetSql) {
+      if (sqlPathsSet.has(sidecarTargetSql)) {
+        markInvalidExplicit(sidecarTargetSql);
+      }
+      return;
+    }
+    const prefix = baseDir === "." ? "" : `${baseDir}/`;
+    for (const sqlItem of sqlItems) {
+      if (!prefix || sqlItem.relativePath.startsWith(prefix)) {
+        markInvalidExplicit(sqlItem.relativePath);
+      }
+    }
+  };
+
+  const failInvalid = (markRoot = false) => {
+    if (markRoot) {
+      markRootInvalidScope();
+    }
     facts.push(createDbGap(manifest, {
       filePath: item.relativePath,
       startLine: 1,
@@ -1589,7 +1627,7 @@ async function parseOwnershipFile(
   };
 
   if (item.skipped) {
-    failInvalid();
+    failInvalid(true);
     return;
   }
 
@@ -1597,12 +1635,12 @@ async function parseOwnershipFile(
   try {
     text = await fs.readFile(item.absolutePath, "utf8");
   } catch {
-    failInvalid();
+    failInvalid(true);
     return;
   }
 
   if (hasDuplicateJsonKeys(text)) {
-    failInvalid();
+    failInvalid(true);
     return;
   }
 
@@ -1610,34 +1648,32 @@ async function parseOwnershipFile(
   try {
     parsed = JSON.parse(text) as unknown;
   } catch {
-    failInvalid();
+    failInvalid(true);
     return;
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    failInvalid();
+    failInvalid(true);
     return;
   }
 
   const root = parsed as Record<string, unknown>;
-  const baseDir = posixDirname(item.relativePath);
-  const isSidecar = item.relativePath.endsWith(OWNERSHIP_SIDECAR_SUFFIX);
 
   if (isSidecar) {
     if (!keysWithin(root, SIDECAR_ROOT_KEYS) || root.schemaVersion !== OWNERSHIP_SCHEMA_VERSION) {
-      failInvalid();
+      failInvalid(true);
       return;
     }
-    const targetSql = item.relativePath.slice(0, -".tracemap-sql-ownership.json".length);
+    const targetSql = sidecarTargetSql!;
     if (!sqlPathsSet.has(targetSql)) {
-      failInvalid();
+      failInvalid(false);
       return;
     }
     const owner = resolveOwnerPackageJson(baseDir, root.ownerProject, packageJsonByPath);
     const intent = parseOptionalEngineFamily(root.engineFamily);
     const setId = parseOptionalMigrationSetId(root.migrationSetId);
     if (!owner || intent === null || setId === null) {
-      failInvalid();
+      failInvalid(true);
       return;
     }
     addClaim({
@@ -1655,45 +1691,35 @@ async function parseOwnershipFile(
   if (!keysWithin(root, MANIFEST_ROOT_KEYS)
     || root.schemaVersion !== OWNERSHIP_SCHEMA_VERSION
     || !Array.isArray(root.mappings)) {
-    failInvalid();
+    failInvalid(true);
     return;
   }
 
   for (const entry of root.mappings) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      failInvalid();
+      failInvalid(true);
       continue;
     }
     const mapping = entry as Record<string, unknown>;
-    if (!keysWithin(mapping, MANIFEST_MAPPING_KEYS)) {
-      failInvalid();
-      continue;
-    }
-    const owner = resolveOwnerPackageJson(baseDir, mapping.ownerProject, packageJsonByPath);
-    const intent = parseOptionalEngineFamily(mapping.engineFamily);
-    const setId = parseOptionalMigrationSetId(mapping.migrationSetId);
     const recursive = mapping.recursive === undefined ? false : typeof mapping.recursive === "boolean" ? mapping.recursive : null;
-    if (!owner || intent === null || setId === null || recursive === null) {
-      failInvalid();
-      continue;
-    }
+    const effectiveRecursive = recursive ?? true;
 
     const matchedSqlPaths = new Set<string>();
-    let validEntry = true;
+    let pathsValid = true;
 
     if (mapping.sqlPaths !== undefined) {
       if (!Array.isArray(mapping.sqlPaths)) {
-        validEntry = false;
+        pathsValid = false;
       } else {
         for (const rawPath of mapping.sqlPaths) {
           if (typeof rawPath !== "string") {
-            validEntry = false;
-            break;
+            pathsValid = false;
+            continue;
           }
           const resolved = resolveBoundedRelativePath(baseDir, rawPath);
           if (resolved === null) {
-            validEntry = false;
-            break;
+            pathsValid = false;
+            continue;
           }
           if (sqlPathsSet.has(resolved)) {
             matchedSqlPaths.add(resolved);
@@ -1702,23 +1728,23 @@ async function parseOwnershipFile(
       }
     }
 
-    if (validEntry && mapping.sqlDirectories !== undefined) {
+    if (mapping.sqlDirectories !== undefined) {
       if (!Array.isArray(mapping.sqlDirectories)) {
-        validEntry = false;
+        pathsValid = false;
       } else {
         for (const rawDir of mapping.sqlDirectories) {
           if (typeof rawDir !== "string") {
-            validEntry = false;
-            break;
+            pathsValid = false;
+            continue;
           }
           const resolvedDir = resolveBoundedRelativePath(baseDir, rawDir);
           if (resolvedDir === null) {
-            validEntry = false;
-            break;
+            pathsValid = false;
+            continue;
           }
           for (const sqlItem of sqlItems) {
             const sqlDir = posixDirname(sqlItem.relativePath);
-            if (recursive
+            if (effectiveRecursive
               ? (resolvedDir === "." || sqlDir === resolvedDir || sqlDir.startsWith(`${resolvedDir}/`))
               : sqlDir === resolvedDir) {
               matchedSqlPaths.add(sqlItem.relativePath);
@@ -1728,8 +1754,17 @@ async function parseOwnershipFile(
       }
     }
 
-    if (!validEntry || (mapping.sqlPaths === undefined && mapping.sqlDirectories === undefined)) {
-      failInvalid();
+    const keysValid = keysWithin(mapping, MANIFEST_MAPPING_KEYS);
+    const owner = resolveOwnerPackageJson(baseDir, mapping.ownerProject, packageJsonByPath);
+    const intent = parseOptionalEngineFamily(mapping.engineFamily);
+    const setId = parseOptionalMigrationSetId(mapping.migrationSetId);
+    const hasSelector = mapping.sqlPaths !== undefined || mapping.sqlDirectories !== undefined;
+
+    if (!keysValid || !owner || intent === null || setId === null || recursive === null || !pathsValid || !hasSelector) {
+      for (const sqlPath of matchedSqlPaths) {
+        markInvalidExplicit(sqlPath);
+      }
+      failInvalid(!hasSelector && matchedSqlPaths.size === 0);
       continue;
     }
 
@@ -1751,6 +1786,7 @@ function emitSqlResourceFact(
   manifest: ScanManifest,
   sqlItem: FileInventoryItem,
   claims: readonly OwnershipClaim[],
+  hasInvalidExplicitIntent: boolean,
   summariesByModulePath: ReadonlyMap<string, ModuleSettingSummary>,
   facts: CodeFact[],
   gapCollector?: AnalysisGapCollector
@@ -1786,7 +1822,7 @@ function emitSqlResourceFact(
           ownershipBasis: "unowned",
           ownershipStatus: "unowned",
           parserSwitchAllowed: "false",
-          resolvedProviderBasis: "unknown",
+          resolvedProviderBasis: hasInvalidExplicitIntent ? "invalid-explicit-intent" : "unknown",
           resolvedProviderFamily: "unknown",
           runtimeUseProven: "false",
           scope: "unowned",
@@ -1870,7 +1906,7 @@ function emitSqlResourceFact(
 
   const distinctIntents = [...new Set(claims.map((claim) => claim.explicitIntentEngine).filter((engine) => engine !== "unknown"))].sort();
   const intentConflict = distinctIntents.length > 1;
-  const explicitIntentEngine = distinctIntents.length === 1 ? distinctIntents[0] : "unknown";
+  const explicitIntentEngine = !hasInvalidExplicitIntent && distinctIntents.length === 1 ? distinctIntents[0] : "unknown";
 
   const configuredFamily = summary?.configuredFamily ?? "unknown";
   const configuredFamilySource = summary?.configuredFamilySource ?? "none";
@@ -1879,13 +1915,20 @@ function emitSqlResourceFact(
   const dependencyHintFamily = summary?.dependencyHintFamily ?? "unknown";
   const dependencyHintStatus = summary?.dependencyHintStatus ?? "none";
   const dependencyHintPackages = summary?.dependencyHintPackages ?? [];
+  const observedConfiguredFamilies = summary?.observedConfiguredFamilies ?? [];
+  const observedDependencyFamilies = summary?.observedDependencyFamilies ?? [];
 
   let resolvedProviderFamily = "unknown";
   let resolvedProviderBasis = "unknown";
   let resolvedTier: string = EvidenceTiers.Tier4Unknown;
   let lowerLayerDisagreement = false;
 
-  if (intentConflict) {
+  if (hasInvalidExplicitIntent) {
+    // Invalid explicit sql-ownership/v1 declarations fail closed and never fall through to weaker layers.
+    resolvedProviderFamily = "unknown";
+    resolvedProviderBasis = "invalid-explicit-intent";
+    resolvedTier = EvidenceTiers.Tier4Unknown;
+  } else if (intentConflict) {
     resolvedProviderFamily = "unknown";
     resolvedProviderBasis = "conflicting-inference";
     resolvedTier = EvidenceTiers.Tier4Unknown;
@@ -1902,9 +1945,21 @@ function emitSqlResourceFact(
     resolvedProviderFamily = explicitIntentEngine;
     resolvedProviderBasis = "explicit-sql-ownership-intent";
     resolvedTier = EvidenceTiers.Tier2Structural;
-    if ((configuredFamily !== "unknown" && configuredFamily !== explicitIntentEngine)
-      || (dependencyHintFamily !== "unknown" && dependencyHintFamily !== explicitIntentEngine)) {
+    const configuredDisagrees = observedConfiguredFamilies.some((family) => family !== explicitIntentEngine);
+    const dependencyDisagrees = observedDependencyFamilies.some((family) => family !== explicitIntentEngine);
+    if (configuredDisagrees || dependencyDisagrees) {
       lowerLayerDisagreement = true;
+      const extra: Record<string, string> = {
+        configuredFamily,
+        dependencyHintFamily,
+        explicitIntentEngine
+      };
+      if (observedConfiguredFamilies.length > 0) {
+        extra.observedConfiguredFamilies = observedConfiguredFamilies.join(",");
+      }
+      if (observedDependencyFamilies.length > 0) {
+        extra.observedDependencyFamilies = observedDependencyFamilies.join(",");
+      }
       facts.push(createDbGap(manifest, {
         filePath: sqlItem.relativePath,
         startLine: 1,
@@ -1913,11 +1968,7 @@ function emitSqlResourceFact(
         gapKind: "sql-attribution-intent-lower-layer-disagreement",
         configurationKey: "sql-ownership/v1",
         settingSource: "sql-resource",
-        extra: {
-          configuredFamily,
-          dependencyHintFamily,
-          explicitIntentEngine
-        }
+        extra
       }, gapCollector, "Explicit sql-ownership/v1 engineFamily disagreed with lower-layer declarative setting or dependency hint."));
     }
   } else {

@@ -50,7 +50,7 @@ Every `DatabaseSettingDeclared`, `SqlResourceDeclared`, and gap fact preserves:
   - `dependencyHintFamily`, `dependencyHintStatus`, optional `dependencyHintPackages`
   - `lowerLayerDisagreement`: `"true"` | `"false"`
   - `resolvedProviderFamily`: canonical allowlisted family or `"unknown"`
-  - `resolvedProviderBasis`: `"explicit-sql-ownership-intent"` | `"declarative-database-setting"` | `"scoped-dependency-hint"` | `"conflicting-inference"` | `"unknown"`
+  - `resolvedProviderBasis`: `"explicit-sql-ownership-intent"` | `"invalid-explicit-intent"` | `"declarative-database-setting"` | `"scoped-dependency-hint"` | `"conflicting-inference"` | `"unknown"`
   - `runtimeUseProven`: `"false"`, `useProven`: `"false"`, `parserSwitchAllowed`: `"false"`
 
 ### Conflict & Fail-Closed Precedence Rules

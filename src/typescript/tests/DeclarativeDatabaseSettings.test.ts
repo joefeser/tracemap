@@ -924,6 +924,163 @@ describe("DeclarativeDatabaseSettings (FX-14a)", () => {
     expect(changed.manifest.scanId).not.toBe(alpha.manifest.scanId);
   });
 
+  it("prevents invalid explicit ownership/intent declarations from falling through to Drizzle inference and detects disagreement across conflicting lower layers", async () => {
+    const repo = await createGitRepo({
+      // 1. Sidecar with invalid engineFamily alongside valid PostgreSQL Drizzle out
+      "packages/invalid-sidecar/package.json": JSON.stringify({ name: "invalid-sidecar", dependencies: { pg: "^8.11.0" } }, null, 2),
+      "packages/invalid-sidecar/drizzle.config.ts": [
+        "import { defineConfig } from 'drizzle-kit';",
+        "export default defineConfig({ dialect: 'postgresql', out: './drizzle' });"
+      ].join("\n"),
+      "packages/invalid-sidecar/drizzle/001.sql": "CREATE TABLE a (id INT);\n",
+      "packages/invalid-sidecar/drizzle/001.sql.tracemap-sql-ownership.json": JSON.stringify({
+        schemaVersion: "sql-ownership/v1",
+        ownerProject: "../package.json",
+        migrationSetId: "invalid-sidecar-set",
+        engineFamily: "bogus"
+      }, null, 2),
+
+      // 2. Malformed JSON sidecar alongside valid PostgreSQL Drizzle out
+      "packages/malformed-sidecar/package.json": JSON.stringify({ name: "malformed-sidecar" }, null, 2),
+      "packages/malformed-sidecar/drizzle.config.ts": [
+        "import { defineConfig } from 'drizzle-kit';",
+        "export default defineConfig({ dialect: 'postgresql', out: './drizzle' });"
+      ].join("\n"),
+      "packages/malformed-sidecar/drizzle/001.sql": "CREATE TABLE b (id INT);\n",
+      "packages/malformed-sidecar/drizzle/001.sql.tracemap-sql-ownership.json": "{ not valid json",
+
+      // 3. Manifest mapping entry with invalid engineFamily targeting Drizzle-linked SQL
+      "packages/invalid-manifest/package.json": JSON.stringify({ name: "invalid-manifest" }, null, 2),
+      "packages/invalid-manifest/drizzle.config.ts": [
+        "import { defineConfig } from 'drizzle-kit';",
+        "export default defineConfig({ dialect: 'postgresql', out: './drizzle' });"
+      ].join("\n"),
+      "packages/invalid-manifest/drizzle/001.sql": "CREATE TABLE c (id INT);\n",
+      "packages/invalid-manifest/tracemap-sql-ownership.json": JSON.stringify({
+        schemaVersion: "sql-ownership/v1",
+        mappings: [
+          {
+            ownerProject: "package.json",
+            sqlPaths: ["drizzle/001.sql"],
+            engineFamily: "bogus"
+          }
+        ]
+      }, null, 2),
+
+      // 4. Conflicting Prisma datasources (postgresql + mysql) with explicit postgresql intent
+      "packages/conflict-ds-intent/package.json": JSON.stringify({ name: "conflict-ds-intent" }, null, 2),
+      "packages/conflict-ds-intent/prisma/schema.prisma": [
+        "datasource primary {",
+        "  provider = \"postgresql\"",
+        "}",
+        "datasource legacy {",
+        "  provider = \"mysql\"",
+        "}"
+      ].join("\n"),
+      "packages/conflict-ds-intent/sql/001.sql": "CREATE TABLE d (id INT);\n",
+      "packages/conflict-ds-intent/sql/001.sql.tracemap-sql-ownership.json": JSON.stringify({
+        schemaVersion: "sql-ownership/v1",
+        ownerProject: "../package.json",
+        migrationSetId: "conflict-ds-set",
+        engineFamily: "postgresql"
+      }, null, 2),
+
+      // 5. Conflicting runtime drivers (pg + mysql2) with explicit postgresql intent
+      "packages/conflict-dep-intent/package.json": JSON.stringify({
+        name: "conflict-dep-intent",
+        dependencies: { pg: "^8.11.0", mysql2: "^3.9.0" }
+      }, null, 2),
+      "packages/conflict-dep-intent/sql/001.sql": "CREATE TABLE e (id INT);\n",
+      "packages/conflict-dep-intent/sql/001.sql.tracemap-sql-ownership.json": JSON.stringify({
+        schemaVersion: "sql-ownership/v1",
+        ownerProject: "../package.json",
+        migrationSetId: "conflict-dep-set",
+        engineFamily: "postgresql"
+      }, null, 2),
+
+      // 6. Negative control: two same-family postgresql datasources + pg + explicit postgresql intent
+      "packages/same-family-intent/package.json": JSON.stringify({
+        name: "same-family-intent",
+        dependencies: { pg: "^8.11.0" }
+      }, null, 2),
+      "packages/same-family-intent/prisma/schema.prisma": [
+        "datasource primary {",
+        "  provider = \"postgresql\"",
+        "}",
+        "datasource replica {",
+        "  provider = \"postgresql\"",
+        "}"
+      ].join("\n"),
+      "packages/same-family-intent/sql/001.sql": "CREATE TABLE f (id INT);\n",
+      "packages/same-family-intent/sql/001.sql.tracemap-sql-ownership.json": JSON.stringify({
+        schemaVersion: "sql-ownership/v1",
+        ownerProject: "../package.json",
+        migrationSetId: "same-family-set",
+        engineFamily: "postgresql"
+      }, null, 2)
+    });
+
+    const out = await tempDir();
+    const result = await scan(scanOptions(repo, out));
+    const sqlResources = result.facts.filter((fact) => fact.factType === FactTypes.SqlResourceDeclared);
+    const gaps = result.facts.filter((fact) =>
+      fact.factType === FactTypes.AnalysisGap
+      && fact.ruleId === RuleIds.TypeScriptDeclarativeDbSettingsGap
+    );
+
+    // 1, 2, 3: Invalid explicit declarations MUST NOT fall through to Drizzle PostgreSQL!
+    for (const invalidSqlPath of [
+      "packages/invalid-sidecar/drizzle/001.sql",
+      "packages/malformed-sidecar/drizzle/001.sql",
+      "packages/invalid-manifest/drizzle/001.sql"
+    ]) {
+      const resource = sqlResources.find((fact) => fact.evidence.filePath === invalidSqlPath);
+      expect(resource).toBeDefined();
+      expect(resource?.evidenceTier).toBe("Tier4Unknown");
+      expect(resource?.targetSymbol).toBe("unknown");
+      expect(resource?.properties.resolvedProviderFamily).toBe("unknown");
+      expect(resource?.properties.resolvedProviderBasis).toBe("invalid-explicit-intent");
+    }
+
+    // 4: Conflicting Prisma datasources (postgresql + mysql) must flag disagreement with explicit postgresql intent.
+    const conflictDsSql = sqlResources.find((fact) => fact.evidence.filePath === "packages/conflict-ds-intent/sql/001.sql");
+    expect(conflictDsSql?.evidenceTier).toBe("Tier2Structural");
+    expect(conflictDsSql?.properties.resolvedProviderFamily).toBe("postgresql");
+    expect(conflictDsSql?.properties.lowerLayerDisagreement).toBe("true");
+    expect(gaps).toContainEqual(expect.objectContaining({
+      evidence: expect.objectContaining({ filePath: "packages/conflict-ds-intent/sql/001.sql" }),
+      properties: expect.objectContaining({
+        gapKind: "sql-attribution-intent-lower-layer-disagreement",
+        explicitIntentEngine: "postgresql",
+        observedConfiguredFamilies: "mysql,postgresql"
+      })
+    }));
+
+    // 5: Conflicting runtime drivers (pg + mysql2) must flag disagreement with explicit postgresql intent.
+    const conflictDepSql = sqlResources.find((fact) => fact.evidence.filePath === "packages/conflict-dep-intent/sql/001.sql");
+    expect(conflictDepSql?.evidenceTier).toBe("Tier2Structural");
+    expect(conflictDepSql?.properties.resolvedProviderFamily).toBe("postgresql");
+    expect(conflictDepSql?.properties.lowerLayerDisagreement).toBe("true");
+    expect(gaps).toContainEqual(expect.objectContaining({
+      evidence: expect.objectContaining({ filePath: "packages/conflict-dep-intent/sql/001.sql" }),
+      properties: expect.objectContaining({
+        gapKind: "sql-attribution-intent-lower-layer-disagreement",
+        explicitIntentEngine: "postgresql",
+        observedDependencyFamilies: "mysql,postgresql"
+      })
+    }));
+
+    // 6: Negative control — same-family datasources + pg + explicit postgresql intent must NOT claim disagreement.
+    const sameFamilySql = sqlResources.find((fact) => fact.evidence.filePath === "packages/same-family-intent/sql/001.sql");
+    expect(sameFamilySql?.evidenceTier).toBe("Tier2Structural");
+    expect(sameFamilySql?.properties.resolvedProviderFamily).toBe("postgresql");
+    expect(sameFamilySql?.properties.lowerLayerDisagreement).toBe("false");
+    expect(gaps.some((fact) =>
+      fact.evidence.filePath === "packages/same-family-intent/sql/001.sql"
+      && fact.properties.gapKind === "sql-attribution-intent-lower-layer-disagreement"
+    )).toBe(false);
+  });
+
   it("preserves legacy compatibility by not manufacturing settings on repos without Prisma, Drizzle, or SQL files", async () => {
     const out = await tempDir();
     const result = await scan(scanOptions(path.join(repoRoot, "samples/typescript-modern-sample"), out));
