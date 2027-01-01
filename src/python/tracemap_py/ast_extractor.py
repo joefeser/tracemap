@@ -46,6 +46,8 @@ class ScopeFrame:
     name: str
     symbol: str
     local_defs: dict[str, tuple[str, str] | None] = field(default_factory=dict)
+    import_aliases: dict[str, str] = field(default_factory=dict)
+    non_import_bindings: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)
@@ -146,6 +148,9 @@ class AstVisitor(ast.NodeVisitor):
         self._decorated_function_stack: list[str] = []
         self.module_defs: dict[str, tuple[str, str] | None] = (
             _collect_scope_bindings(module_root.body, module, "module", set()) if module_root is not None else {}
+        )
+        self.module_import_aliases, self.module_non_import_bindings = (
+            _collect_scope_import_state(module_root.body, set(), owner_kind="module") if module_root is not None else ({}, frozenset())
         )
 
     def _current_owner_frame(self) -> ScopeFrame | None:
@@ -467,7 +472,7 @@ class AstVisitor(ast.NodeVisitor):
         walrus_names: set[str] = set()
         _collect_walrus_names(node.body, walrus_names)
         shadow_defs: dict[str, tuple[str, str] | None] = {name: None for name in param_names | walrus_names}
-        self.scope_stack.append(ScopeFrame("expression", "<lambda>", self._current_owner_symbol(), shadow_defs))
+        self.scope_stack.append(ScopeFrame("expression", "<lambda>", self._current_owner_symbol(), shadow_defs, {}, frozenset(param_names | walrus_names)))
         self.visit(node.body)
         self.scope_stack.pop()
 
@@ -494,7 +499,7 @@ class AstVisitor(ast.NodeVisitor):
         for gen in generators:
             _collect_target_names(gen.target, comp_names)
         shadow_defs: dict[str, tuple[str, str] | None] = {name: None for name in comp_names}
-        self.scope_stack.append(ScopeFrame("expression", "<comprehension>", self._current_owner_symbol(), shadow_defs))
+        self.scope_stack.append(ScopeFrame("expression", "<comprehension>", self._current_owner_symbol(), shadow_defs, {}, frozenset(comp_names)))
         for if_expr in generators[0].ifs:
             self.visit(if_expr)
         for gen in generators[1:]:
@@ -568,7 +573,8 @@ class AstVisitor(ast.NodeVisitor):
         extracted_params = _extract_parameters(node, in_class)
         params = {arg.arg for arg, _, _, _ in extracted_params}
         local_defs = _collect_scope_bindings(node.body, symbol, "function", params)
-        self.scope_stack.append(ScopeFrame("function", node.name, symbol, local_defs))
+        local_imports, local_non_imports = _collect_scope_import_state(node.body, params, owner_kind="function")
+        self.scope_stack.append(ScopeFrame("function", node.name, symbol, local_defs, local_imports, local_non_imports))
         self.parameters_stack.append(params)
         for index, (arg, param_kind, has_default, is_receiver) in enumerate(extracted_params):
             param_symbol = f"{symbol}({arg.arg})"
@@ -753,9 +759,39 @@ class AstVisitor(ast.NodeVisitor):
                 )
             )
 
+    def _resolve_http_client_receiver(self, head: str) -> tuple[str, str]:
+        """Resolve an HTTP-client receiver head strictly from in-file lexical/import bindings.
+
+        Package metadata never binds a Python receiver. Returns (resolved_target, binding_state)
+        where binding_state is one of 'imported', 'shadowed-local', 'shadowed-module', 'unbound'.
+        """
+        if self.scope_stack and self.scope_stack[-1].kind == "class":
+            frame = self.scope_stack[-1]
+            if head in frame.non_import_bindings or head in frame.local_defs:
+                return head, "shadowed-local"
+            if head in frame.import_aliases:
+                return frame.import_aliases[head], "imported"
+        for frame in reversed(self.scope_stack):
+            if frame.kind == "class":
+                continue
+            if head in frame.non_import_bindings:
+                return head, "shadowed-local"
+            if head in frame.import_aliases:
+                return frame.import_aliases[head], "imported"
+        if head in self.module_non_import_bindings:
+            return head, "shadowed-module"
+        if head in self.module_import_aliases:
+            return self.module_import_aliases[head], "imported"
+        return head, "unbound"
+
     def _record_http_client(self, node: ast.Call) -> None:
-        name = self._call_name(node)
-        parts = name.split(".")
+        raw_name = _call_name(node)
+        if not raw_name:
+            return
+        raw_head, sep, tail = raw_name.partition(".")
+        resolved_head, binding_state = self._resolve_http_client_receiver(raw_head)
+        resolved_name = resolved_head + (sep + tail if sep else "")
+        parts = resolved_name.split(".")
         if len(parts) < 2 or parts[0] not in {"requests", "httpx"}:
             return
         method = parts[-1].upper()
@@ -764,15 +800,39 @@ class AstVisitor(ast.NodeVisitor):
             url = _literal_arg(node, 1)
         else:
             url = _literal_arg(node, 0)
-        props = {**self._occurrence(node), "httpMethod": method, "methodName": parts[-1], "targetSymbol": name}
+        props: dict[str, object] = {
+            **self._occurrence(node),
+            "httpMethod": method,
+            "methodName": parts[-1],
+            "receiverBinding": binding_state,
+            "targetSymbol": resolved_name,
+        }
         if url:
             template, key = normalize_path_key(url)
             props.update({"urlHash": sha256_hex(url, 32), "normalizedPathTemplate": template, "normalizedPathKey": key, "urlPath": template})
-            tier = EvidenceTiers.TIER2 if parts[0] in self.ctx.imports or parts[0] in self.ctx.dependencies else EvidenceTiers.TIER3
+            if binding_state == "imported":
+                tier = EvidenceTiers.TIER2
+            else:
+                tier = EvidenceTiers.TIER3
+                props["tierReason"] = (
+                    "local-binding-shadows-http-client-name"
+                    if binding_state == "shadowed-local"
+                    else "module-binding-shadows-http-client-name"
+                    if binding_state == "shadowed-module"
+                    else "no-in-file-import-binding"
+                )
         else:
             props.update({"urlKind": "dynamic", "dynamicReason": "non-literal-url"})
+            if binding_state != "imported":
+                props["tierReason"] = (
+                    "local-binding-shadows-http-client-name"
+                    if binding_state == "shadowed-local"
+                    else "module-binding-shadows-http-client-name"
+                    if binding_state == "shadowed-module"
+                    else "no-in-file-import-binding"
+                )
             tier = EvidenceTiers.TIER3
-        self.facts.append(create_fact(self.manifest, FactTypes.HTTP_CALL_DETECTED, RuleIds.HTTP_CLIENT, tier, self._span(node, "PythonAstExtractor", ScannerVersions.INTEGRATION), source_symbol=self.containing_symbol, target_symbol=name, contract_element=name, properties=props))
+        self.facts.append(create_fact(self.manifest, FactTypes.HTTP_CALL_DETECTED, RuleIds.HTTP_CLIENT, tier, self._span(node, "PythonAstExtractor", ScannerVersions.INTEGRATION), source_symbol=self.containing_symbol, target_symbol=resolved_name, contract_element=resolved_name, properties=props))
 
     def _record_config_read(self, node: ast.Call) -> None:
         name = self._call_name(node)
@@ -1457,3 +1517,127 @@ def _collect_scope_bindings(
             if name in bindings:
                 bindings[name] = None
     return bindings
+
+
+def _collect_scope_import_state(
+    statements: list[ast.stmt],
+    param_names: set[str],
+    *,
+    owner_kind: str,
+) -> tuple[dict[str, str], frozenset[str]]:
+    """Collect unshadowed import aliases vs non-import bindings in a single Python scope."""
+    import_aliases: dict[str, str] = {}
+    non_imports: set[str] = set(param_names)
+
+    def mark_non_import(name: str) -> None:
+        non_imports.add(name)
+        import_aliases.pop(name, None)
+
+    def mark_target(target: ast.AST | None) -> None:
+        names: set[str] = set()
+        _collect_target_names(target, names)
+        for name in names:
+            mark_non_import(name)
+
+    def mark_walrus(expr: ast.AST | None) -> None:
+        names: set[str] = set()
+        _collect_walrus_names(expr, names)
+        for name in names:
+            mark_non_import(name)
+
+    def walk(stmts: list[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.Global, ast.Nonlocal)):
+                for name in stmt.names:
+                    mark_non_import(name)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                mark_non_import(stmt.name)
+                for dec in stmt.decorator_list:
+                    mark_walrus(dec)
+                for default in stmt.args.defaults:
+                    mark_walrus(default)
+                for default in stmt.args.kw_defaults:
+                    mark_walrus(default)
+            elif isinstance(stmt, ast.ClassDef):
+                mark_non_import(stmt.name)
+                for dec in stmt.decorator_list:
+                    mark_walrus(dec)
+                for base in stmt.bases:
+                    mark_walrus(base)
+                for kw in stmt.keywords:
+                    mark_walrus(kw.value)
+            elif isinstance(stmt, ast.Assign):
+                for t in stmt.targets:
+                    mark_target(t)
+                mark_walrus(stmt.value)
+            elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)):
+                mark_target(stmt.target)
+                mark_walrus(stmt.value)
+            elif isinstance(stmt, ast.Delete):
+                for t in stmt.targets:
+                    mark_target(t)
+            elif isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    local = alias.asname or alias.name.split(".")[0]
+                    if local not in non_imports:
+                        import_aliases[local] = alias.name
+            elif isinstance(stmt, ast.ImportFrom):
+                if stmt.module and stmt.level == 0:
+                    for alias in stmt.names:
+                        if alias.name == "*":
+                            import_aliases.clear()
+                        else:
+                            local = alias.asname or alias.name
+                            if local not in non_imports:
+                                import_aliases[local] = f"{stmt.module}.{alias.name}"
+                else:
+                    for alias in stmt.names:
+                        if alias.name != "*":
+                            mark_non_import(alias.asname or alias.name)
+            elif isinstance(stmt, ast.If):
+                mark_walrus(stmt.test)
+                walk(stmt.body)
+                walk(stmt.orelse)
+            elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                mark_walrus(stmt.iter)
+                mark_target(stmt.target)
+                walk(stmt.body)
+                walk(stmt.orelse)
+            elif isinstance(stmt, ast.While):
+                mark_walrus(stmt.test)
+                walk(stmt.body)
+                walk(stmt.orelse)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    mark_walrus(item.context_expr)
+                    mark_target(item.optional_vars)
+                walk(stmt.body)
+            elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                walk(stmt.body)
+                for handler in stmt.handlers:
+                    if handler.name:
+                        mark_non_import(handler.name)
+                    walk(handler.body)
+                walk(stmt.orelse)
+                walk(stmt.finalbody)
+            elif isinstance(stmt, ast.Match):
+                mark_walrus(stmt.subject)
+                for case in stmt.cases:
+                    pnames: set[str] = set()
+                    _collect_pattern_names(case.pattern, pnames)
+                    for name in pnames:
+                        mark_non_import(name)
+                    mark_walrus(case.guard)
+                    walk(case.body)
+            else:
+                mark_walrus(stmt)
+
+    walk(statements)
+    nonlocal_names, rebound_globals = _collect_nested_external_rebindings(statements)
+    if owner_kind == "function":
+        for name in nonlocal_names:
+            mark_non_import(name)
+    elif owner_kind == "module":
+        for name in rebound_globals:
+            mark_non_import(name)
+    return import_aliases, frozenset(non_imports)
