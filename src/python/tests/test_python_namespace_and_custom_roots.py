@@ -713,3 +713,29 @@ def test_namespace_root_outputs_are_deterministic_and_conformant(tmp_path: Path)
     assert [f.to_json() for f in f1] == [f.to_json() for f in f2]
     assert validator.validate_output(out1) == []
     assert validator.validate_output(out2) == []
+
+
+def test_setup_cfg_percent_encoded_url_does_not_abort_root_discovery(tmp_path: Path) -> None:
+    repo = tmp_path / "repo-setup-cfg-percent"
+    _write_files(
+        repo,
+        {
+            "setup.cfg": (
+                "[metadata]\nname = ns-alpha\nversion = 1.0.0\n"
+                "[options]\n"
+                "install_requires =\n"
+                "    demo @ https://example.org/demo%20pkg.whl\n"
+                "packages = find_namespace:\n"
+                "[options.packages.find]\n"
+                "where = .\n"
+                "include = ns*\n"
+            ),
+            "ns/alpha/__init__.py": "",
+            "ns/alpha/util.py": "def run() -> int:\n    return 1\n",
+        },
+    )
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out-setup-cfg-percent")))
+
+    ids = _method_ids(facts)
+    assert ids["ns/alpha/util.py"] == "py:function:ns.alpha.util.run"
+    assert _root_gaps(facts) == []

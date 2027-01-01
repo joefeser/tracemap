@@ -1036,7 +1036,7 @@ def _parse_setup_cfg_root_metadata(
     if text is None:
         ctx.metadata_skipped_or_failed = True
         return
-    parser = configparser.ConfigParser(delimiters=("=",))
+    parser = configparser.ConfigParser(delimiters=("=",), interpolation=None)
     parser.optionxform = str
     try:
         parser.read_string(text)
@@ -1046,20 +1046,24 @@ def _parse_setup_cfg_root_metadata(
     rel = item.relative_path
     decl = _ToolRootDecl(manifest_rel=rel, source="setup.cfg:setuptools")
     entries: list[tuple[str, str]] = []
-    raw_pd = _cfg_get_ci(parser, "options", "package_dir")
-    if raw_pd is not None:
-        for line in raw_pd.splitlines():
-            stripped = line.strip()
-            if not stripped:
-                continue
-            if "=" not in stripped:
-                gaps.append(PackageRootGap(rel, "PythonUnsupportedPackageRoot", "invalid-static-package-root-config"))
-                continue
-            k, v = stripped.split("=", 1)
-            entries.append((k.strip(), v.strip()))
-    if parser.has_section("options.package_dir"):
-        for k, v in sorted(parser.items("options.package_dir")):
-            entries.append((k.strip(), v.strip()))
+    try:
+        raw_pd = _cfg_get_ci(parser, "options", "package_dir")
+        if raw_pd is not None:
+            for line in raw_pd.splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if "=" not in stripped:
+                    gaps.append(PackageRootGap(rel, "PythonUnsupportedPackageRoot", "invalid-static-package-root-config"))
+                    continue
+                k, v = stripped.split("=", 1)
+                entries.append((k.strip(), v.strip()))
+        if parser.has_section("options.package_dir"):
+            for k, v in sorted(parser.items("options.package_dir")):
+                entries.append((k.strip(), v.strip()))
+    except configparser.Error:
+        ctx.metadata_skipped_or_failed = True
+        return
     default_root: Path | None = None
     if entries:
         default_root = _parse_package_dir_mapping(
@@ -1072,28 +1076,23 @@ def _parse_setup_cfg_root_metadata(
             gaps,
         )
 
-    raw_packages_opt = _cfg_get_ci(parser, "options", "packages")
+    try:
+        raw_packages_opt = _cfg_get_ci(parser, "options", "packages")
+        where_opt = _cfg_get_ci(parser, "options.packages.find", "where") if parser.has_section("options.packages.find") else None
+        inc_opt = _cfg_get_ci(parser, "options.packages.find", "include") if parser.has_section("options.packages.find") else None
+        exc_opt = _cfg_get_ci(parser, "options.packages.find", "exclude") if parser.has_section("options.packages.find") else None
+    except configparser.Error:
+        ctx.metadata_skipped_or_failed = True
+        return
     if raw_packages_opt is not None:
         raw_packages = raw_packages_opt.strip()
         if raw_packages in {"find:", "find_namespace:"}:
             namespaces = raw_packages == "find_namespace:"
-            where_vals = ["."]
-            include_vals = ["*"]
-            exclude_vals: list[str] = []
-            if parser.has_section("options.packages.find"):
-                raw_where_opt = _cfg_get_ci(parser, "options.packages.find", "where")
-                if raw_where_opt is not None:
-                    parsed_where = _split_cfg_list(raw_where_opt)
-                    if parsed_where:
-                        where_vals = parsed_where
-                raw_inc_opt = _cfg_get_ci(parser, "options.packages.find", "include")
-                if raw_inc_opt is not None:
-                    parsed_inc = _split_cfg_list(raw_inc_opt)
-                    if parsed_inc:
-                        include_vals = parsed_inc
-                raw_exc_opt = _cfg_get_ci(parser, "options.packages.find", "exclude")
-                if raw_exc_opt is not None:
-                    exclude_vals = _split_cfg_list(raw_exc_opt)
+            where_vals = _split_cfg_list(where_opt) if where_opt is not None else []
+            where_vals = where_vals or ["."]
+            include_vals = _split_cfg_list(inc_opt) if inc_opt is not None else []
+            include_vals = include_vals or ["*"]
+            exclude_vals = _split_cfg_list(exc_opt) if exc_opt is not None else []
             _parse_setuptools_find(
                 {"where": where_vals, "namespaces": namespaces, "include": include_vals, "exclude": exclude_vals},
                 manifest_dir,
