@@ -955,6 +955,185 @@ public sealed class EfCoreMigrationContextProviderTests
     }
 
     [Fact]
+    public void Fail_closed_invariant_blocks_opaque_factory_without_direct_provider_and_loop_or_deferred_migrations_assembly()
+    {
+        // 1. PRRT_kwDOS4xeu87LMTKj: IDesignTimeDbContextFactory<T> creates a builder and configures it EXCLUSIVELY
+        // through a helper accepting non-generic DbContextOptionsBuilder (NO direct provider call in factory!),
+        // while runtime registers UseNpgsql -> MUST emit ProviderConfigurationWrapperUnavailable and keep scope unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, extraApiFileName: "DesignTimeFactory.cs", extraApiSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.EntityFrameworkCore.Design;
+                using Orders.Data;
+                namespace Orders.Api;
+                public sealed class OrdersDesignTimeFactory : IDesignTimeDbContextFactory<OrdersContext>
+                {
+                    public OrdersContext CreateDbContext(string[] args)
+                    {
+                        var builder = new DbContextOptionsBuilder<OrdersContext>();
+                        ConfigureInHelper(builder);
+                        return new OrdersContext(builder.Options);
+                    }
+                    private static void ConfigureInHelper(DbContextOptionsBuilder b)
+                        => b.UseSqlServer("Server=other", s => s.MigrationsAssembly("Orders.Migrations"));
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.RuleId == RuleIds.DatabaseEfCoreProviderConfig
+                && f.Properties.GetValueOrDefault("gapKind") == "ProviderConfigurationWrapperUnavailable");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 2. Sibling of PRRT_kwDOS4xeu87LMTKj: Standalone DbContextOptionsBuilder<T> outside a factory passed exclusively to helper
+        // (and untyped DbContextOptionsBuilder local inside IDesignTimeDbContextFactory<T> passed exclusively to helper).
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, extraApiFileName: "StandaloneBuilderHelper.cs", extraApiSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class StandaloneBuilderHelper
+                {
+                    public static OrdersContext Create()
+                    {
+                        var builder = new DbContextOptionsBuilder<OrdersContext>();
+                        ConfigureExternal(builder);
+                        return new OrdersContext(builder.Options);
+                    }
+                    private static void ConfigureExternal(DbContextOptionsBuilder b)
+                        => b.UseSqlServer("Server=other");
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.RuleId == RuleIds.DatabaseEfCoreProviderConfig
+                && f.Properties.GetValueOrDefault("gapKind") == "ProviderConfigurationWrapperUnavailable");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 3. PRRT_kwDOS4xeu87LMTKl: while/for/foreach/do/catch/null-conditional/nested-lambda conditioned MigrationsAssembly -> MUST stay unknown!
+        var loopAndDeferredBodies = new[]
+        {
+            "while (flag) { b.MigrationsAssembly(\"Orders.Migrations\"); break; }",
+            "for (var i = 0; i < count; i++) { b.MigrationsAssembly(\"Orders.Migrations\"); break; }",
+            "foreach (var _ in items) { b.MigrationsAssembly(\"Orders.Migrations\"); break; }",
+            "do { if (flag) break; b.MigrationsAssembly(\"Orders.Migrations\"); } while (false);",
+            "try { } catch { b.MigrationsAssembly(\"Orders.Migrations\"); }",
+            "var maybe = flag ? b : null; maybe?.MigrationsAssembly(\"Orders.Migrations\");",
+            "System.Action deferred = () => b.MigrationsAssembly(\"Orders.Migrations\");"
+        };
+        foreach (var body in loopAndDeferredBodies)
+        {
+            using var repo = new TempDirectory();
+            using var output = new TempDirectory();
+            BuildFx11Repo(repo.Path, customProgramSource: $$"""
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, bool flag, int count, int[] items, string conn)
+                    {
+                        services.AddDbContext<OrdersContext>(options =>
+                            options.UseNpgsql(conn, b =>
+                            {
+                                {{body}}
+                            }));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var cfg = Assert.Single(scan.Facts, f => f.FactType == FactTypes.EfCoreProviderConfigured);
+            Assert.Equal("dynamic-unavailable", cfg.Properties["migrationsAssemblyStatus"]);
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 4. Sibling of PRRT_kwDOS4xeu87LMTKl: Sole provider call inside a zero-iteration loop (while (flag) { options.UseNpgsql(...); break; }) -> MUST stay unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, bool flag, string conn)
+                    {
+                        services.AddDbContext<OrdersContext>(options =>
+                        {
+                            while (flag)
+                            {
+                                options.UseNpgsql(conn, b => b.MigrationsAssembly("Orders.Migrations"));
+                                break;
+                            }
+                        });
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 5. Positive control: Unconditional UseNpgsql with trusted EF Core chained calls (EnableDetailedErrors) + DesignTimeFactory agreeing -> STILL resolves cleanly!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path,
+                customProgramSource: """
+                    using Microsoft.EntityFrameworkCore;
+                    using Microsoft.Extensions.DependencyInjection;
+                    using Orders.Data;
+                    namespace Orders.Api;
+                    public static class Startup
+                    {
+                        public static void Configure(IServiceCollection services, string conn)
+                        {
+                            services.AddDbContext<OrdersContext>(options =>
+                                options.EnableDetailedErrors()
+                                       .UseNpgsql(conn, b => b.MigrationsAssembly("Orders.Migrations")));
+                        }
+                    }
+                    """,
+                extraApiFileName: "DesignTimeFactory.cs",
+                extraApiSource: """
+                    using Microsoft.EntityFrameworkCore;
+                    using Microsoft.EntityFrameworkCore.Design;
+                    using Orders.Data;
+                    namespace Orders.Api;
+                    public sealed class OrdersDesignTimeFactory : IDesignTimeDbContextFactory<OrdersContext>
+                    {
+                        public OrdersContext CreateDbContext(string[] args)
+                        {
+                            var builder = new DbContextOptionsBuilder<OrdersContext>();
+                            builder.EnableDetailedErrors().UseNpgsql("Host=localhost", b => b.MigrationsAssembly("Orders.Migrations"));
+                            return new OrdersContext(builder.Options);
+                        }
+                    }
+                    """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("postgresql", resolved.Properties["providerScope"]);
+            Assert.Equal("runtime+design-time", resolved.Properties["configurationSurface"]);
+            Assert.Equal("false", resolved.Properties["runtimeUseProven"]);
+        }
+    }
+
+    [Fact]
     public async Task Reporting_consumers_validate_provenance_for_efcore_linkage_facts_and_reject_stale_or_mismatched_rows()
     {
         using var repo = new TempDirectory();
