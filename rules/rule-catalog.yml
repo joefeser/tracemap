@@ -6827,6 +6827,41 @@ rules:
     limitations:
       - Runtime config providers, precedence, environment contents, profiles, and secret availability are not proven.
 
+  - id: jvm.database.declarative-settings.v1
+    name: JVM secret-safe declarative database settings
+    description: Extracts exact allowlisted non-secret JDBC driver class names, Quarkus datasource db-kind tokens, Spring JPA database tokens, and Hibernate/JPA ORM dialect class names from bounded module-local production JVM config files (application.properties, application.yml, application.yaml, META-INF/persistence.xml, hibernate.cfg.xml).
+    evidenceTier: Tier2Structural or Tier3SyntaxOrTextual
+    emits:
+      - DatabaseSettingDeclared
+    limitations:
+      - Only exact allowlisted non-secret tokens are admitted (JDBC drivers: org.postgresql.Driver, com.mysql.cj.jdbc.Driver, com.mysql.jdbc.Driver, org.mariadb.jdbc.Driver, com.microsoft.sqlserver.jdbc.SQLServerDriver, org.sqlite.JDBC, oracle.jdbc.OracleDriver, oracle.jdbc.driver.OracleDriver; Quarkus db-kind: postgresql, pgsql, mysql, mariadb, mssql, sqlite, oracle; Spring JPA database enum: POSTGRESQL, MYSQL, SQL_SERVER, ORACLE; Hibernate dialects: closed PostgreSQL/MySQL/MariaDB/SQLServer/Oracle/SQLite dialect class allowlist).
+      - JDBC URLs, connection strings, URL prefixes/schemes, usernames, passwords, connection properties, environment variable values, and secret-derived digests are never inspected, stored, logged, or hashed.
+      - Test resource directories (src/test/, src/integrationTest/, src/functionalTest/, src/testFixtures/, src/it/, src/androidTest/, src/testResources/) are isolated from production config attribution while remaining protected against secret hashing and leakage.
+      - Declarative database settings carry runtimeUseProven=false, useProven=false, and parserSwitchAllowed=false; they never prove runtime provider selection, Spring/Quarkus profile activation, or database connectivity.
+      - Dynamic placeholders (${...}, #{...}, $(...), @...@), profile-specific files or keys, multi-document YAML conflicts, duplicate keys, unsupported tokens, parse/XXE failures, multiple persistence units/datasources, and cross-setting conflicts emit jvm.database.declarative-settings.gap.v1 at Tier4Unknown and never silently pick a winner.
+
+  - id: jvm.database.sql-resource.v1
+    name: JVM neutral standalone SQL resource attribution
+    description: Emits neutral standalone .sql resource attribution facts scoped strictly to explicitly linked JVM modules (sql-ownership/v1 manifests/sidecars), combining layered explicit intent, module-local declarative settings, and direct compile/runtime Maven or Gradle JDBC driver hints without cross-module bleed.
+    evidenceTier: Tier2Structural, Tier3SyntaxOrTextual, or Tier4Unknown
+    emits:
+      - SqlResourceDeclared
+    limitations:
+      - Unmapped standalone .sql files (including files inside src/main/resources/db/migration without an explicit sql-ownership/v1 link) remain neutral and unowned at Tier4Unknown with no configured provider candidate.
+      - Only module-local direct compile/runtime non-optional literal Maven dependencies (declarationRole=direct-dependency, directness=direct, dependencyScope=runtime) and Gradle runtime/implementation/api dependencies contribute driver hints; dependencyManagement, plugin, profile, test, optional, system, lockfile, and sibling-module entries never bleed across modules.
+      - Explicit conflicts between declarative settings, multiple datasources, or module-local runtime driver dependencies fail closed to Tier4Unknown.
+      - Neutral standalone SQL resource attribution does not read raw SQL comments or bodies into facts, does not add dedicated SQLite/MySQL/Oracle/T-SQL DDL parsing (#1021), and never proves runtime selection or SQL execution.
+
+  - id: jvm.database.declarative-settings.gap.v1
+    name: JVM declarative database settings and SQL resource gap
+    description: Records dynamic placeholders, profile-specific settings, multi-document YAML conflicts, unsupported tokens, duplicate settings, multiple datasources/persistence units, cross-setting or dependency conflicts, parse/XXE/size failures, invalid ownership mappings, competing ownership, and unowned standalone SQL resources.
+    evidenceTier: Tier4Unknown
+    emits:
+      - AnalysisGap
+    limitations:
+      - Gap rows record categorical classifications, configuration keys, module scope, and bounded spans only; rejected tokens, raw expressions, JDBC URLs, credentials, environment values, parser error fragments, and secret-derived digests are never emitted or hashed.
+      - Extraction failures and unresolved conflicts reduce manifest coverage and keep unresolved settings unknown rather than guessing or falling through.
+
   - id: python.package.metadata.v1
     name: Python package metadata
     description: Emits Python package dependency facts from pyproject.toml, setup.cfg, setup.py literals, requirements files, and bounded offline uv.lock/poetry.lock resolved-version extraction.
