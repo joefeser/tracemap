@@ -665,7 +665,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
             if (resolvedBinding is null || boundContextId is null)
                 continue;
 
-            var (contextSymbol, configKind, configSurface, enclosingScopeNode) = resolvedBinding.Value;
+            var (contextSymbol, configKind, configSurface, enclosingScopeNode, uncertainReceiver) = resolvedBinding.Value;
 
             // Extract MigrationsAssembly(...) from provider options lambda (strictly constant strings on trusted RelationalDbContextOptionsBuilder).
             var (migAssemblyStatus, migAssemblyValue) = ExtractMigrationsAssembly(
@@ -685,8 +685,8 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 ? FindProvidersInDisabledText(enclosingScopeNode)
                 : new SortedSet<string>(StringComparer.Ordinal);
             var conditionallyCompiled = insideConditionalDirective || disabledProviders.Count > 0;
-            var runtimeConditioned = enclosingScopeNode is not null
-                && IsConditionallyOrDeferredExecuted(invocation, enclosingScopeNode);
+            var runtimeConditioned = uncertainReceiver
+                || (enclosingScopeNode is not null && IsConditionallyOrDeferredExecuted(invocation, enclosingScopeNode));
 
             var receiverTypeDisplay = receiverExpression is not null
                 && model.GetTypeInfo(receiverExpression).Type is { } concreteReceiverType
@@ -1593,12 +1593,14 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
         var relParam = (model.GetSymbolInfo(lambda).Symbol as IMethodSymbol)?.Parameters
             .FirstOrDefault(p => IsTrustedRelationalOptionsBuilder(p.Type));
-        var trackedRelational = CollectTrackedBuilderAliases(
-            lambda,
-            model,
-            IsTrustedRelationalOptionsBuilder,
-            relParam);
-        var trackedRelationalNames = trackedRelational.Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
+        bool IsTrustedRelFluent(IMethodSymbol m) => IsTrustedRelationalBuilderMethod(m, providerAssembly);
+        var provenRelational = relParam is not null
+            ? CollectProvenOriginAliases(lambda, relParam, IsTrustedRelFluent, IsTrustedRelationalOptionsBuilder, model)
+            : new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var mayRelational = relParam is not null
+            ? CollectSeededMayAliases(lambda, relParam, IsTrustedRelationalOptionsBuilder, model)
+            : new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var mayRelationalNames = mayRelational.Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
 
         var foundLiterals = new SortedSet<string>(StringComparer.Ordinal);
         var hadDynamic = false;
@@ -1628,8 +1630,8 @@ public static partial class EfCoreMigrationContextLinkExtractor
             {
                 if (string.Equals(callName, "MigrationsAssembly", StringComparison.Ordinal)
                     || EnumerateCallOperands(call, null).Any(expr =>
-                        ExpressionReferencesTrackedBuilder(expr, trackedRelational, IsTrustedRelationalOptionsBuilder, model)
-                        || ExpressionReferencesTrackedName(expr, trackedRelationalNames)))
+                        ExpressionReferencesSymbols(expr, mayRelational, IsTrustedRelationalOptionsBuilder, model)
+                        || ExpressionReferencesTrackedName(expr, mayRelationalNames)))
                 {
                     hadUnresolved = true;
                     gaps.Add(CreateSemanticGap(
@@ -1646,6 +1648,36 @@ public static partial class EfCoreMigrationContextLinkExtractor
             if (string.Equals(callName, "MigrationsAssembly", StringComparison.Ordinal)
                 && IsTrustedRelationalOptionsBuilder(callSymbol.ContainingType))
             {
+                var relReceiver = GetCallReceiverExpression(call, callSymbol);
+                var unwrappedRelReceiver = UnwrapTrustedFluentExpression(
+                    relReceiver,
+                    IsTrustedRelFluent,
+                    IsTrustedRelationalOptionsBuilder,
+                    model);
+                var isProvenRelReceiver = unwrappedRelReceiver is not null
+                    && model.GetSymbolInfo(unwrappedRelReceiver).Symbol is { } relRecvSym
+                    && provenRelational.Contains(relRecvSym);
+
+                if (!isProvenRelReceiver)
+                {
+                    // If the callback parameter MAY flow into this receiver (e.g. ternary or conditional reassignment),
+                    // fail closed as dynamic-unavailable; if it is an unrelated builder (e.g. other.MigrationsAssembly),
+                    // do not attribute its assembly selection to this provider configuration.
+                    if (ExpressionReferencesSymbols(relReceiver, mayRelational, IsTrustedRelationalOptionsBuilder, model))
+                    {
+                        hadDynamic = true;
+                        gaps.Add(CreateSemanticGap(
+                            projectPath,
+                            filePath,
+                            call,
+                            RuleIds.DatabaseEfCoreProviderConfig,
+                            "DynamicMigrationsAssemblyUnavailable",
+                            contextSymbolId: contextSymbolId,
+                            extra: ("reason", "uncertain-migrations-assembly-receiver")));
+                    }
+                    continue;
+                }
+
                 if (IsInsideSpan(call.SpanStart, conditionalRanges))
                 {
                     hadConditional = true;
@@ -1674,7 +1706,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     continue;
                 }
 
-                var asmArg = call.ArgumentList.Arguments.FirstOrDefault();
+                var asmArg = FindArgumentForParameter(call, callSymbol, 0);
                 if (asmArg is not null
                     && model.GetConstantValue(asmArg.Expression) is { HasValue: true, Value: string literal }
                     && !string.IsNullOrWhiteSpace(literal))
@@ -1704,7 +1736,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
             }
 
             if (EnumerateCallOperands(call, callSymbol).Any(expr =>
-                ExpressionReferencesTrackedBuilder(expr, trackedRelational, IsTrustedRelationalOptionsBuilder, model)))
+                ExpressionReferencesSymbols(expr, mayRelational, IsTrustedRelationalOptionsBuilder, model)))
             {
                 hadWrapper = true;
                 gaps.Add(CreateSemanticGap(
@@ -1728,7 +1760,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 continue;
 
             if (creation.ArgumentList.Arguments.Any(arg =>
-                ExpressionReferencesTrackedBuilder(arg.Expression, trackedRelational, IsTrustedRelationalOptionsBuilder, model)))
+                ExpressionReferencesSymbols(arg.Expression, mayRelational, IsTrustedRelationalOptionsBuilder, model)))
             {
                 if (ctorSymbol is null)
                 {
@@ -1759,7 +1791,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
         // Detect relational options builder escaping via assignment to a field, property, object initializer, or outer captured variable.
         foreach (var assign in lambda.DescendantNodes().OfType<AssignmentExpressionSyntax>().OrderBy(n => n.SpanStart))
         {
-            if (!ExpressionReferencesTrackedBuilder(assign.Right, trackedRelational, IsTrustedRelationalOptionsBuilder, model))
+            if (!ExpressionReferencesSymbols(assign.Right, mayRelational, IsTrustedRelationalOptionsBuilder, model))
                 continue;
 
             var lhsSymbol = model.GetSymbolInfo(assign.Left).Symbol;
@@ -1913,11 +1945,11 @@ public static partial class EfCoreMigrationContextLinkExtractor
         HashSet<(string ContextId, int SpanStart)> reportedWrapperSpans,
         string helperReason)
     {
-        var tracked = CollectTrackedBuilderAliases(
+        var tracked = CollectSeededMayAliases(
             scopeNode,
-            model,
+            optionsParam,
             t => IsTrustedDbContextOptionsBuilder(t, out _),
-            optionsParam);
+            model);
         var trackedNames = tracked.Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
 
         foreach (var call in scopeNode.DescendantNodes().OfType<InvocationExpressionSyntax>().OrderBy(n => n.SpanStart))
@@ -1931,7 +1963,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     continue;
 
                 if (EnumerateCallOperands(call, null).Any(expr =>
-                    ExpressionReferencesTrackedBuilder(expr, tracked, t => IsTrustedDbContextOptionsBuilder(t, out _), model)
+                    ExpressionReferencesSymbols(expr, tracked, t => IsTrustedDbContextOptionsBuilder(t, out _), model)
                     || ExpressionReferencesTrackedName(expr, trackedNames)))
                 {
                     if (reportedWrapperSpans.Add((contextId, call.SpanStart)))
@@ -1965,7 +1997,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
             }
 
             if (EnumerateCallOperands(call, callSymbol).Any(expr =>
-                ExpressionReferencesTrackedBuilder(expr, tracked, t => IsTrustedDbContextOptionsBuilder(t, out _), model)))
+                ExpressionReferencesSymbols(expr, tracked, t => IsTrustedDbContextOptionsBuilder(t, out _), model)))
             {
                 if (reportedWrapperSpans.Add((contextId, call.SpanStart)))
                 {
@@ -1990,7 +2022,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 continue;
 
             if (creation.ArgumentList.Arguments.Any(arg =>
-                ExpressionReferencesTrackedBuilder(arg.Expression, tracked, t => IsTrustedDbContextOptionsBuilder(t, out _), model)))
+                ExpressionReferencesSymbols(arg.Expression, tracked, t => IsTrustedDbContextOptionsBuilder(t, out _), model)))
             {
                 if (reportedWrapperSpans.Add((contextId, creation.SpanStart)))
                 {
@@ -2008,7 +2040,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
         foreach (var assign in scopeNode.DescendantNodes().OfType<AssignmentExpressionSyntax>().OrderBy(n => n.SpanStart))
         {
-            if (!ExpressionReferencesTrackedBuilder(assign.Right, tracked, t => IsTrustedDbContextOptionsBuilder(t, out _), model))
+            if (!ExpressionReferencesSymbols(assign.Right, tracked, t => IsTrustedDbContextOptionsBuilder(t, out _), model))
                 continue;
 
             var lhsSymbol = model.GetSymbolInfo(assign.Left).Symbol;
@@ -2027,6 +2059,261 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     extra: ("reason", "options-builder-escaped-via-assignment")));
             }
         }
+    }
+
+    private static HashSet<ISymbol> CollectSeededMayAliases(
+        SyntaxNode scopeNode,
+        ISymbol seedSymbol,
+        Func<ITypeSymbol?, bool> isTargetBuilderType,
+        SemanticModel model)
+    {
+        var tracked = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { seedSymbol };
+        var declarators = scopeNode.DescendantNodes().OfType<VariableDeclaratorSyntax>().ToArray();
+        var assignments = scopeNode.DescendantNodes().OfType<AssignmentExpressionSyntax>().ToArray();
+
+        for (var pass = 0; pass < 8; pass++)
+        {
+            var changed = false;
+            foreach (var decl in declarators)
+            {
+                if (decl.Initializer is null)
+                    continue;
+                if (model.GetDeclaredSymbol(decl) is ILocalSymbol localSym
+                    && !tracked.Contains(localSym)
+                    && ExpressionReferencesSymbols(decl.Initializer.Value, tracked, isTargetBuilderType, model))
+                {
+                    tracked.Add(localSym);
+                    changed = true;
+                }
+            }
+
+            foreach (var assign in assignments)
+            {
+                if (model.GetSymbolInfo(assign.Left).Symbol is (ILocalSymbol or IParameterSymbol) and var lhsSym
+                    && !tracked.Contains(lhsSym)
+                    && ExpressionReferencesSymbols(assign.Right, tracked, isTargetBuilderType, model))
+                {
+                    tracked.Add(lhsSym);
+                    changed = true;
+                }
+            }
+
+            if (!changed)
+                break;
+        }
+
+        return tracked;
+    }
+
+    private static HashSet<ISymbol> CollectProvenOriginAliases(
+        SyntaxNode scopeNode,
+        ISymbol seedSymbol,
+        Func<IMethodSymbol, bool> isTrustedFluentMethod,
+        Func<ITypeSymbol?, bool> isTargetBuilderType,
+        SemanticModel model)
+    {
+        var proven = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { seedSymbol };
+        var declarators = scopeNode.DescendantNodes().OfType<VariableDeclaratorSyntax>().ToArray();
+        var assignmentsBySymbol = new Dictionary<ISymbol, List<ExpressionSyntax>>(SymbolEqualityComparer.Default);
+        foreach (var assign in scopeNode.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+        {
+            if (model.GetSymbolInfo(assign.Left).Symbol is { } lhsSym)
+            {
+                if (!assignmentsBySymbol.TryGetValue(lhsSym, out var list))
+                {
+                    list = [];
+                    assignmentsBySymbol[lhsSym] = list;
+                }
+                list.Add(assign.Right);
+            }
+        }
+
+        // If seedSymbol itself is reassigned inside scopeNode to something outside proven, keep seedSymbol only
+        // if every assignment originates from proven (otherwise even seedSymbol's value can diverge).
+        if (assignmentsBySymbol.TryGetValue(seedSymbol, out var seedReassignments))
+        {
+            if (seedReassignments.Any(rhs =>
+                UnwrapTrustedFluentExpression(rhs, isTrustedFluentMethod, isTargetBuilderType, model) is not { } unwrapped
+                || !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(unwrapped).Symbol, seedSymbol)))
+            {
+                proven.Remove(seedSymbol);
+                return proven;
+            }
+        }
+
+        for (var pass = 0; pass < 8; pass++)
+        {
+            var changed = false;
+            foreach (var decl in declarators)
+            {
+                if (model.GetDeclaredSymbol(decl) is not ILocalSymbol localSym || proven.Contains(localSym))
+                    continue;
+
+                var hasValueSource = false;
+                var allFromProven = true;
+
+                if (decl.Initializer is not null)
+                {
+                    hasValueSource = true;
+                    var unwrappedInit = UnwrapTrustedFluentExpression(
+                        decl.Initializer.Value,
+                        isTrustedFluentMethod,
+                        isTargetBuilderType,
+                        model);
+                    if (unwrappedInit is null
+                        || model.GetSymbolInfo(unwrappedInit).Symbol is not { } initSym
+                        || !proven.Contains(initSym))
+                    {
+                        allFromProven = false;
+                    }
+                }
+
+                if (allFromProven && assignmentsBySymbol.TryGetValue(localSym, out var assigns))
+                {
+                    foreach (var rhs in assigns)
+                    {
+                        hasValueSource = true;
+                        var unwrappedRhs = UnwrapTrustedFluentExpression(
+                            rhs,
+                            isTrustedFluentMethod,
+                            isTargetBuilderType,
+                            model);
+                        if (unwrappedRhs is null
+                            || model.GetSymbolInfo(unwrappedRhs).Symbol is not { } rhsSym
+                            || !proven.Contains(rhsSym))
+                        {
+                            allFromProven = false;
+                            break;
+                        }
+                    }
+                }
+
+                if (hasValueSource && allFromProven)
+                {
+                    proven.Add(localSym);
+                    changed = true;
+                }
+            }
+
+            if (!changed)
+                break;
+        }
+
+        return proven;
+    }
+
+    private static bool ExpressionReferencesSymbols(
+        ExpressionSyntax? expr,
+        HashSet<ISymbol> tracked,
+        Func<ITypeSymbol?, bool> isTargetBuilderType,
+        SemanticModel model,
+        int depth = 0)
+    {
+        if (expr is null || depth > 12 || tracked.Count == 0)
+            return false;
+
+        var unwrapped = UnwrapExpression(expr, isTargetBuilderType, model);
+        if (unwrapped is null)
+            return false;
+
+        if (model.GetSymbolInfo(unwrapped).Symbol is { } sym && tracked.Contains(sym))
+            return true;
+
+        return unwrapped switch
+        {
+            ConditionalExpressionSyntax cond =>
+                ExpressionReferencesSymbols(cond.WhenTrue, tracked, isTargetBuilderType, model, depth + 1)
+                || ExpressionReferencesSymbols(cond.WhenFalse, tracked, isTargetBuilderType, model, depth + 1),
+            BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.CoalesceExpression) =>
+                ExpressionReferencesSymbols(bin.Left, tracked, isTargetBuilderType, model, depth + 1)
+                || ExpressionReferencesSymbols(bin.Right, tracked, isTargetBuilderType, model, depth + 1),
+            SwitchExpressionSyntax sw => sw.Arms.Any(a =>
+                ExpressionReferencesSymbols(a.Expression, tracked, isTargetBuilderType, model, depth + 1)),
+            AssignmentExpressionSyntax assign =>
+                ExpressionReferencesSymbols(assign.Right, tracked, isTargetBuilderType, model, depth + 1),
+            InitializerExpressionSyntax init => init.Expressions.Any(e =>
+                ExpressionReferencesSymbols(e, tracked, isTargetBuilderType, model, depth + 1)),
+            ArrayCreationExpressionSyntax arr when arr.Initializer is not null =>
+                ExpressionReferencesSymbols(arr.Initializer, tracked, isTargetBuilderType, model, depth + 1),
+            ImplicitArrayCreationExpressionSyntax impArr =>
+                ExpressionReferencesSymbols(impArr.Initializer, tracked, isTargetBuilderType, model, depth + 1),
+            CollectionExpressionSyntax col => col.Elements
+                .OfType<ExpressionElementSyntax>()
+                .Any(e => ExpressionReferencesSymbols(e.Expression, tracked, isTargetBuilderType, model, depth + 1)),
+            TupleExpressionSyntax tuple => tuple.Arguments.Any(a =>
+                ExpressionReferencesSymbols(a.Expression, tracked, isTargetBuilderType, model, depth + 1)),
+            AnonymousObjectCreationExpressionSyntax anon => anon.Initializers.Any(i =>
+                ExpressionReferencesSymbols(i.Expression, tracked, isTargetBuilderType, model, depth + 1)),
+            _ => false
+        };
+    }
+
+    private static ExpressionSyntax? UnwrapTrustedFluentExpression(
+        ExpressionSyntax? expression,
+        Func<IMethodSymbol, bool> isTrustedFluentMethod,
+        Func<ITypeSymbol?, bool> isTargetBuilderType,
+        SemanticModel model)
+    {
+        var current = expression;
+        var guard = 0;
+        while (current is not null && guard++ < 16)
+        {
+            switch (current)
+            {
+                case ParenthesizedExpressionSyntax paren:
+                    current = paren.Expression;
+                    continue;
+                case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                    current = postfix.Operand;
+                    continue;
+                case CastExpressionSyntax cast:
+                    current = cast.Expression;
+                    continue;
+                case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.AsExpression):
+                    current = bin.Left;
+                    continue;
+                case InvocationExpressionSyntax call
+                    when model.GetSymbolInfo(call).Symbol is IMethodSymbol callSym
+                        && isTrustedFluentMethod((callSym.ReducedFrom ?? callSym).OriginalDefinition)
+                        && model.GetTypeInfo(call).Type is { } returnType
+                        && isTargetBuilderType(returnType):
+                    var recv = GetCallReceiverExpression(call, callSym)
+                        ?? (callSym.IsExtensionMethod && callSym.ReducedFrom is null
+                            ? FindArgumentForParameter(call, callSym, 0)?.Expression
+                            : null);
+                    if (recv is null)
+                        return current;
+                    current = recv;
+                    continue;
+            }
+            break;
+        }
+        return current;
+    }
+
+    private static ArgumentSyntax? FindArgumentForParameter(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        int parameterIndex)
+    {
+        if (parameterIndex < 0 || parameterIndex >= method.Parameters.Length)
+            return null;
+        var targetParam = method.Parameters[parameterIndex];
+        var args = invocation.ArgumentList.Arguments;
+        for (var i = 0; i < args.Count; i++)
+        {
+            var arg = args[i];
+            if (arg.NameColon is not null)
+            {
+                if (arg.NameColon.Name.Identifier.ValueText.Equals(targetParam.Name, StringComparison.Ordinal))
+                    return arg;
+            }
+            else if (i == parameterIndex)
+            {
+                return arg;
+            }
+        }
+        return null;
     }
 
     private static HashSet<ISymbol> CollectTrackedBuilderAliases(
@@ -2415,7 +2702,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
         return null;
     }
 
-    private static (INamedTypeSymbol Context, string ConfigKind, string ConfigSurface, SyntaxNode? ScopeNode)?
+    private static (INamedTypeSymbol Context, string ConfigKind, string ConfigSurface, SyntaxNode? ScopeNode, bool UncertainReceiver)?
         ResolveContextBinding(
             InvocationExpressionSyntax invocation,
             ExpressionSyntax? receiverExpression,
@@ -2433,110 +2720,132 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 && model.GetDeclaredSymbol(enclosingType) is INamedTypeSymbol typeSymbol
                 && ImplementsDesignTimeFactoryFor(typeSymbol, genericContext))
             {
-                return (genericContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethod ?? enclosingType);
+                return (genericContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethod ?? enclosingType, false);
             }
-            return (genericContext, "options-builder-generic", "runtime", (SyntaxNode?)enclosingMethod ?? invocation);
+            return (genericContext, "options-builder-generic", "runtime", (SyntaxNode?)enclosingMethod ?? invocation, false);
         }
 
-        // 2. Walk back along fluent/cast/parenthesized DbContextOptionsBuilder chain to root expression.
-        var rootExpr = UnwrapExpression(receiverExpression, t => IsTrustedDbContextOptionsBuilder(t, out _), model);
-        if (rootExpr is null)
-            return null;
+        // 2. Walk back along trusted fluent/cast/parenthesized DbContextOptionsBuilder chain to root expression.
+        bool IsTrustedOptionsFluent(IMethodSymbol m) =>
+            IsTrustedEfCoreOptionsBuilderMethod(m) || MatchAllowlistedProviderExtension(m) is not null;
+        var rootExpr = UnwrapTrustedFluentExpression(
+            receiverExpression,
+            IsTrustedOptionsFluent,
+            t => IsTrustedDbContextOptionsBuilder(t, out _),
+            model);
+        var rootSymbol = rootExpr is not null ? model.GetSymbolInfo(rootExpr).Symbol : null;
 
-        var rootSymbol = model.GetSymbolInfo(rootExpr).Symbol;
+        // 2a. Check enclosing AddDbContext* / AddDbContextFactory / AddPooledDbContextFactory / ConfigureDbContext lambda first
+        // using strict proven-origin vs may-alias tracking (so unrelated `new DbContextOptionsBuilder()` locals never bind!).
+        var enclosingLambda = invocation.Ancestors().OfType<AnonymousFunctionExpressionSyntax>().FirstOrDefault();
+        if (enclosingLambda?.Parent is ArgumentSyntax lambdaArg && lambdaArg.Parent?.Parent is InvocationExpressionSyntax outerDiCall
+            && TryGetTrustedDiRegistrationFromInvocation(outerDiCall, model, out var diKind, out var diContext, out _, out _)
+            && diContext is not null)
+        {
+            var optionsParam = FindOptionsBuilderLambdaParameter(enclosingLambda, model);
+            if (optionsParam is not null)
+            {
+                var provenOptions = CollectProvenOriginAliases(
+                    enclosingLambda,
+                    optionsParam,
+                    IsTrustedOptionsFluent,
+                    t => IsTrustedDbContextOptionsBuilder(t, out _),
+                    model);
+                if (rootSymbol is not null && provenOptions.Contains(rootSymbol))
+                {
+                    return (diContext, diKind, "runtime", enclosingLambda, false);
+                }
+
+                var mayOptions = CollectSeededMayAliases(
+                    enclosingLambda,
+                    optionsParam,
+                    t => IsTrustedDbContextOptionsBuilder(t, out _),
+                    model);
+                if (ExpressionReferencesSymbols(
+                    receiverExpression,
+                    mayOptions,
+                    t => IsTrustedDbContextOptionsBuilder(t, out _),
+                    model))
+                {
+                    return (diContext, diKind, "runtime", enclosingLambda, true);
+                }
+            }
+        }
+
+        // 2b. Check enclosing DbContext.OnConfiguring(DbContextOptionsBuilder) using strict proven-origin vs may-alias tracking.
+        var enclosingMethodNode = invocation.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault();
+        if (enclosingMethodNode is not null
+            && model.GetDeclaredSymbol(enclosingMethodNode) is IMethodSymbol enclosingMethodSym
+            && IsTrustedOnConfiguringOverride(enclosingMethodSym)
+            && enclosingMethodSym.ContainingType is { } onConfiguringContext
+            && DerivesFromTrustedDbContext(onConfiguringContext))
+        {
+            var optionsParam = enclosingMethodSym.Parameters.FirstOrDefault();
+            if (optionsParam is not null)
+            {
+                var provenOptions = CollectProvenOriginAliases(
+                    enclosingMethodNode,
+                    optionsParam,
+                    IsTrustedOptionsFluent,
+                    t => IsTrustedDbContextOptionsBuilder(t, out _),
+                    model);
+                if (rootSymbol is not null && provenOptions.Contains(rootSymbol))
+                {
+                    return (onConfiguringContext, "on-configuring", "runtime", enclosingMethodNode, false);
+                }
+
+                var mayOptions = CollectSeededMayAliases(
+                    enclosingMethodNode,
+                    optionsParam,
+                    t => IsTrustedDbContextOptionsBuilder(t, out _),
+                    model);
+                if (ExpressionReferencesSymbols(
+                    receiverExpression,
+                    mayOptions,
+                    t => IsTrustedDbContextOptionsBuilder(t, out _),
+                    model))
+                {
+                    return (onConfiguringContext, "on-configuring", "runtime", enclosingMethodNode, true);
+                }
+            }
+        }
+
+        // 2c. Generic DbContextOptionsBuilder<TContext> local or alias, or untyped local inside single-context IDesignTimeDbContextFactory<T>.
         if (rootSymbol is ILocalSymbol local)
         {
-            var enclosingMethod = invocation.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault();
             var enclosingType = invocation.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
-            // Check single direct initializer: var opts = new DbContextOptionsBuilder<TContext>();
             if (IsTrustedDbContextOptionsBuilder(local.Type, out var localContext) && localContext is not null)
             {
                 if (enclosingType is not null
                     && model.GetDeclaredSymbol(enclosingType) is INamedTypeSymbol typeSymbol
                     && ImplementsDesignTimeFactoryFor(typeSymbol, localContext))
                 {
-                    return (localContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethod ?? enclosingType);
+                    return (localContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethodNode ?? enclosingType, false);
                 }
-                return (localContext, "options-builder-generic", "runtime", (SyntaxNode?)enclosingMethod ?? invocation);
+                return (localContext, "options-builder-generic", "runtime", (SyntaxNode?)enclosingMethodNode ?? invocation, false);
             }
 
-            // Local alias of AddDbContext* lambda parameter (e.g. o => { var alias = o; alias.UseSqlServer(...); }).
-            var enclosingLambda = invocation.Ancestors().OfType<AnonymousFunctionExpressionSyntax>().FirstOrDefault();
-            if (enclosingLambda?.Parent is ArgumentSyntax lambdaArg && lambdaArg.Parent?.Parent is InvocationExpressionSyntax outerDiCall
-                && TryGetTrustedDiRegistrationFromInvocation(outerDiCall, model, out var aliasDiKind, out var aliasDiContext, out _, out _)
-                && aliasDiContext is not null)
+            if (enclosingMethodNode is not null)
             {
-                var optionsParam = FindOptionsBuilderLambdaParameter(enclosingLambda, model);
-                if (optionsParam is not null
-                    && CollectTrackedBuilderAliases(enclosingLambda, model, t => IsTrustedDbContextOptionsBuilder(t, out _), optionsParam).Contains(local))
-                {
-                    return (aliasDiContext, aliasDiKind, "runtime", enclosingLambda);
-                }
-            }
-
-            // Local alias of OnConfiguring(DbContextOptionsBuilder) parameter.
-            if (enclosingMethod is not null
-                && model.GetDeclaredSymbol(enclosingMethod) is IMethodSymbol enclosingMethodSym
-                && IsTrustedOnConfiguringOverride(enclosingMethodSym)
-                && enclosingMethodSym.ContainingType is { } aliasOnConfiguringContext
-                && DerivesFromTrustedDbContext(aliasOnConfiguringContext))
-            {
-                var optionsParam = enclosingMethodSym.Parameters.FirstOrDefault();
-                if (optionsParam is not null
-                    && CollectTrackedBuilderAliases(enclosingMethod, model, t => IsTrustedDbContextOptionsBuilder(t, out _), optionsParam).Contains(local))
-                {
-                    return (aliasOnConfiguringContext, "on-configuring", "runtime", enclosingMethod);
-                }
-            }
-
-            // Local alias of a generic DbContextOptionsBuilder<TContext> (e.g. DbContextOptionsBuilder untyped = builder;).
-            if (enclosingMethod is not null)
-            {
-                var methodGenericMap = CollectGenericBuilderContextMap(enclosingMethod, model);
+                var methodGenericMap = CollectGenericBuilderContextMap(enclosingMethodNode, model);
                 if (methodGenericMap.TryGetValue(local, out var aliasedGenericContext))
                 {
                     if (enclosingType is not null
                         && model.GetDeclaredSymbol(enclosingType) is INamedTypeSymbol typeSymbol
                         && ImplementsDesignTimeFactoryFor(typeSymbol, aliasedGenericContext))
                     {
-                        return (aliasedGenericContext, "design-time-factory", "design-time", enclosingMethod);
+                        return (aliasedGenericContext, "design-time-factory", "design-time", enclosingMethodNode, false);
                     }
-                    return (aliasedGenericContext, "options-builder-generic", "runtime", enclosingMethod);
+                    return (aliasedGenericContext, "options-builder-generic", "runtime", enclosingMethodNode, false);
                 }
             }
 
-            // Untyped DbContextOptionsBuilder local inside a single-context IDesignTimeDbContextFactory<TContext>.
             if (enclosingType is not null
                 && model.GetDeclaredSymbol(enclosingType) is INamedTypeSymbol factoryType
                 && TryGetSingleDesignTimeFactoryContext(factoryType, out var factoryContext)
                 && factoryContext is not null)
             {
-                return (factoryContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethod ?? enclosingType);
-            }
-        }
-
-        if (rootSymbol is IParameterSymbol parameter)
-        {
-            // Case A: Lambda parameter of AddDbContext* / AddDbContextFactory / AddPooledDbContextFactory.
-            if (parameter.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction })
-            {
-                var lambda = invocation.Ancestors().OfType<AnonymousFunctionExpressionSyntax>().FirstOrDefault();
-                if (lambda?.Parent is ArgumentSyntax arg && arg.Parent?.Parent is InvocationExpressionSyntax outerCall
-                    && TryGetTrustedDiRegistrationFromInvocation(outerCall, model, out var diKind, out var diContext, out _, out _)
-                    && diContext is not null)
-                {
-                    return (diContext, diKind, "runtime", lambda);
-                }
-            }
-
-            // Case B: Parameter of DbContext.OnConfiguring(DbContextOptionsBuilder).
-            if (parameter.ContainingSymbol is IMethodSymbol enclosingMethodSymbol
-                && IsTrustedOnConfiguringOverride(enclosingMethodSymbol)
-                && enclosingMethodSymbol.ContainingType is { } onConfiguringContext
-                && DerivesFromTrustedDbContext(onConfiguringContext))
-            {
-                var methodNode = invocation.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault();
-                return (onConfiguringContext, "on-configuring", "runtime", (SyntaxNode?)methodNode ?? invocation);
+                return (factoryContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethodNode ?? enclosingType, false);
             }
         }
 
@@ -2555,8 +2864,18 @@ public static partial class EfCoreMigrationContextLinkExtractor
             return (genericContext, "options-builder-generic");
         }
 
+        foreach (var arg in invocation.ArgumentList.Arguments)
+        {
+            if (model.GetTypeInfo(arg.Expression).Type is { } argType
+                && IsTrustedDbContextOptionsBuilder(argType, out var argGenericContext)
+                && argGenericContext is not null)
+            {
+                return (argGenericContext, "options-builder-generic");
+            }
+        }
+
         var lambda = invocation.Ancestors().OfType<AnonymousFunctionExpressionSyntax>().FirstOrDefault();
-        if (lambda?.Parent is ArgumentSyntax arg && arg.Parent?.Parent is InvocationExpressionSyntax outerCall
+        if (lambda?.Parent is ArgumentSyntax outerArg && outerArg.Parent?.Parent is InvocationExpressionSyntax outerCall
             && TryGetTrustedDiRegistrationFromInvocation(outerCall, model, out var diKind, out var diContext, out _, out _)
             && diContext is not null)
         {
@@ -2664,7 +2983,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
         {
             return conditionalAccess.Expression;
         }
-        return invocation.ArgumentList.Arguments.FirstOrDefault()?.Expression;
+        return FindArgumentForParameter(invocation, targetMethod, 0)?.Expression;
     }
 
     private static ProviderExtensionSpec? MatchAllowlistedProviderExtension(IMethodSymbol originalMethod)
