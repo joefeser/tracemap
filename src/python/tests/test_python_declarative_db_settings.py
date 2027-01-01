@@ -1181,3 +1181,122 @@ def test_fx14b_explicit_import_and_module_rebind_overrides_fail_closed(tmp_path:
         assert res.evidence_tier == EvidenceTiers.TIER4
         assert res.properties["resolvedProviderFamily"] == "unknown"
         assert res.properties["resolvedProviderBasis"] == "conflicting-inference"
+
+
+def test_fx14b_split_settings_import_only_comprehension_lambda_and_setup_py_ownership(tmp_path: Path) -> None:
+    """PR #1063 pass-2 regressions: import-only split-settings override, comprehension/lambda global access, and setup.py manifests."""
+    repo = _init_repo(
+        tmp_path,
+        "fx14b-pass2-regressions",
+        {
+            # 1. Import-only split-settings override: settings/base.py literal + settings/prod.py import override
+            "apps/split_import/pyproject.toml": '[project]\nname = "split-import"\nversion = "1.0.0"\n',
+            "apps/split_import/settings/base.py": 'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n',
+            "apps/split_import/settings/prod.py": (
+                "from .base import *\n"
+                "from deployment_settings import DATABASES\n"
+            ),
+            "apps/split_import/sql/001.sql": "CREATE TABLE t1 (id INT);\n",
+            "apps/split_import/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 2. Comprehension iterating over DATABASES.values() mutates engine -> fails closed!
+            "apps/comp_mutate/pyproject.toml": '[project]\nname = "comp-mutate"\nversion = "1.0.0"\n',
+            "apps/comp_mutate/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                '[db.update({"ENGINE": "django.db.backends.mysql"}) for db in DATABASES.values()]\n'
+            ),
+            "apps/comp_mutate/sql/001.sql": "CREATE TABLE t2 (id INT);\n",
+            "apps/comp_mutate/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 3. Lambda accessing global DATABASES (both body and default arg) -> fails closed!
+            "apps/lambda_body/pyproject.toml": '[project]\nname = "lambda-body"\nversion = "1.0.0"\n',
+            "apps/lambda_body/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                '(lambda: DATABASES["default"].update({"ENGINE": "django.db.backends.mysql"}))()\n'
+            ),
+            "apps/lambda_default/pyproject.toml": '[project]\nname = "lambda-default"\nversion = "1.0.0"\n',
+            "apps/lambda_default/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                '(lambda db=DATABASES: db["default"].update({"ENGINE": "django.db.backends.mysql"}))()\n'
+            ),
+            # 4. Comprehension walrus binding DATABASES in enclosing scope -> fails closed!
+            "apps/comp_walrus/pyproject.toml": '[project]\nname = "comp-walrus"\nversion = "1.0.0"\n',
+            "apps/comp_walrus/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                '_ = [x for x in overrides if (DATABASES := x)]\n'
+            ),
+            # 5. Split-settings comprehension mutation in prod.py -> fails closed!
+            "apps/split_comp/pyproject.toml": '[project]\nname = "split-comp"\nversion = "1.0.0"\n',
+            "apps/split_comp/settings/base.py": 'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n',
+            "apps/split_comp/settings/prod.py": (
+                "from .base import *\n"
+                '[db.update({"ENGINE": "django.db.backends.mysql"}) for db in DATABASES.values()]\n'
+            ),
+            "apps/split_comp/sql/001.sql": "CREATE TABLE t3 (id INT);\n",
+            "apps/split_comp/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 6. setup.py-only project (never executed) admitted as static ownership manifest!
+            "apps/setup_only/setup.py": "from setuptools import setup\nsetup(name='legacy-django', version='0.1.0')\n",
+            "apps/setup_only/settings.py": 'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n',
+            "apps/setup_only/sql/001.sql": "CREATE TABLE t4 (id INT);\n",
+            "apps/setup_only/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../setup.py", "migrationSetId": "setup-set"}
+            ),
+        },
+    )
+
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    resources = {r.evidence.file_path: r for r in _sql_resources(facts)}
+    gaps = _db_gaps(facts)
+
+    # 1. Import-only split-settings override makes module unresolved!
+    assert any(
+        g.evidence.file_path == "apps/split_import/settings/prod.py"
+        and g.properties.get("gapKind") == "dynamic-database-setting"
+        for g in gaps
+    )
+    r1 = resources["apps/split_import/sql/001.sql"]
+    assert r1.evidence_tier == EvidenceTiers.TIER4
+    assert r1.properties["configuredSettingStatus"] == "ambiguous"
+    assert r1.properties["resolvedProviderFamily"] == "unknown"
+    assert r1.properties["resolvedProviderBasis"] == "conflicting-inference"
+
+    # 2, 3, 4. Comprehension & lambda mutations/escapes fail closed with zero DatabaseSettingDeclared!
+    for mod in ("apps/comp_mutate", "apps/lambda_body", "apps/lambda_default", "apps/comp_walrus"):
+        assert not any(s.properties["module"] == mod for s in _db_settings(facts)), f"unexpected setting for {mod}"
+        assert any(
+            g.properties.get("module") == mod and g.properties.get("gapKind") == "dynamic-database-setting"
+            for g in gaps
+        ), f"expected dynamic gap for {mod}"
+    r2 = resources["apps/comp_mutate/sql/001.sql"]
+    assert r2.evidence_tier == EvidenceTiers.TIER4
+    assert r2.properties["resolvedProviderFamily"] == "unknown"
+
+    # 5. Split-settings comprehension mutation fails closed!
+    r3 = resources["apps/split_comp/sql/001.sql"]
+    assert r3.evidence_tier == EvidenceTiers.TIER4
+    assert r3.properties["configuredSettingStatus"] == "ambiguous"
+    assert r3.properties["resolvedProviderFamily"] == "unknown"
+
+    # 6. setup.py-only project works as static ownership manifest & package scope!
+    setup_setting = next(s for s in _db_settings(facts) if s.properties["module"] == "apps/setup_only")
+    assert setup_setting.evidence_tier == EvidenceTiers.TIER2
+    assert setup_setting.properties["modulePath"] == "apps/setup_only/setup.py"
+    assert setup_setting.properties["scope"] == "package"
+    assert setup_setting.properties["providerFamily"] == "postgresql"
+
+    r4 = resources["apps/setup_only/sql/001.sql"]
+    assert r4.evidence_tier == EvidenceTiers.TIER2
+    assert r4.project_path == "apps/setup_only/setup.py"
+    assert r4.properties["ownershipStatus"] == "owned"
+    assert r4.properties["module"] == "apps/setup_only"
+    assert r4.properties["modulePath"] == "apps/setup_only/setup.py"
+    assert r4.properties["resolvedProviderFamily"] == "postgresql"
+    assert r4.properties["resolvedProviderBasis"] == "declarative-database-setting"
+    assert not any(
+        g.evidence.file_path == "apps/setup_only/sql/001.sql.tracemap-sql-ownership.json"
+        for g in gaps
+    )

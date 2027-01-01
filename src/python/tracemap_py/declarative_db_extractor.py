@@ -432,22 +432,13 @@ def _iter_module_scope_stmts(stmts: list[ast.stmt]):
 
 
 def _iter_exprs_in_same_scope(node: ast.AST):
-    """Yield AST nodes within the current lexical scope (do not enter nested defs, classes, lambdas, or comprehensions)."""
+    """Yield AST nodes within the current lexical scope (yields comprehensions/lambdas as leaves without entering nested defs)."""
     yield node
     for child in ast.iter_child_nodes(node):
-        if isinstance(
-            child,
-            (
-                ast.FunctionDef,
-                ast.AsyncFunctionDef,
-                ast.ClassDef,
-                ast.Lambda,
-                ast.ListComp,
-                ast.SetComp,
-                ast.DictComp,
-                ast.GeneratorExp,
-            ),
-        ):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(child, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            yield child
             continue
         yield from _iter_exprs_in_same_scope(child)
 
@@ -591,32 +582,224 @@ def _direct_bound_names(node: ast.AST) -> set[str]:
     return set()
 
 
-def _nested_global_databases_lines(stmts: list[ast.stmt]) -> list[int]:
-    """Find lines inside nested functions/classes that reference or rebind module-level DATABASES."""
+def _collect_comprehension_targets(generators: list[ast.comprehension]) -> set[str]:
+    names: set[str] = set()
+    for gen in generators:
+        names.update(_direct_bound_names(gen.target))
+    return names
+
+
+def _collect_lambda_params(args: ast.arguments) -> set[str]:
+    names = {
+        *(a.arg for a in args.posonlyargs),
+        *(a.arg for a in args.args),
+        *(a.arg for a in args.kwonlyargs),
+    }
+    if args.vararg is not None:
+        names.add(args.vararg.arg)
+    if args.kwarg is not None:
+        names.add(args.kwarg.arg)
+    return names
+
+
+def _collect_unshadowed_databases_lines(
+    node: ast.AST,
+    *,
+    shadowed: bool = False,
+    ignore_node: ast.AST | None = None,
+) -> list[int]:
+    """Collect lines of all unshadowed references/mutations to module-level DATABASES (LEGB-accurate)."""
+    lines: list[int] = []
+
+    def visit_expr(expr: ast.AST | None, is_shadowed: bool) -> None:
+        if expr is None:
+            return
+        if isinstance(expr, ast.Name):
+            if expr.id == "DATABASES" and not is_shadowed and expr is not ignore_node:
+                lines.append(getattr(expr, "lineno", 1))
+            return
+        if isinstance(expr, ast.NamedExpr):
+            # In Python 3, walrus (:=) inside comprehensions binds in the enclosing scope.
+            if isinstance(expr.target, ast.Name) and expr.target.id == "DATABASES" and not is_shadowed:
+                lines.append(getattr(expr.target, "lineno", getattr(expr, "lineno", 1)))
+            visit_expr(expr.value, is_shadowed)
+            return
+        if isinstance(expr, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            if expr.generators:
+                # Outermost iterable evaluates in the enclosing scope!
+                visit_expr(expr.generators[0].iter, is_shadowed)
+                comp_targets = _collect_comprehension_targets(expr.generators)
+                inner_shadowed = is_shadowed or ("DATABASES" in comp_targets)
+                # Inspect walrus targets in the enclosing scope even if comprehension target shadows the name.
+                for sub in ast.walk(expr):
+                    if isinstance(sub, ast.NamedExpr) and isinstance(sub.target, ast.Name) and sub.target.id == "DATABASES":
+                        if not is_shadowed:
+                            lines.append(getattr(sub.target, "lineno", getattr(sub, "lineno", 1)))
+                for if_expr in expr.generators[0].ifs:
+                    visit_expr(if_expr, inner_shadowed)
+                for gen in expr.generators[1:]:
+                    visit_expr(gen.iter, inner_shadowed)
+                    for if_expr in gen.ifs:
+                        visit_expr(if_expr, inner_shadowed)
+                if isinstance(expr, ast.DictComp):
+                    visit_expr(expr.key, inner_shadowed)
+                    visit_expr(expr.value, inner_shadowed)
+                else:
+                    visit_expr(expr.elt, inner_shadowed)
+            return
+        if isinstance(expr, ast.Lambda):
+            for default in expr.args.defaults:
+                visit_expr(default, is_shadowed)
+            for default in expr.args.kw_defaults:
+                visit_expr(default, is_shadowed)
+            body_shadowed = is_shadowed or ("DATABASES" in _collect_lambda_params(expr.args))
+            visit_expr(expr.body, body_shadowed)
+            return
+        for child in ast.iter_child_nodes(expr):
+            visit_expr(child, is_shadowed)
+
+    def visit_stmts(stmts: list[ast.stmt], is_shadowed: bool, enclosing_func_shadowed: bool) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for dec in stmt.decorator_list:
+                    visit_expr(dec, is_shadowed)
+                for default in stmt.args.defaults:
+                    visit_expr(default, is_shadowed)
+                for default in stmt.args.kw_defaults:
+                    visit_expr(default, is_shadowed)
+                visit_expr(stmt.returns, is_shadowed)
+                if _function_declares_global_databases(stmt):
+                    next_shadowed = False
+                else:
+                    next_shadowed = enclosing_func_shadowed or _function_binds_local_databases(stmt)
+                visit_stmts(stmt.body, next_shadowed, next_shadowed)
+                continue
+            if isinstance(stmt, ast.ClassDef):
+                for dec in stmt.decorator_list:
+                    visit_expr(dec, is_shadowed)
+                for base in stmt.bases:
+                    visit_expr(base, is_shadowed)
+                for kw in stmt.keywords:
+                    visit_expr(kw.value, is_shadowed)
+                class_binds_local = _class_body_binds_local_databases(stmt.body)
+                class_shadowed = is_shadowed or class_binds_local
+                # Per Python LEGB, methods inside a class skip the class scope and see enclosing_func_shadowed.
+                visit_stmts(stmt.body, class_shadowed, enclosing_func_shadowed)
+                continue
+            if isinstance(stmt, ast.If):
+                visit_expr(stmt.test, is_shadowed)
+                visit_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
+                visit_stmts(stmt.orelse, is_shadowed, enclosing_func_shadowed)
+                continue
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                visit_expr(stmt.target, is_shadowed)
+                visit_expr(stmt.iter, is_shadowed)
+                visit_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
+                visit_stmts(stmt.orelse, is_shadowed, enclosing_func_shadowed)
+                continue
+            if isinstance(stmt, ast.While):
+                visit_expr(stmt.test, is_shadowed)
+                visit_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
+                visit_stmts(stmt.orelse, is_shadowed, enclosing_func_shadowed)
+                continue
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    visit_expr(item.context_expr, is_shadowed)
+                    visit_expr(item.optional_vars, is_shadowed)
+                visit_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
+                continue
+            if isinstance(stmt, (ast.Try, ast.TryStar)):
+                visit_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
+                for handler in stmt.handlers:
+                    visit_expr(handler.type, is_shadowed)
+                    visit_stmts(handler.body, is_shadowed, enclosing_func_shadowed)
+                visit_stmts(stmt.orelse, is_shadowed, enclosing_func_shadowed)
+                visit_stmts(stmt.finalbody, is_shadowed, enclosing_func_shadowed)
+                continue
+            if isinstance(stmt, ast.Match):
+                visit_expr(stmt.subject, is_shadowed)
+                for case in stmt.cases:
+                    visit_expr(case.pattern, is_shadowed)
+                    visit_expr(case.guard, is_shadowed)
+                    visit_stmts(case.body, is_shadowed, enclosing_func_shadowed)
+                continue
+            visit_expr(stmt, is_shadowed)
+
+    if isinstance(node, ast.Module):
+        visit_stmts(node.body, shadowed, shadowed)
+    else:
+        visit_expr(node, shadowed)
+    return lines
+
+
+def _class_body_binds_local_databases(stmts: list[ast.stmt]) -> bool:
+    for stmt in _iter_module_scope_stmts(stmts):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.name == "DATABASES":
+            return True
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if (alias.asname or alias.name.split(".")[0]) == "DATABASES":
+                    return True
+        if isinstance(stmt, ast.ImportFrom):
+            for alias in stmt.names:
+                if alias.name != "*" and (alias.asname or alias.name) == "DATABASES":
+                    return True
+        if isinstance(stmt, (ast.For, ast.AsyncFor)) and "DATABASES" in _direct_bound_names(stmt.target):
+            return True
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            for item in stmt.items:
+                if item.optional_vars is not None and "DATABASES" in _direct_bound_names(item.optional_vars):
+                    return True
+    for node in _iter_module_scope_nodes(stmts):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if "DATABASES" in _direct_bound_names(target):
+                    return True
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            if "DATABASES" in _direct_bound_names(node.target):
+                return True
+        elif isinstance(node, ast.ExceptHandler) and node.name == "DATABASES":
+            return True
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name == "DATABASES":
+            return True
+        elif isinstance(node, ast.MatchMapping) and node.rest == "DATABASES":
+            return True
+    return False
+
+
+def _find_module_databases_non_name_binding_lines(
+    stmts: list[ast.stmt],
+    *,
+    include_wildcard: bool,
+) -> list[int]:
+    """Detect module-scope rebindings of DATABASES that do not use an ast.Name target."""
     lines: list[int] = []
     for stmt in _iter_module_scope_stmts(stmts):
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if not _function_binds_local_databases(stmt):
-                for node in _iter_module_scope_nodes(stmt.body):
-                    if isinstance(node, ast.Name) and node.id == "DATABASES":
-                        lines.append(getattr(node, "lineno", getattr(stmt, "lineno", 1)))
-            lines.extend(_nested_global_databases_lines(stmt.body))
-        elif isinstance(stmt, ast.ClassDef):
-            class_binds_local = any(
-                (isinstance(n, ast.Assign) and any("DATABASES" in _direct_bound_names(t) for t in n.targets))
-                or (isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and "DATABASES" in _direct_bound_names(n.target))
-                for n in _iter_module_scope_nodes(stmt.body)
-            )
-            if not class_binds_local:
-                for node in _iter_module_scope_nodes(stmt.body):
-                    if isinstance(node, ast.Name) and node.id == "DATABASES":
-                        lines.append(getattr(node, "lineno", getattr(stmt, "lineno", 1)))
-            lines.extend(_nested_global_databases_lines(stmt.body))
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if bound == "DATABASES":
+                    lines.append(getattr(stmt, "lineno", 1))
+        elif isinstance(stmt, ast.ImportFrom):
+            for alias in stmt.names:
+                if (include_wildcard and alias.name == "*") or (alias.name != "*" and (alias.asname or alias.name) == "DATABASES"):
+                    lines.append(getattr(stmt, "lineno", 1))
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.name == "DATABASES":
+            lines.append(getattr(stmt, "lineno", 1))
+    for node in _iter_module_scope_nodes(stmts):
+        if isinstance(node, ast.ExceptHandler) and node.name == "DATABASES":
+            lines.append(getattr(node, "lineno", 1))
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name == "DATABASES":
+            lines.append(getattr(node, "lineno", 1))
+        elif isinstance(node, ast.MatchMapping) and node.rest == "DATABASES":
+            lines.append(getattr(node, "lineno", 1))
     return lines
 
 
 def _ast_touches_databases(tree: ast.Module) -> bool:
     """Return True only when module-level code (or explicit `global DATABASES`) binds/mutates DATABASES."""
+    if _find_module_databases_non_name_binding_lines(tree.body, include_wildcard=False):
+        return True
     for stmt in _iter_module_scope_stmts(tree.body):
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if _function_declares_global_databases(stmt):
@@ -643,6 +826,10 @@ def _ast_touches_databases(tree: ast.Module) -> bool:
             if node.func.attr in {"update", "setdefault", "pop", "popitem", "clear"}:
                 if "DATABASES" in _target_root_names(node.func.value):
                     return True
+        elif isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            # Detect module-level comprehensions/lambdas accessing unshadowed global DATABASES or walrus-binding DATABASES.
+            if _collect_unshadowed_databases_lines(node, shadowed=False):
+                return True
     # Also detect `global DATABASES` declared in deeply nested functions.
     for node in ast.walk(tree):
         if isinstance(node, ast.Global) and "DATABASES" in node.names:
@@ -652,26 +839,8 @@ def _ast_touches_databases(tree: ast.Module) -> bool:
 
 def _find_trailing_databases_override_line(stmts: list[ast.stmt]) -> int | None:
     """Detect any module-level statement after DATABASES = {...} that can rebind DATABASES."""
-    for stmt in _iter_module_scope_stmts(stmts):
-        if isinstance(stmt, ast.Import):
-            for alias in stmt.names:
-                bound = alias.asname or alias.name.split(".")[0]
-                if bound == "DATABASES":
-                    return getattr(stmt, "lineno", 1)
-        elif isinstance(stmt, ast.ImportFrom):
-            for alias in stmt.names:
-                if alias.name == "*" or (alias.asname or alias.name) == "DATABASES":
-                    return getattr(stmt, "lineno", 1)
-        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.name == "DATABASES":
-            return getattr(stmt, "lineno", 1)
-    for node in _iter_module_scope_nodes(stmts):
-        if isinstance(node, ast.ExceptHandler) and node.name == "DATABASES":
-            return getattr(node, "lineno", 1)
-        if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name == "DATABASES":
-            return getattr(node, "lineno", 1)
-        if isinstance(node, ast.MatchMapping) and node.rest == "DATABASES":
-            return getattr(node, "lineno", 1)
-    return None
+    lines = _find_module_databases_non_name_binding_lines(stmts, include_wildcard=True)
+    return min(lines) if lines else None
 
 
 def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseResult:
@@ -693,11 +862,9 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
             ),
         )
 
-    module_db_name_nodes = [
-        node for node in _iter_module_scope_nodes(tree.body) if isinstance(node, ast.Name) and node.id == "DATABASES"
-    ]
-    nested_global_db_lines = _nested_global_databases_lines(tree.body)
-    if not module_db_name_nodes and not nested_global_db_lines:
+    all_unshadowed_db_lines = _collect_unshadowed_databases_lines(tree, shadowed=False)
+    non_name_binding_lines = _find_module_databases_non_name_binding_lines(tree.body, include_wildcard=False)
+    if not all_unshadowed_db_lines and not non_name_binding_lines:
         return _DjangoParseResult(parse_error_line=None, entries=(), gaps=())
 
     top_level_assignments: list[tuple[int, ast.stmt, ast.Name, ast.expr]] = []
@@ -711,7 +878,7 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
                 top_level_assignments.append((idx, stmt, stmt.target, stmt.value))
 
     if len(top_level_assignments) == 0:
-        candidate_lines = [getattr(n, "lineno", 1) for n in module_db_name_nodes] + nested_global_db_lines
+        candidate_lines = all_unshadowed_db_lines + non_name_binding_lines
         first_line = min(candidate_lines) if candidate_lines else 1
         return _DjangoParseResult(
             parse_error_line=None,
@@ -722,7 +889,7 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
                     configuration_key="django.databases.engine",
                     start_line=first_line,
                     end_line=first_line,
-                    message="Django DATABASES is conditionally assigned, mutated, or lacks an unconditional top-level dict literal.",
+                    message="Django DATABASES is imported, conditionally assigned, mutated, or lacks an unconditional top-level dict literal.",
                 ),
             ),
         )
@@ -762,8 +929,8 @@ def _analyze_django_settings_ast(relative_path: str, text: str) -> _DjangoParseR
             ),
         )
 
-    # Any other module-scope reference/mutation/escape (or unshadowed nested global access) fails closed!
-    other_db_lines = [getattr(n, "lineno", 1) for n in module_db_name_nodes if n is not target_node] + nested_global_db_lines
+    # Any other unshadowed reference/mutation/escape (including comprehensions, lambdas, or nested scopes) fails closed!
+    other_db_lines = _collect_unshadowed_databases_lines(tree, shadowed=False, ignore_node=target_node)
     if other_db_lines:
         other_line = min(other_db_lines)
         return _DjangoParseResult(
@@ -1101,12 +1268,14 @@ def _index_module_manifests(
 
     manifests_by_dir: dict[str, dict[str, str]] = {}
     for item in inventory:
-        if item.kind != "PythonMetadata":
-            continue
         base = PurePosixPath(item.relative_path).name
-        if base in PROJECT_MANIFEST_NAMES:
-            directory = _posix_dirname(item.relative_path)
-            manifests_by_dir.setdefault(directory, {})[base] = item.relative_path
+        if base not in PROJECT_MANIFEST_NAMES:
+            continue
+        # setup.py is inventoried as PythonSource (never executed); other project manifests are PythonMetadata.
+        if item.kind != "PythonMetadata" and not (base == "setup.py" and item.kind == "PythonSource"):
+            continue
+        directory = _posix_dirname(item.relative_path)
+        manifests_by_dir.setdefault(directory, {})[base] = item.relative_path
 
     module_by_dir: dict[str, ModuleScope] = {}
     manifest_to_scope: dict[str, ModuleScope] = {}
