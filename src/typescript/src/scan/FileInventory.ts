@@ -54,17 +54,35 @@ async function visit(root: string, current: string, outputPath: string, options:
   }
 }
 
+export function isPrismaSchemaPath(relativePath: string): boolean {
+  return relativePath.endsWith(".prisma");
+}
+
+export function isDrizzleConfigPath(relativePath: string): boolean {
+  return /^drizzle\.config\.(?:ts|js|mjs|cjs)$/.test(path.basename(relativePath));
+}
+
 function isSupported(relativePath: string): boolean {
-  if (path.basename(relativePath) === "package.json" || path.basename(relativePath) === "package-lock.json") {
+  const base = path.basename(relativePath);
+  if (base === "package.json" || base === "package-lock.json") {
     return true;
   }
-  if (/^tsconfig.*\.json$/.test(path.basename(relativePath))) {
+  if (/^tsconfig.*\.json$/.test(base)) {
+    return true;
+  }
+  if (isPrismaSchemaPath(relativePath) || isDrizzleConfigPath(relativePath)) {
     return true;
   }
   return sourceExtensions.has(path.extname(relativePath));
 }
 
 function kindFor(relativePath: string): string {
+  if (isPrismaSchemaPath(relativePath)) {
+    return "prisma-schema";
+  }
+  if (isDrizzleConfigPath(relativePath)) {
+    return "drizzle-config";
+  }
   if (relativePath.endsWith(".d.ts")) {
     return "typescript-declaration";
   }

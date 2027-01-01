@@ -7,6 +7,7 @@ import { createEvidence, createFact } from "../facts/FactFactory";
 import { RuleIds, ScannerVersions } from "../facts/RuleIds";
 import { hash } from "../util/Hash";
 import { repoRelative } from "../util/Paths";
+import { isDrizzleConfigPath } from "../scan/FileInventory";
 import { TypeScriptSymbolIdentityProvider } from "../symbols/TypeScriptSymbolIdentityProvider";
 import { LoadedProject } from "./TypeScriptProjectLoader";
 
@@ -15,6 +16,9 @@ export async function extractSemanticFacts(repoPath: string, manifest: ScanManif
   const facts: CodeFact[] = [];
   for (const project of projects) {
     for (const sourceFile of project.sourceFiles) {
+      if (isDrizzleConfigPath(repoRelative(repoPath, sourceFile.fileName))) {
+        continue;
+      }
       await visit(repoPath, manifest, project, sourceFile, sourceFile, provider, facts);
     }
   }

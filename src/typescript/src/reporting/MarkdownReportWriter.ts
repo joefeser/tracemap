@@ -8,6 +8,8 @@ export async function writeMarkdownReport(filePath: string, result: ScanResult):
   const factsByType = countBy(result.facts, (fact) => fact.factType);
   const factsByTier = countBy(result.facts, (fact) => fact.evidenceTier);
   const gaps = result.facts.filter((fact) => fact.factType === "AnalysisGap");
+  const dbSettings = result.facts.filter((fact) => fact.factType === FactTypes.DatabaseSettingDeclared);
+  const sqlResources = result.facts.filter((fact) => fact.factType === FactTypes.SqlResourceDeclared);
   const sources = new Map(result.facts.filter(fact => fact.factType === FactTypes.CompilationMembership)
     .map(fact => [fact.evidence.filePath, fact]));
   const coverage = countBy([...sources.values()], fact => fact.properties.analysis);
@@ -59,6 +61,28 @@ export async function writeMarkdownReport(filePath: string, result: ScanResult):
       result.facts.filter((fact) => fact.factType === FactTypes.ObjectShapeInferred),
       (fact) => `- \`${fact.properties.objectKind ?? fact.contractElement ?? "object"}\` fields \`${fact.properties.fieldNames ?? "unknown"}\` (${fact.evidenceTier}) at \`${fact.evidence.filePath}:${fact.evidence.startLine}\``
     ),
+    ...(dbSettings.length > 0
+      ? [
+          "",
+          "## Declarative Database Settings",
+          "",
+          ...factList(
+            dbSettings,
+            (fact) => `- \`${displayCodeValue(fact.properties.configurationKey ?? "unknown")}\` provider \`${displayCodeValue(fact.properties.providerFamily ?? "unknown")}\` (token \`${displayCodeValue(fact.properties.providerToken ?? "unknown")}\`, module \`${safePath(fact.properties.module ?? ".")}\`, scope \`${displayCodeValue(fact.properties.scope ?? "unknown")}\`, runtimeUseProven=\`${displayCodeValue(fact.properties.runtimeUseProven ?? "false")}\`, rule \`${fact.ruleId}\`, ${fact.evidenceTier}) at \`${safePath(fact.evidence.filePath)}:${fact.evidence.startLine}\``
+          )
+        ]
+      : []),
+    ...(sqlResources.length > 0
+      ? [
+          "",
+          "## Standalone SQL Resources",
+          "",
+          ...factList(
+            sqlResources,
+            (fact) => `- \`${safePath(fact.evidence.filePath)}\` ownership \`${displayCodeValue(fact.properties.ownershipStatus ?? "unowned")}\` (\`${displayCodeValue(fact.properties.ownershipBasis ?? "unowned")}\`) provider \`${displayCodeValue(fact.properties.resolvedProviderFamily ?? "unknown")}\` via \`${displayCodeValue(fact.properties.resolvedProviderBasis ?? "unknown")}\` (module \`${safePath(fact.properties.module ?? "unowned")}\`, runtimeUseProven=\`${displayCodeValue(fact.properties.runtimeUseProven ?? "false")}\`, rule \`${fact.ruleId}\`, ${fact.evidenceTier})`
+          )
+        ]
+      : []),
     "",
     "## Limitations",
     "",
@@ -66,6 +90,9 @@ export async function writeMarkdownReport(filePath: string, result: ScanResult):
     "- Missing dependencies, unresolved path mappings, decorators, dependency injection, and runtime routing can reduce evidence quality.",
     ...(result.facts.some((fact) => fact.factType === FactTypes.QueryPatternDetected)
       ? ["- Query-pattern rows are static shape evidence. They do not prove runtime execution, database schema existence, SQL dialect validity, generated SQL equivalence, or branch feasibility."]
+      : []),
+    ...(dbSettings.length > 0 || sqlResources.length > 0
+      ? ["- Declarative database settings and standalone SQL resource facts use closed allowlisted non-secret tokens only, never inspect connection strings/URLs/credentials/env values, never execute config files, and never prove runtime database selection or SQL dialect execution."]
       : []),
     "- Facts store hashes and spans, not raw source snippets."
   ];

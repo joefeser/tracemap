@@ -7,6 +7,7 @@ import { createEvidence, createFact } from "../facts/FactFactory";
 import { RuleIds, ScannerVersions } from "../facts/RuleIds";
 import { hash } from "../util/Hash";
 import { repoRelative } from "../util/Paths";
+import { isDrizzleConfigPath } from "../scan/FileInventory";
 import { LoadedProject } from "./TypeScriptProjectLoader";
 import { normalizeEndpointRoute } from "../endpoints/RouteTemplateNormalizer";
 import { isSqlLike, operationName, queryShapeProperties } from "../sql/SqlShape";
@@ -31,6 +32,9 @@ export function extractIntegrationFacts(repoPath: string, manifest: ScanManifest
   const environmentBases = readEnvironmentBasePaths(repoPath);
   for (const project of projects) {
     for (const sourceFile of project.sourceFiles) {
+      if (isDrizzleConfigPath(repoRelative(repoPath, sourceFile.fileName))) {
+        continue;
+      }
       const context: VisitContext = {
         httpClientNames: collectHttpClientReceivers(sourceFile),
         environmentBases

@@ -5,6 +5,7 @@ import { FileInventoryItem, ScanOptions } from "../facts/Models";
 import { createCompilerHostWithCache, CompilerHostCache } from "../util/CompilerHost";
 import { hash, hashBytes } from "../util/Hash";
 import { isUnderPath, repoRelative } from "../util/Paths";
+import { isDrizzleConfigPath } from "../scan/FileInventory";
 
 export interface LoadedProject {
   projectPath: string;
@@ -40,7 +41,7 @@ export async function loadTypeScriptProjects(
     projects: loaded,
     compilerInputTokens: [
       ...[...cache.sourceFiles.entries()]
-        .filter(([fileName]) => !selectedPaths.has(path.resolve(fileName)))
+        .filter(([fileName]) => !selectedPaths.has(path.resolve(fileName)) && !isDrizzleConfigPath(fileName))
         .map(([fileName, [sourceFile]]) => {
           const analyzedText = Buffer.from(sourceFile.text, "utf8");
           return `source\0${compilerInputPath(repoPath, fileName)}\0${analyzedText.byteLength}\0${hashBytes(analyzedText)}\0`;

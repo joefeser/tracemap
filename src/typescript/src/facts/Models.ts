@@ -121,6 +121,8 @@ export const FactTypes = {
   ConfigKeyDeclared: "ConfigKeyDeclared",
   HttpRouteBinding: "HttpRouteBinding",
   DatabaseColumnMapping: "DatabaseColumnMapping",
+  DatabaseSettingDeclared: "DatabaseSettingDeclared",
+  SqlResourceDeclared: "SqlResourceDeclared",
   SerializerContractMember: "SerializerContractMember",
   UiTemplateBinding: "UiTemplateBinding",
   UiFormControlBinding: "UiFormControlBinding",

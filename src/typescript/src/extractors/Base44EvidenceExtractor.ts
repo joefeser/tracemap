@@ -21,13 +21,13 @@ const axiosMethods = new Set(["request", "get", "post", "put", "patch", "delete"
 
 export async function extractBase44Facts(manifest: ScanManifest, inventory: readonly FileInventoryItem[]): Promise<CodeFact[]> {
   const facts: CodeFact[] = [];
-  const sourceItems = inventory.filter((file) => !file.skipped && /\.[jt]sx?$/.test(file.relativePath) && !file.relativePath.endsWith(".d.ts"));
+  const sourceItems = inventory.filter((file) => !file.skipped && file.kind !== "drizzle-config" && /\.[jt]sx?$/.test(file.relativePath) && !file.relativePath.endsWith(".d.ts"));
   const migrationItems = inventory.filter((file) => !file.skipped && file.relativePath.endsWith(".sql") && isMigrationPath(file.relativePath));
   const aliasDiscovery = await buildAliasMaps(sourceItems);
   const frontendPackageAuthority = await loadFrontendPackageAuthority(inventory);
   facts.push(...await packageAuthorityFacts(manifest, frontendPackageAuthority, inventory));
   for (const item of inventory.filter((file) => !file.skipped)) {
-    if (item.relativePath.endsWith(".sql")) {
+    if (item.relativePath.endsWith(".sql") || item.kind === "drizzle-config") {
       continue;
     }
     if (!/\.[jt]sx?$/.test(item.relativePath) || item.relativePath.endsWith(".d.ts")) {
