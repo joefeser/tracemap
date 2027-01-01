@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import configparser
 from dataclasses import dataclass
+import os
 import re
+import stat
 import tomllib
 from pathlib import Path
 
@@ -686,16 +688,20 @@ def _walk_requirements_file(
     skipped_include_paths: set[Path] | None,
     expansion_count: list[int],
     max_file_byte_size: int,
+    prefetched_text: str | None = None,
 ) -> None:
     rel = _rel(path, repo)
     target_role, target_scope, _ = _classify_requirements_file_role(path.name)
-    try:
-        text = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError) as exc:
-        if included_from is None:
-            raise
-        facts.append(_gap_fact(manifest, rel, "requirements-include-read-error", f"read failed for include {rel}: {type(exc).__name__}"))
-        return
+    if prefetched_text is not None:
+        text = prefetched_text
+    else:
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as exc:
+            if included_from is None:
+                raise
+            facts.append(_gap_fact(manifest, rel, "requirements-include-read-error", f"read failed for include {rel}: {type(exc).__name__}"))
+            return
     for start_line, end_line, logical_line in _logical_requirement_lines(text):
         # 1. Include / constraint directives (-r, --requirement, -c, --constraint).
         if _BARE_INCLUDE_DIRECTIVE_RE.match(logical_line):
@@ -902,15 +908,13 @@ def _follow_include(
     if skipped_include_paths is not None and candidate in skipped_include_paths:
         facts.append(_gap_fact(manifest, parent_rel, "requirements-include-skipped", f"skipped include at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
         return
-    try:
-        if candidate.stat().st_size > max_file_byte_size:
-            facts.append(_gap_fact(manifest, parent_rel, "requirements-include-skipped", f"oversized include at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
-            return
-    except OSError:
-        facts.append(_gap_fact(manifest, parent_rel, "requirements-include-read-error", f"stat failed at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
-        return
     if admitted_include_paths is not None and candidate not in admitted_include_paths:
         facts.append(_gap_fact(manifest, parent_rel, "requirements-include-excluded", f"excluded include at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
+        return
+
+    prefetched_text, read_gap_kind = _read_repo_local_include_text(repo_resolved, rel_parts, max_file_byte_size)
+    if read_gap_kind is not None or prefetched_text is None:
+        facts.append(_gap_fact(manifest, parent_rel, read_gap_kind or "requirements-include-read-error", f"secure include read failed at {parent_rel}:{start_line}", start_line, end_line, snippet=logical_line))
         return
 
     expansion_count[0] += 1
@@ -944,7 +948,69 @@ def _follow_include(
         skipped_include_paths=skipped_include_paths,
         expansion_count=expansion_count,
         max_file_byte_size=max_file_byte_size,
+        prefetched_text=prefetched_text,
     )
+
+
+def _read_repo_local_include_text(
+    repo_resolved: Path,
+    rel_parts: tuple[str, ...],
+    max_file_byte_size: int,
+) -> tuple[str | None, str | None]:
+    """Open and read a validated repo-local include without following symlinks on any segment."""
+    if not rel_parts:
+        return None, "requirements-include-unsupported"
+    o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+    o_directory = getattr(os, "O_DIRECTORY", 0)
+    if os.open in getattr(os, "supports_dir_fd", set()) and o_nofollow:
+        dir_fd: int | None = None
+        file_fd: int | None = None
+        try:
+            dir_fd = os.open(repo_resolved, os.O_RDONLY | o_directory)
+            for segment in rel_parts[:-1]:
+                next_fd = os.open(segment, os.O_RDONLY | o_directory | o_nofollow, dir_fd=dir_fd)
+                os.close(dir_fd)
+                dir_fd = next_fd
+            file_fd = os.open(rel_parts[-1], os.O_RDONLY | o_nofollow, dir_fd=dir_fd)
+            st = os.fstat(file_fd)
+            if not stat.S_ISREG(st.st_mode):
+                return None, "requirements-include-unsupported"
+            if st.st_size > max_file_byte_size:
+                return None, "requirements-include-skipped"
+            with os.fdopen(file_fd, "rb", closefd=True) as handle:
+                file_fd = None
+                raw = handle.read(max_file_byte_size + 1)
+            if len(raw) > max_file_byte_size:
+                return None, "requirements-include-skipped"
+            return raw.decode("utf-8-sig"), None
+        except UnicodeDecodeError:
+            return None, "requirements-include-read-error"
+        except OSError:
+            return None, "requirements-include-read-error"
+        finally:
+            if file_fd is not None:
+                os.close(file_fd)
+            if dir_fd is not None:
+                os.close(dir_fd)
+    # Fallback on platforms without dir_fd / O_NOFOLLOW (e.g., Windows): verify no symlink segments and bounded read.
+    current = repo_resolved
+    for segment in rel_parts:
+        current = current / segment
+        if current.is_symlink():
+            return None, "requirements-include-unsupported"
+    try:
+        st = current.stat()
+        if not stat.S_ISREG(st.st_mode):
+            return None, "requirements-include-unsupported"
+        if st.st_size > max_file_byte_size:
+            return None, "requirements-include-skipped"
+        with current.open("rb") as handle:
+            raw = handle.read(max_file_byte_size + 1)
+        if len(raw) > max_file_byte_size:
+            return None, "requirements-include-skipped"
+        return raw.decode("utf-8-sig"), None
+    except (OSError, UnicodeDecodeError):
+        return None, "requirements-include-read-error"
 
 
 def _combine_requirement_include_scope(

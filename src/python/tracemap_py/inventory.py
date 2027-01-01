@@ -70,7 +70,7 @@ def discover_inventory(repo: Path, options: ScanOptions) -> list[FileInventoryIt
             items.append(FileInventoryItem(rel, str(resolved), kind, size, size > options.max_file_byte_size))
     by_rel = {item.relative_path: item for item in items}
     if not options.no_metadata:
-        _discover_requirements_include_targets(repo, output, options, by_rel)
+        _discover_requirements_include_targets(repo, output, options, roots, by_rel)
     return sorted(by_rel.values(), key=lambda item: item.relative_path)
 
 
@@ -78,9 +78,11 @@ def _discover_requirements_include_targets(
     repo: Path,
     output: Path,
     options: ScanOptions,
+    roots: list[Path],
     by_rel: dict[str, FileInventoryItem],
 ) -> None:
     """Discover repo-local -r/-c requirements include targets into the verified source inventory."""
+    resolved_roots = [root.resolve() for root in roots]
     queue: list[tuple[Path, int]] = [
         (Path(item.absolute_path), 0)
         for item in sorted(by_rel.values(), key=lambda value: value.relative_path)
@@ -113,6 +115,8 @@ def _discover_requirements_include_targets(
             try:
                 rel = relative_to(candidate, repo)
             except ValueError:
+                continue
+            if not any(candidate == root or root in candidate.parents for root in resolved_roots):
                 continue
             if _excluded(candidate, repo):
                 continue

@@ -701,3 +701,31 @@ def test_review_http_execution_order_global_nonlocal_and_conditional_imports(tmp
     assert by_path["/class-inherits-module"].evidence_tier == "Tier2Structural"
     assert by_path["/class-after-shadow"].evidence_tier == "Tier3SyntaxOrTextual"
     assert by_path["/class-after-shadow"].properties["receiverBinding"] == "shadowed-local"
+
+
+def test_review_project_paths_exclude_out_of_scope_requirements_includes(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    repo = _init_repo(
+        tmp_path,
+        "repo-review-project-scope",
+        {
+            "pkgA/requirements.txt": "httpx==0.27.0\n-r ../pkgB/requirements.txt\n",
+            "pkgA/app.py": "x = 1\n",
+            "pkgB/requirements.txt": "secretpkg==1.0.0\n",
+        },
+    )
+    opts = replace(make_options(str(repo), str(tmp_path / "out")), project_paths=["pkgA"])
+    _, facts = scan(opts)
+
+    pkgs = {f.properties.get("packageName") for f in facts if f.fact_type == "PackageReferenced"}
+    assert "httpx" in pkgs
+    assert "secretpkg" not in pkgs
+    assert not any(
+        f.fact_type == "FileInventoried" and f.properties.get("path") == "pkgB/requirements.txt"
+        for f in facts
+    )
+    assert any(
+        f.fact_type == "AnalysisGap" and f.properties.get("gapKind") == "requirements-include-excluded"
+        for f in facts
+    )
