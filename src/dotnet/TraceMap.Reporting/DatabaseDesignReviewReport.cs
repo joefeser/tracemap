@@ -172,7 +172,10 @@ public static class DatabaseDesignReviewReporter
         FactTypes.SqlSchemaRoutineDeclared,
         FactTypes.SqlMigrationFileDeclared,
         FactTypes.SqlFileOwnershipResolved,
-        FactTypes.SqlProviderAttributionResolved
+        FactTypes.SqlProviderAttributionResolved,
+        FactTypes.FrameworkMigrationContextLinked,
+        FactTypes.EfCoreProviderConfigured,
+        FactTypes.FrameworkMigrationProviderScopeResolved
     };
 
     // Engine-unknown facts come from the same bounded DDL grammar as PostgreSQL-attributed
@@ -244,6 +247,9 @@ public static class DatabaseDesignReviewReporter
                              || fact.RuleId is RuleIds.DatabaseFrameworkMigrationDeclaration
                                  or RuleIds.DatabaseFrameworkMigrationOperation
                                  or RuleIds.DatabaseFrameworkMigrationGap
+                                 or RuleIds.DatabaseFrameworkMigrationContextLink
+                                 or RuleIds.DatabaseEfCoreProviderConfig
+                                 or RuleIds.DatabaseFrameworkMigrationProviderScope
                                  or RuleIds.DatabaseSqlProjectRefactorIntent
                                  or RuleIds.DatabaseSqlProjectRefactorIntentGap
                                  or RuleIds.DatabaseSqlOwnership
@@ -259,7 +265,10 @@ public static class DatabaseDesignReviewReporter
                     {
                         RuleIds.DatabaseFrameworkMigrationDeclaration
                             or RuleIds.DatabaseFrameworkMigrationOperation
-                            or RuleIds.DatabaseFrameworkMigrationGap => (
+                            or RuleIds.DatabaseFrameworkMigrationGap
+                            or RuleIds.DatabaseFrameworkMigrationContextLink
+                            or RuleIds.DatabaseEfCoreProviderConfig
+                            or RuleIds.DatabaseFrameworkMigrationProviderScope => (
                                 "FrameworkMigrationEvidenceProvenanceUnavailable",
                                 "A framework migration fact lacks compatible commit/extractor provenance and was not projected."),
                         RuleIds.DatabaseSqlProjectRefactorIntent
@@ -869,7 +878,11 @@ public static class DatabaseDesignReviewReporter
         && !string.IsNullOrWhiteSpace(fact.Evidence.ExtractorVersion)
         && !fact.Evidence.ExtractorVersion.Equals("unknown", StringComparison.OrdinalIgnoreCase)
         && (fact.RuleId != RuleIds.DatabaseSqlOwnership || fact.Evidence.ExtractorVersion == ScannerVersions.ProjectOwnershipExtractor)
-        && (fact.RuleId != RuleIds.DatabaseSqlProviderAttribution || fact.Evidence.ExtractorVersion == ScannerVersions.SqlProviderAttributionExtractor);
+        && (fact.RuleId != RuleIds.DatabaseSqlProviderAttribution || fact.Evidence.ExtractorVersion == ScannerVersions.SqlProviderAttributionExtractor)
+        && (fact.RuleId != RuleIds.DatabaseFrameworkMigrationProviderScope || fact.Evidence.ExtractorVersion == ScannerVersions.EfCoreMigrationContextLinkExtractor)
+        && (fact.RuleId is not (RuleIds.DatabaseFrameworkMigrationContextLink or RuleIds.DatabaseEfCoreProviderConfig)
+            || fact.Evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationEvidenceExtractor
+            || fact.Evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationSyntaxFallbackExtractor);
 
     private static bool KnownCommit(string? value) =>
         !string.IsNullOrWhiteSpace(value)
@@ -892,6 +905,9 @@ public static class DatabaseDesignReviewReporter
             "migration-operation" => fact.Properties.GetValueOrDefault("operationKind") ?? "migration-operation",
             "framework-migration" => "framework-migration",
             "framework-migration-operation" => fact.Properties.GetValueOrDefault("operationKind") ?? "framework-migration-operation",
+            "framework-migration-context-link" => "framework-migration-context-link",
+            "efcore-provider-config" => fact.Properties.GetValueOrDefault("providerFamily") ?? "efcore-provider-config",
+            "framework-migration-provider-scope" => fact.Properties.GetValueOrDefault("providerScope") ?? "framework-migration-provider-scope",
             "sql-project-refactor" => fact.Properties.GetValueOrDefault("operationKind") ?? "refactor-operation",
             "sql-project-refactor-log" => "refactor-log",
             _ => fact.Properties.GetValueOrDefault("tableName") ?? kind
@@ -934,7 +950,10 @@ public static class DatabaseDesignReviewReporter
             fact.RuleId switch
             {
                 RuleIds.DatabaseSqlProjectRefactorIntentGap => "SqlProjectRefactorIntentGap",
-                RuleIds.DatabaseFrameworkMigrationGap => "FrameworkMigrationGap",
+                RuleIds.DatabaseFrameworkMigrationGap
+                    or RuleIds.DatabaseFrameworkMigrationContextLink
+                    or RuleIds.DatabaseEfCoreProviderConfig
+                    or RuleIds.DatabaseFrameworkMigrationProviderScope => "FrameworkMigrationGap",
                 RuleIds.DatabaseSqlSchemaMigrationGap => "SqlSchemaMigrationGap",
                 RuleIds.DatabaseSqlOwnershipGap => "SqlOwnershipGap",
                 _ => "PostgresSchemaMigrationGap"
@@ -946,7 +965,10 @@ public static class DatabaseDesignReviewReporter
             fact.RuleId switch
             {
                 RuleIds.DatabaseSqlProjectRefactorIntentGap => "SQL project refactor-intent evidence has an explicit upstream coverage gap.",
-                RuleIds.DatabaseFrameworkMigrationGap => "Framework migration evidence has an explicit upstream coverage gap; omitted protected content remains unavailable.",
+                RuleIds.DatabaseFrameworkMigrationGap
+                    or RuleIds.DatabaseFrameworkMigrationContextLink
+                    or RuleIds.DatabaseEfCoreProviderConfig
+                    or RuleIds.DatabaseFrameworkMigrationProviderScope => "Framework migration evidence has an explicit upstream coverage gap; omitted protected content remains unavailable.",
                 RuleIds.DatabaseSqlSchemaMigrationGap => "Engine-unknown SQL schema/migration evidence has an explicit upstream coverage gap.",
                 RuleIds.DatabaseSqlOwnershipGap => "Static SQL ownership or layered provider-attribution evidence has an explicit upstream coverage gap.",
                 _ => "PostgreSQL schema/migration evidence has an explicit upstream coverage gap."
@@ -1494,9 +1516,12 @@ public static class DatabaseDesignReviewReporter
             FactTypes.SqlProviderAttributionResolved => ["ownershipStatus", "ownerProject", "migrationSetId", "selectedIntentEngine", "selectedIntentStatus", "formatEngine", "formatKind", "configuredFamily", "configuredFamilySource", "dependencyHintFamily", "dependencyHintStatus", "dependencyHintTier", "textualHintFamily", "textualHintTier", "resolvedProviderFamily", "resolvedProviderBasis", "useProven", "parserSwitchAllowed", "parseStatus", "lowerLayerDisagreement"],
             FactTypes.FrameworkMigrationDeclared => ["declarationKind", "frameworkFamily", "providerScope", "coverageLabel"],
             FactTypes.FrameworkMigrationOperationCandidate => ["frameworkFamily", "providerScope", "direction", "operationKind", "objectKind", "invocationOrdinal", "schemaName", "tableName", "newSchemaName", "newTableName", "columnName", "newColumnName", "indexName", "constraintName", "principalSchemaName", "principalTableName", "columnNames", "principalColumnNames", "coverageLabel"],
+            FactTypes.FrameworkMigrationContextLinked => ["declarationKind", "frameworkFamily", "bindingMode", "migrationAssemblyName", "contextAssemblyName", "isPartialDesignerDeclaration", "runtimeUseProven", "coverageLabel"],
+            FactTypes.EfCoreProviderConfigured => ["frameworkFamily", "bindingMode", "providerFamily", "providerMethodName", "configurationKind", "configurationSurface", "migrationsAssemblyStatus", "conditionallyCompiled", "runtimeUseProven", "coverageLabel"],
+            FactTypes.FrameworkMigrationProviderScopeResolved => ["frameworkFamily", "providerScope", "resolutionStatus", "reason", "configurationKind", "configurationSurface", "configuredProviders", "designTimeDivergence", "conditionallyCompiled", "migrationBindingTier", "contextBindingTier", "providerBindingTier", "projectLinkTier", "packageHintStatus", "runtimeUseProven", "coverageLabel"],
             FactTypes.SqlProjectRefactorLogDeclared => ["objectKind", "linkStatus", "coverageLabel"],
             FactTypes.SqlProjectRefactorOperation => ["objectKind", "operationKind", "schemaName", "tableName", "columnName", "newSchemaName", "newTableName", "newColumnName", "operationKeyHash", "coverageLabel"],
-            FactTypes.AnalysisGap when fact.RuleId == RuleIds.DatabaseFrameworkMigrationGap => ["gapKind", "frameworkFamily", "providerScope", "operationKind", "direction", "occurrenceCount", "coverageLabel"],
+            FactTypes.AnalysisGap when fact.RuleId is RuleIds.DatabaseFrameworkMigrationGap or RuleIds.DatabaseFrameworkMigrationContextLink or RuleIds.DatabaseEfCoreProviderConfig or RuleIds.DatabaseFrameworkMigrationProviderScope => ["gapKind", "frameworkFamily", "providerScope", "operationKind", "direction", "occurrenceCount", "reason", "configuredProviders", "designTimeDivergence", "conditionallyCompiled", "runtimeUseProven", "coverageLabel"],
             FactTypes.AnalysisGap when fact.RuleId == RuleIds.DatabaseSqlOwnershipGap => ["gapKind", "coverageLabel", "competingOwners", "conflictingDependencyFamilies", "selectedIntentEngine", "configuredFamily", "dependencyHintFamily", "formatEngine"],
             FactTypes.AnalysisGap => ["classification", "coverageLabel", "unsupportedDdlStatementCount", "unsupportedDdlFamilies", "omittedOperationCount", "engineFamily", "engineEvidence", "dialectMarkers"],
             _ => Array.Empty<string>()
@@ -1913,6 +1938,9 @@ public static class DatabaseDesignReviewReporter
         FactTypes.PostgresMigrationFileDeclared or FactTypes.SqlMigrationFileDeclared => "migration-file",
         FactTypes.SqlFileOwnershipResolved => "sql-ownership",
         FactTypes.SqlProviderAttributionResolved => "sql-provider-attribution",
+        FactTypes.FrameworkMigrationContextLinked => "framework-migration-context-link",
+        FactTypes.EfCoreProviderConfigured => "efcore-provider-config",
+        FactTypes.FrameworkMigrationProviderScopeResolved => "framework-migration-provider-scope",
         _ => "database-object"
     };
 

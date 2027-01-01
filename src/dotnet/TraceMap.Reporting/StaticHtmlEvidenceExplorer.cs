@@ -968,10 +968,12 @@ public static partial class StaticHtmlEvidenceExplorer
         var evidence = fact.Evidence;
         var expectedExtractor = evidence is not null
             && ((evidence.ExtractorId == "FrameworkMigrationEvidenceExtractor"
-                    && evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationEvidenceExtractor)
+                    && (evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationEvidenceExtractor
+                        || evidence.ExtractorVersion == "framework-migration/0.3.0"))
                 || (fact.RuleId == RuleIds.DatabaseFrameworkMigrationGap
                     && evidence.ExtractorId == "FrameworkMigrationSyntaxFallbackExtractor"
-                    && evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationSyntaxFallbackExtractor));
+                    && (evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationSyntaxFallbackExtractor
+                        || evidence.ExtractorVersion == "framework-migration-syntax-fallback/0.1.0")));
         var valid = fact.FactType == expected.Item1
             && fact.EvidenceTier == expected.Item2
             && coverage == expected.Item3

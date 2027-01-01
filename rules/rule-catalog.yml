@@ -5613,6 +5613,47 @@ rules:
       - Raw SQL, seed values, annotations, default/computed expressions, arbitrary source text, and their digests are not retained.
       - A gap does not prove absence, execution, generated SQL, provider selection, database state, rollback behavior, or safety.
 
+  - id: database.framework-migration.context-link.v1
+    name: EF Core migration-to-DbContext attribute link
+    description: Links an independently admitted EF Core Migration type (including partial Designer declarations) to its target DbContext via [DbContext(typeof(...))].
+    evidenceTier: Tier1Semantic, Tier3SyntaxOrTextual, or Tier4Unknown
+    emits:
+      - FrameworkMigrationContextLinked
+      - AnalysisGap
+    limitations:
+      - Tier1Semantic requires compiler-resolved strong-named EF Core Migration, DbContextAttribute, and DbContext symbols; source-defined and unsigned lookalike attributes are rejected with explicit Tier4Unknown gaps.
+      - Syntax fallback emits Tier3SyntaxOrTextual candidates only and never promotes to Tier1Semantic or resolves providerScope.
+      - Static attribute linkage does not prove migration execution, ordering, provider selection, generated SQL, runtime reachability, or database state (runtimeUseProven is always false).
+
+  - id: database.efcore.provider-config.v1
+    name: EF Core DbContextOptionsBuilder provider configuration
+    description: Records static allowlisted EF Core provider calls (UseNpgsql, UseSqlServer, UseSqlite, UseMySql, UseMySQL, UseOracle) and literal MigrationsAssembly declarations bound to a DbContext via DI registration, OnConfiguring, IDesignTimeDbContextFactory, or DbContextOptionsBuilder<T>.
+    evidenceTier: Tier1Semantic, Tier3SyntaxOrTextual, or Tier4Unknown
+    emits:
+      - EfCoreProviderConfigured
+      - AnalysisGap
+    limitations:
+      - Tier1Semantic requires compiler-bound strong-named EF Core DbContextOptionsBuilder receivers and allowlisted metadata-only EF Core provider extensions; source-defined lookalikes, non-EF receivers, and unsigned Microsoft provider lookalikes are rejected.
+      - Opaque helper/wrapper methods, non-lambda options actions, dynamic MigrationsAssembly expressions, and #if conditional compilation branches emit explicit Tier4Unknown gaps and never overclaim.
+      - Connection string arguments, credentials, and secret-derived hashes are never read, stored, or hashed; provider invocation spans are protected from downstream snippet hashing.
+      - Syntax fallback emits Tier3SyntaxOrTextual candidates with reduced coverage and never resolves providerScope.
+      - No application startup, factory invocation, runtime provider selection, connectivity, or execution is proven (runtimeUseProven is always false).
+
+  - id: database.framework-migration.provider-scope.v1
+    name: EF Core migration provider-scope resolution
+    description: Resolves static providerScope for each independently admitted EF Core migration by joining migration admission, [DbContext(typeof(...))], bound provider configuration, literal/default MigrationsAssembly identity, and unconditional ProjectReference reachability.
+    evidenceTier: Tier1Semantic, Tier2Structural, or Tier4Unknown
+    emits:
+      - FrameworkMigrationProviderScopeResolved
+      - AnalysisGap
+    limitations:
+      - Tier1Semantic is emitted only when every link in the chain is a compiler-bound Roslyn symbol in the same project/assembly; cross-project chains that rely on structural ProjectReference edges stay Tier2Structural.
+      - Any missing, broken, guarded, ambiguous, wrapped, conditionally compiled, dynamic, or syntax-only link yields providerScope=unknown with ProviderScopeUnavailable and runtimeUseProven=false.
+      - Multiple distinct providers configured for one DbContext (including runtime vs IDesignTimeDbContextFactory divergence and #if/#else switches) keep providerScope=unknown with MultipleProvidersConfiguredForContext.
+      - Loose checked-in .sql files are never attached on MigrationsAssembly name alone; SQL file ownership remains governed by database.sql.ownership.v1.
+      - Legacy pre-change indexes without verified efcore-migration-context-link/0.1.0 facts retain original rows and hashes with providerScope=unknown; mismatched commit SHA or unknown extractor versions are rejected.
+      - Static resolution does not prove runtime provider selection, migration application, database identity, SQLite/MySQL/Oracle DDL parsing, or release safety.
+
   - id: database.dapper.invocation.v1
     name: Dapper invocation
     description: Finds common Dapper Query and Execute calls.

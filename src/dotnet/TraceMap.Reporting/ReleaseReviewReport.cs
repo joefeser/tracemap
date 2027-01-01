@@ -275,6 +275,9 @@ public static class ReleaseReviewReporter
         RuleIds.DatabaseFrameworkMigrationDeclaration,
         RuleIds.DatabaseFrameworkMigrationOperation,
         RuleIds.DatabaseFrameworkMigrationGap,
+        RuleIds.DatabaseFrameworkMigrationContextLink,
+        RuleIds.DatabaseEfCoreProviderConfig,
+        RuleIds.DatabaseFrameworkMigrationProviderScope,
         RuleIds.DatabaseSqlProjectRefactorIntent,
         RuleIds.DatabaseSqlProjectRefactorIntentGap,
         RuleIds.DatabaseSqlOwnership,
@@ -354,7 +357,16 @@ public static class ReleaseReviewReporter
         "principalTableName",
         "columnNames",
         "principalColumnNames",
-        "coverageLabel"
+        "coverageLabel",
+        "resolutionStatus",
+        "reason",
+        "configurationKind",
+        "configurationSurface",
+        "configuredProviders",
+        "designTimeDivergence",
+        "conditionallyCompiled",
+        "runtimeUseProven",
+        "packageHintStatus"
     };
 
     private static readonly HashSet<string> ValidScopes = new(StringComparer.Ordinal)
@@ -1044,7 +1056,11 @@ public static class ReleaseReviewReporter
                 }
             }
             foreach (var fact in input.Result.Facts
-                .Where(fact => fact.RuleId == RuleIds.DatabaseFrameworkMigrationGap)
+                .Where(fact => fact.RuleId is RuleIds.DatabaseFrameworkMigrationGap
+                    or RuleIds.DatabaseFrameworkMigrationContextLink
+                    or RuleIds.DatabaseEfCoreProviderConfig
+                    or RuleIds.DatabaseFrameworkMigrationProviderScope)
+                .Where(fact => fact.FactType == FactTypes.AnalysisGap)
                 .OrderBy(fact => fact.Evidence.FilePath, StringComparer.Ordinal)
                 .ThenBy(fact => fact.Evidence.StartLine)
                 .ThenBy(fact => fact.FactId, StringComparer.Ordinal))
@@ -1055,6 +1071,25 @@ public static class ReleaseReviewReporter
                     gapKind,
                     "Upstream framework migration evidence recorded a bounded static-analysis gap; omitted protected content and runtime behavior remain unavailable.",
                     SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha)));
+            }
+            foreach (var fact in input.Result.Facts
+                .Where(fact => fact.FactType == FactTypes.FrameworkMigrationProviderScopeResolved)
+                .OrderBy(fact => fact.Evidence.FilePath, StringComparer.Ordinal)
+                .ThenBy(fact => fact.Evidence.StartLine)
+                .ThenBy(fact => fact.FactId, StringComparer.Ordinal))
+            {
+                findings.Add(SqlEvidenceFinding(
+                    input.SourceLabel,
+                    "framework-migration-provider-scope",
+                    fact.Properties.GetValueOrDefault("providerScope") ?? "unknown",
+                    fact.Properties.GetValueOrDefault("resolutionStatus") == "resolved"
+                        ? ReleaseReviewClassifications.NoActionableEvidence
+                        : ReleaseReviewClassifications.ReviewRecommended,
+                    SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha),
+                    fact.Properties
+                        .Where(pair => FrameworkMigrationMetadataKeys.Contains(pair.Key))
+                        .Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value))
+                        .Append(Pair("factType", fact.FactType))));
             }
             foreach (var fact in input.Result.Facts
                 .Where(fact => (fact.RuleId is RuleIds.DatabasePostgresSchemaMigration or RuleIds.DatabaseSqlSchemaMigration)

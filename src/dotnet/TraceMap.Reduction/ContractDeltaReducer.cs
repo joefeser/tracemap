@@ -1383,8 +1383,15 @@ public static class ContractDeltaReducer
         if (fact.UnqualifiedDeclaration || fact.FactType == FactTypes.NuGetPackageOperation)
             return EvidenceMatch.None;
 
-        if (fact.FactType is FactTypes.FrameworkMigrationDeclared or FactTypes.FrameworkMigrationOperationCandidate
-            || fact.RuleId == RuleIds.DatabaseFrameworkMigrationGap
+        if (fact.FactType is FactTypes.FrameworkMigrationDeclared
+                or FactTypes.FrameworkMigrationOperationCandidate
+                or FactTypes.FrameworkMigrationContextLinked
+                or FactTypes.EfCoreProviderConfigured
+                or FactTypes.FrameworkMigrationProviderScopeResolved
+            || fact.RuleId is RuleIds.DatabaseFrameworkMigrationGap
+                or RuleIds.DatabaseFrameworkMigrationContextLink
+                or RuleIds.DatabaseEfCoreProviderConfig
+                or RuleIds.DatabaseFrameworkMigrationProviderScope
             || fact.RuleId is RuleIds.CSharpRazorSemanticModelBinding or RuleIds.CSharpRazorSemanticModelBindingGap
             || fact.RuleId is RuleIds.CSharpSemanticPropertyMapping or RuleIds.CSharpSemanticPropertyMappingGap)
         {

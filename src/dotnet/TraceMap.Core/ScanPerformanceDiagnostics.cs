@@ -22,6 +22,7 @@ public static class ScanPerformanceExtractors
     public const string SqlProjectRefactor = "sql-project-refactor";
     public const string ProjectOwnership = "project-ownership";
     public const string SqlProviderAttribution = "sql-provider-attribution";
+    public const string EfCoreMigrationContextLink = "efcore-migration-context-link";
     public const string Config = "config";
     public const string LegacyData = "legacy-data";
     public const string LegacyDataSymbolComposition = "legacy-data-symbol-composition";
@@ -45,6 +46,7 @@ public static class ScanPerformanceExtractors
             [SqlProjectRefactor] = ScannerVersions.SqlProjectRefactorExtractor,
             [ProjectOwnership] = ScannerVersions.ProjectOwnershipExtractor,
             [SqlProviderAttribution] = ScannerVersions.SqlProviderAttributionExtractor,
+            [EfCoreMigrationContextLink] = ScannerVersions.EfCoreMigrationContextLinkExtractor,
             [Config] = ScannerVersions.ConfigExtractor,
             [LegacyData] = ScannerVersions.LegacyDataExtractor,
             [LegacyDataSymbolComposition] = ScannerVersions.LegacyDataSymbolComposition,
