@@ -20,6 +20,8 @@ public static class ScanPerformanceExtractors
     public const string SqlExecutionContext = "sql-execution-context";
     public const string PostgresSchemaMigration = "postgres-schema-migration";
     public const string SqlProjectRefactor = "sql-project-refactor";
+    public const string ProjectOwnership = "project-ownership";
+    public const string SqlProviderAttribution = "sql-provider-attribution";
     public const string Config = "config";
     public const string LegacyData = "legacy-data";
     public const string LegacyDataSymbolComposition = "legacy-data-symbol-composition";
@@ -41,6 +43,8 @@ public static class ScanPerformanceExtractors
             [SqlExecutionContext] = ScannerVersions.SqlExecutionContextExtractor,
             [PostgresSchemaMigration] = ScannerVersions.PostgresSchemaMigrationExtractor,
             [SqlProjectRefactor] = ScannerVersions.SqlProjectRefactorExtractor,
+            [ProjectOwnership] = ScannerVersions.ProjectOwnershipExtractor,
+            [SqlProviderAttribution] = ScannerVersions.SqlProviderAttributionExtractor,
             [Config] = ScannerVersions.ConfigExtractor,
             [LegacyData] = ScannerVersions.LegacyDataExtractor,
             [LegacyDataSymbolComposition] = ScannerVersions.LegacyDataSymbolComposition,

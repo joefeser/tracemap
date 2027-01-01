@@ -170,7 +170,9 @@ public static class DatabaseDesignReviewReporter
         FactTypes.PostgresMigrationFileDeclared,
         FactTypes.SqlSchemaEnumDeclared,
         FactTypes.SqlSchemaRoutineDeclared,
-        FactTypes.SqlMigrationFileDeclared
+        FactTypes.SqlMigrationFileDeclared,
+        FactTypes.SqlFileOwnershipResolved,
+        FactTypes.SqlProviderAttributionResolved
     };
 
     // Engine-unknown facts come from the same bounded DDL grammar as PostgreSQL-attributed
@@ -243,7 +245,10 @@ public static class DatabaseDesignReviewReporter
                                  or RuleIds.DatabaseFrameworkMigrationOperation
                                  or RuleIds.DatabaseFrameworkMigrationGap
                                  or RuleIds.DatabaseSqlProjectRefactorIntent
-                                 or RuleIds.DatabaseSqlProjectRefactorIntentGap)
+                                 or RuleIds.DatabaseSqlProjectRefactorIntentGap
+                                 or RuleIds.DatabaseSqlOwnership
+                                 or RuleIds.DatabaseSqlProviderAttribution
+                                 or RuleIds.DatabaseSqlOwnershipGap)
                          .OrderBy(fact => fact.Evidence.FilePath, StringComparer.Ordinal)
                          .ThenBy(fact => fact.Evidence.StartLine)
                          .ThenBy(fact => fact.FactId, StringComparer.Ordinal))
@@ -261,6 +266,11 @@ public static class DatabaseDesignReviewReporter
                             or RuleIds.DatabaseSqlProjectRefactorIntentGap => (
                                 "SqlProjectRefactorEvidenceProvenanceUnavailable",
                                 "A SQL project refactor-intent fact lacks compatible commit/extractor provenance and was not projected."),
+                        RuleIds.DatabaseSqlOwnership
+                            or RuleIds.DatabaseSqlProviderAttribution
+                            or RuleIds.DatabaseSqlOwnershipGap => (
+                                "SqlOwnershipEvidenceProvenanceUnavailable",
+                                "A SQL ownership or provider-attribution fact lacks compatible commit/extractor provenance and was not projected."),
                         // The kind follows the rule's surface: an engine-unknown fact is never
                         // reported under a PostgreSQL-named gap.
                         RuleIds.DatabaseSqlSchemaMigration
@@ -857,7 +867,9 @@ public static class DatabaseDesignReviewReporter
         && !string.IsNullOrWhiteSpace(fact.Evidence.ExtractorId)
         && !fact.Evidence.ExtractorId.Equals("unknown", StringComparison.OrdinalIgnoreCase)
         && !string.IsNullOrWhiteSpace(fact.Evidence.ExtractorVersion)
-        && !fact.Evidence.ExtractorVersion.Equals("unknown", StringComparison.OrdinalIgnoreCase);
+        && !fact.Evidence.ExtractorVersion.Equals("unknown", StringComparison.OrdinalIgnoreCase)
+        && (fact.RuleId != RuleIds.DatabaseSqlOwnership || fact.Evidence.ExtractorVersion == ScannerVersions.ProjectOwnershipExtractor)
+        && (fact.RuleId != RuleIds.DatabaseSqlProviderAttribution || fact.Evidence.ExtractorVersion == ScannerVersions.SqlProviderAttributionExtractor);
 
     private static bool KnownCommit(string? value) =>
         !string.IsNullOrWhiteSpace(value)
@@ -924,6 +936,7 @@ public static class DatabaseDesignReviewReporter
                 RuleIds.DatabaseSqlProjectRefactorIntentGap => "SqlProjectRefactorIntentGap",
                 RuleIds.DatabaseFrameworkMigrationGap => "FrameworkMigrationGap",
                 RuleIds.DatabaseSqlSchemaMigrationGap => "SqlSchemaMigrationGap",
+                RuleIds.DatabaseSqlOwnershipGap => "SqlOwnershipGap",
                 _ => "PostgresSchemaMigrationGap"
             });
         return new DatabaseDesignGap(
@@ -935,6 +948,7 @@ public static class DatabaseDesignReviewReporter
                 RuleIds.DatabaseSqlProjectRefactorIntentGap => "SQL project refactor-intent evidence has an explicit upstream coverage gap.",
                 RuleIds.DatabaseFrameworkMigrationGap => "Framework migration evidence has an explicit upstream coverage gap; omitted protected content remains unavailable.",
                 RuleIds.DatabaseSqlSchemaMigrationGap => "Engine-unknown SQL schema/migration evidence has an explicit upstream coverage gap.",
+                RuleIds.DatabaseSqlOwnershipGap => "Static SQL ownership or layered provider-attribution evidence has an explicit upstream coverage gap.",
                 _ => "PostgreSQL schema/migration evidence has an explicit upstream coverage gap."
             },
             SafeLabel(sourceLabel),
@@ -1476,11 +1490,14 @@ public static class DatabaseDesignReviewReporter
             FactTypes.PostgresSchemaSnapshotDeclared => ["objectKind", "snapshotFormat", "recognizedDdlStatementCount", "unsupportedDdlStatementCount", "sourceDatabaseIdentityOmitted", "coverageLabel", "engineFamily", "engineEvidence"],
             FactTypes.PostgresMigrationOperation or FactTypes.SqlMigrationOperation => ["objectKind", "operationKind", "schemaName", "tableName", "columnName", "newTableName", "newColumnName", "dropBehavior", "constraintName", "constraintKind", "indexName", "indexKind", "enumName", "routineName", "routineKind", "coverageLabel", "engineFamily", "engineEvidence", "dialectMarkers"],
             FactTypes.PostgresMigrationFileDeclared or FactTypes.SqlMigrationFileDeclared => ["objectKind", "coverageLabel", "engineFamily", "engineEvidence"],
+            FactTypes.SqlFileOwnershipResolved => ["ownershipStatus", "ownerProject", "ownershipBasis", "migrationSetId", "migrationSetBasis", "candidateReasons", "competingOwners"],
+            FactTypes.SqlProviderAttributionResolved => ["ownershipStatus", "ownerProject", "migrationSetId", "selectedIntentEngine", "selectedIntentStatus", "formatEngine", "formatKind", "configuredFamily", "configuredFamilySource", "dependencyHintFamily", "dependencyHintStatus", "dependencyHintTier", "textualHintFamily", "textualHintTier", "resolvedProviderFamily", "resolvedProviderBasis", "useProven", "parserSwitchAllowed", "parseStatus", "lowerLayerDisagreement"],
             FactTypes.FrameworkMigrationDeclared => ["declarationKind", "frameworkFamily", "providerScope", "coverageLabel"],
             FactTypes.FrameworkMigrationOperationCandidate => ["frameworkFamily", "providerScope", "direction", "operationKind", "objectKind", "invocationOrdinal", "schemaName", "tableName", "newSchemaName", "newTableName", "columnName", "newColumnName", "indexName", "constraintName", "principalSchemaName", "principalTableName", "columnNames", "principalColumnNames", "coverageLabel"],
             FactTypes.SqlProjectRefactorLogDeclared => ["objectKind", "linkStatus", "coverageLabel"],
             FactTypes.SqlProjectRefactorOperation => ["objectKind", "operationKind", "schemaName", "tableName", "columnName", "newSchemaName", "newTableName", "newColumnName", "operationKeyHash", "coverageLabel"],
             FactTypes.AnalysisGap when fact.RuleId == RuleIds.DatabaseFrameworkMigrationGap => ["gapKind", "frameworkFamily", "providerScope", "operationKind", "direction", "occurrenceCount", "coverageLabel"],
+            FactTypes.AnalysisGap when fact.RuleId == RuleIds.DatabaseSqlOwnershipGap => ["gapKind", "coverageLabel", "competingOwners", "conflictingDependencyFamilies", "selectedIntentEngine", "configuredFamily", "dependencyHintFamily", "formatEngine"],
             FactTypes.AnalysisGap => ["classification", "coverageLabel", "unsupportedDdlStatementCount", "unsupportedDdlFamilies", "omittedOperationCount", "engineFamily", "engineEvidence", "dialectMarkers"],
             _ => Array.Empty<string>()
         };
@@ -1894,6 +1911,8 @@ public static class DatabaseDesignReviewReporter
         FactTypes.PostgresSchemaEnumDeclared or FactTypes.SqlSchemaEnumDeclared => "enum",
         FactTypes.PostgresSchemaRoutineDeclared or FactTypes.SqlSchemaRoutineDeclared => "routine",
         FactTypes.PostgresMigrationFileDeclared or FactTypes.SqlMigrationFileDeclared => "migration-file",
+        FactTypes.SqlFileOwnershipResolved => "sql-ownership",
+        FactTypes.SqlProviderAttributionResolved => "sql-provider-attribution",
         _ => "database-object"
     };
 

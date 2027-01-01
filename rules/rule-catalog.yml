@@ -4554,6 +4554,50 @@ rules:
       - Producer property names match ordinal-ignore-case and the last assignment includes empty values. Empty pack metadata removes a signal; cleared identity remains unevidenced instead of guessing a filename; a cleared selected version remains unevidenced. SDK declarations recognize nonempty Project@Sdk, direct Sdk@Name and Import@Sdk at the root or in a direct ImportGroup without executing any import. Interpolated AssemblyName requires surviving pack intent and the test-SDK safeguard just like derived-default; spans enclose identity, all required signals and any evidenced version regardless of line order. Conditions and imported property values remain unevaluated; nearest Directory.Build.props resolution is deferred.
       - Central package management pins (PackageVersion items in Directory.Packages.props and equivalent props files) are indexed as CentralPackageVersionDeclared facts in their own file, and explicit per-project VersionOverride pins ride PackageReferenced facts as versionOverride; the EFFECTIVE version (override > central > project) is a consumer-side derivation and is never asserted here. Imported props/targets and unresolved property interpolation may still reduce package metadata precision.
 
+  - id: project.reference.v1
+    name: Static project-to-project references
+    description: Extracts static ProjectReference declarations from C#, Visual Basic, and SQL project files and bounded literal MSBuild imports, kept strictly separate from file inclusion.
+    evidenceTier: Tier2Structural
+    emits:
+      - ProjectReferenceDeclared
+    limitations:
+      - Project-to-project references are separate from file inclusion and remain candidate-only for SQL file ownership; referencing a project never proves ownership of its scripts or resources.
+      - MSBuild property/item expressions, wildcards, external paths escaping the scan root, symlinks/reparse points, and conditional guards are not evaluated and are recorded with hashed include text and Tier4Unknown audit records.
+      - Does not prove MSBuild evaluation, build success, compilation order, or runtime assembly loading.
+
+  - id: project.file-membership.v1
+    name: Static project file membership
+    description: Extracts literal static file inclusion, exclusion, removal, update, link, and guard records from C#, Visual Basic, and SQL project files (.csproj, .vbproj, .sqlproj) without requiring binlogs or SDK evaluation.
+    evidenceTier: Tier2Structural
+    emits:
+      - ProjectFileMembershipDeclared
+    limitations:
+      - Only unconditional surviving literal Include items resolving inside the scan root (such as .sqlproj Build/PreDeploy/PostDeploy items and literal EmbeddedResource/Content/None SQL inclusions) establish static project file membership; SDK default globs, Update-only items without literal Include, removed or excluded items, conditional ItemGroups/Imports, TFM-guarded items, expressions, wildcards, and external or symlinked paths never prove membership.
+      - Shared scripts literally included by multiple projects are recorded on each project and resolve to competing-owners (Tier4Unknown) rather than choosing a winner.
+      - Does not run MSBuild, evaluate custom targets, or prove build-time file generation or packaging.
+
+  - id: project.purpose.v1
+    name: Static project purpose and hint eligibility
+    description: Classifies static project and module purpose (test, non-production example/fixture/sample/benchmark, declared non-test, unmarked application, uncertain, or conflicting) and scoped production-hint eligibility, plus .sqlproj DatabaseSchemaProvider (DSP) configuration.
+    evidenceTier: Tier2Structural
+    emits:
+      - ProjectPurposeDeclared
+    limitations:
+      - Separates exact file inventory paths and casing, explicit/imported/conditional IsTestProject properties, Microsoft.NET.Test.Sdk and test-framework packages, project-name suffixes, and case-insensitive whole-segment path hints while excluding near misses.
+      - Conflicting or conditional purpose signals fail closed as conflicting or uncertain (Tier4Unknown) and remain ineligible for scoped production provider hints; test or non-production projects never establish a production provider.
+      - An unmarked application or declared non-test project is eligible only for files whose ownership is statically proven and is never sufficient to assign an unowned script.
+      - .sqlproj DSP classification recognizes literal unconditional Microsoft SQL Server schema providers only; conditional or unrecognized DSP values stay unknown and emit gaps.
+
+  - id: project.ownership.gap.v1
+    name: Static project structure and purpose gap
+    description: Records unresolved, external, conditional, malformed, oversized, or conflicting project references, file membership items, MSBuild imports, .sqlproj DSP declarations, and project purpose signals.
+    evidenceTier: Tier4Unknown
+    emits:
+      - AnalysisGap
+    limitations:
+      - A gap indicates partial or unresolved static project metadata and does not prove that a reference, file inclusion, or test configuration is absent or invalid at build time.
+      - Raw unvalidated external paths, MSBuild expressions, and source snippets are omitted or hashed.
+
   - id: csharp.syntax.memberaccess.v1
     name: C# syntax member access
     description: Finds member access names from C# syntax without requiring compilation.
@@ -5721,6 +5765,41 @@ rules:
     limitations:
       - A gap reports reduced bounded static coverage and does not establish that a refactor is absent, invalid, unapplied, incompatible, or unsafe.
       - Gap properties contain categorical classifications and bounded counts only; raw XML, SQL, identifiers rejected as unsafe, operation bodies, connection material, and local absolute paths are omitted.
+
+  - id: database.sql.ownership.v1
+    name: Static SQL project and migration-set ownership
+    description: Establishes static project ownership and deterministic migration-set identity for SQL files from surviving literal project file inclusions, module-local resource declarations, and explicit scoped sql-ownership/v1 mappings while keeping candidate-only signals visible.
+    evidenceTier: Tier2Structural
+    emits:
+      - SqlFileOwnershipResolved
+    limitations:
+      - Nearest directory, single project in a repository, solution membership, startup project, project-to-project reference edges, MigrationsAssembly literals, guarded inclusions, and Update-only items are candidates only and never prove ownership.
+      - Missing, unowned, ambiguous, or competing ownership resolves to Tier4Unknown with no repository voting.
+      - Historical or pre-change indexes without verified project-ownership/0.1.0 facts cannot manufacture ownership.
+      - Static ownership does not prove runtime execution, deployment target, migration ordering, or applied database state.
+
+  - id: database.sql.ownership.gap.v1
+    name: Static SQL ownership and provider attribution gap
+    description: Records unowned SQL files, competing owners, ambiguous migration sets, invalid or conflicting explicit ownership/intent declarations, conflicting dependency families, and lower-layer attribution disagreements.
+    evidenceTier: Tier4Unknown
+    emits:
+      - AnalysisGap
+    limitations:
+      - A gap indicates unresolved static ownership or layered attribution disagreement and does not prove that a script is unused, invalid, or unsafe.
+      - Does not execute SQL, inspect live databases, or emit raw SQL or private path text.
+
+  - id: database.sql.provider-attribution.v1
+    name: Layered static SQL provider attribution
+    description: Evaluates layered SQL provider attribution after static ownership by separating owner, selected explicit intent, format control, configured schema provider, scoped direct dependency hints, and file-local textual dialect hints.
+    evidenceTier: Tier2Structural
+    emits:
+      - SqlProviderAttributionResolved
+    limitations:
+      - Valid explicit scoped intent wins over weaker layers and emits a review gap whenever any lower layer disagrees; invalid or mutually conflicting declarations stay unknown and never fall through to weaker layers.
+      - Explicit engineFamily declarations in sql-ownership/v1 (postgresql, sqlserver, sqlite, mysql, oracle, unknown) are declaration-only intent and do not add dedicated SQLite, MySQL, Oracle, or T-SQL DDL parsing.
+      - A unique, unguarded direct dependency family on an owned, production-eligible project is at most Tier2Structural with useProven=false and never switches the SQL parser; CPM PackageVersion pins alone, Update-only operations, guarded declarations, non-direct Maven declarations, test/dev/non-production dependencies, and competing dependency families never produce a provider hint.
+      - Distinctive SQL dialect markers remain strictly local to the file in which they appear at Tier3SyntaxOrTextual and never propagate across sibling files; conflicting inferences stay unknown.
+      - Ownership and provider hints never rescue invalid or unparsed SQL inputs; existing parse gaps remain authoritative.
 
   - id: database.design-review.packet.v1
     name: Database design-review packet composition

@@ -1391,6 +1391,12 @@ public static class ScanEngine
                 manifest,
                 inventory,
                 includeUnreferencedLogGaps: options.ProjectPaths is null || options.ProjectPaths.Count == 0)));
+        facts.AddRange(Observe(
+            ScanPerformanceExtractors.ProjectOwnership,
+            () => ProjectOwnershipExtractor.Extract(repoPath, manifest, inventory, facts)));
+        facts.AddRange(Observe(
+            ScanPerformanceExtractors.SqlProviderAttribution,
+            () => SqlProviderAttributionExtractor.Extract(manifest, facts)));
         facts.AddRange(binlogFacts);
         facts.AddRange(Observe(
             ScanPerformanceExtractors.Config,
