@@ -2341,6 +2341,261 @@ public sealed class EfCoreMigrationContextProviderTests
     }
 
     [Fact]
+    public void Fail_closed_invariant_includes_inherited_OnConfiguring_and_captured_options_builders_in_nested_lambdas()
+    {
+        // 1. PRRT_kwDOS4xeu87LNINw: OrdersContext inherits OnConfiguring(UseSqlServer) from BaseOrdersContext
+        // while AddDbContext<OrdersContext> configures UseNpgsql -> MUST emit MultipleProvidersConfiguredForContext!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            var refsDir = WriteStubRefs(repo.Path);
+            Write(repo.Path, "Orders.Data/Orders.Data.csproj", Csproj("Orders.Data", refsDir,
+                includeEfCore: true, includeRelational: true,
+                providerDlls: ["Microsoft.EntityFrameworkCore.SqlServer.dll"]));
+            Write(repo.Path, "Orders.Data/OrdersContext.cs", """
+                using Microsoft.EntityFrameworkCore;
+                namespace Orders.Data;
+                public abstract class BaseOrdersContext(DbContextOptions options) : DbContext(options)
+                {
+                    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+                        => optionsBuilder.UseSqlServer("Server=base");
+                }
+                public sealed class OrdersContext(DbContextOptions<OrdersContext> options) : BaseOrdersContext(options) { }
+                """);
+            Write(repo.Path, "Orders.Migrations/Orders.Migrations.csproj", Csproj("Orders.Migrations", refsDir,
+                includeEfCore: true, includeRelational: true,
+                projectRefs: ["../Orders.Data/Orders.Data.csproj"]));
+            Write(repo.Path, "Orders.Migrations/Init.cs", """
+                using Microsoft.EntityFrameworkCore.Infrastructure;
+                using Microsoft.EntityFrameworkCore.Migrations;
+                using Orders.Data;
+                namespace Orders.Migrations;
+                [DbContext(typeof(OrdersContext))]
+                public sealed class Init : Migration
+                {
+                    protected override void Up(MigrationBuilder b) => b.DropTable("orders");
+                    protected override void Down(MigrationBuilder b) { }
+                }
+                """);
+            Write(repo.Path, "Orders.Api/Orders.Api.csproj", Csproj("Orders.Api", refsDir,
+                includeEfCore: true, includeRelational: true,
+                providerDlls: ["Npgsql.EntityFrameworkCore.PostgreSQL.dll"],
+                projectRefs: ["../Orders.Data/Orders.Data.csproj", "../Orders.Migrations/Orders.Migrations.csproj"]));
+            Write(repo.Path, "Orders.Api/Program.cs", """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn)
+                        => services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                }
+                """);
+
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var gap = Assert.Single(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.Properties.GetValueOrDefault("gapKind") == "MultipleProvidersConfiguredForContext");
+            Assert.Equal("postgresql,sqlserver", gap.Properties["configuredProviders"]);
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 2. Sibling of PRRT_kwDOS4xeu87LNINw: Inherited OnConfiguring passes builder to opaque helper -> MUST stay unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            var refsDir = WriteStubRefs(repo.Path);
+            Write(repo.Path, "Orders.Data/Orders.Data.csproj", Csproj("Orders.Data", refsDir, includeEfCore: true));
+            Write(repo.Path, "Orders.Data/OrdersContext.cs", """
+                using Microsoft.EntityFrameworkCore;
+                namespace Orders.Data;
+                public abstract class BaseOrdersContext(DbContextOptions options) : DbContext(options)
+                {
+                    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) => ConfigureOpaque(optionsBuilder);
+                    private static void ConfigureOpaque(DbContextOptionsBuilder b) { }
+                }
+                public sealed class OrdersContext(DbContextOptions<OrdersContext> options) : BaseOrdersContext(options) { }
+                """);
+            Write(repo.Path, "Orders.Migrations/Orders.Migrations.csproj", Csproj("Orders.Migrations", refsDir,
+                includeEfCore: true, includeRelational: true,
+                projectRefs: ["../Orders.Data/Orders.Data.csproj"]));
+            Write(repo.Path, "Orders.Migrations/Init.cs", """
+                using Microsoft.EntityFrameworkCore.Infrastructure;
+                using Microsoft.EntityFrameworkCore.Migrations;
+                using Orders.Data;
+                namespace Orders.Migrations;
+                [DbContext(typeof(OrdersContext))]
+                public sealed class Init : Migration
+                {
+                    protected override void Up(MigrationBuilder b) => b.DropTable("orders");
+                    protected override void Down(MigrationBuilder b) { }
+                }
+                """);
+            Write(repo.Path, "Orders.Api/Orders.Api.csproj", Csproj("Orders.Api", refsDir,
+                includeEfCore: true, includeRelational: true,
+                providerDlls: ["Npgsql.EntityFrameworkCore.PostgreSQL.dll"],
+                projectRefs: ["../Orders.Data/Orders.Data.csproj", "../Orders.Migrations/Orders.Migrations.csproj"]));
+            Write(repo.Path, "Orders.Api/Program.cs", """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn)
+                        => services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                }
+                """);
+
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal("opaque-wrapper-unavailable", resolved.Properties["reason"]);
+        }
+
+        // 3. Positive control for PRRT_kwDOS4xeu87LNINw: BaseOrdersContext without OnConfiguring override resolves postgresql cleanly!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            var refsDir = WriteStubRefs(repo.Path);
+            Write(repo.Path, "Orders.Data/Orders.Data.csproj", Csproj("Orders.Data", refsDir, includeEfCore: true));
+            Write(repo.Path, "Orders.Data/OrdersContext.cs", """
+                using Microsoft.EntityFrameworkCore;
+                namespace Orders.Data;
+                public abstract class BaseOrdersContext(DbContextOptions options) : DbContext(options) { }
+                public sealed class OrdersContext(DbContextOptions<OrdersContext> options) : BaseOrdersContext(options) { }
+                """);
+            Write(repo.Path, "Orders.Migrations/Orders.Migrations.csproj", Csproj("Orders.Migrations", refsDir,
+                includeEfCore: true, includeRelational: true,
+                projectRefs: ["../Orders.Data/Orders.Data.csproj"]));
+            Write(repo.Path, "Orders.Migrations/Init.cs", """
+                using Microsoft.EntityFrameworkCore.Infrastructure;
+                using Microsoft.EntityFrameworkCore.Migrations;
+                using Orders.Data;
+                namespace Orders.Migrations;
+                [DbContext(typeof(OrdersContext))]
+                public sealed class Init : Migration
+                {
+                    protected override void Up(MigrationBuilder b) => b.DropTable("orders");
+                    protected override void Down(MigrationBuilder b) { }
+                }
+                """);
+            Write(repo.Path, "Orders.Api/Orders.Api.csproj", Csproj("Orders.Api", refsDir,
+                includeEfCore: true, includeRelational: true,
+                providerDlls: ["Npgsql.EntityFrameworkCore.PostgreSQL.dll"],
+                projectRefs: ["../Orders.Data/Orders.Data.csproj", "../Orders.Migrations/Orders.Migrations.csproj"]));
+            Write(repo.Path, "Orders.Api/Program.cs", """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn)
+                        => services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                }
+                """);
+
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("postgresql", resolved.Properties["providerScope"]);
+            Assert.Equal("resolved", resolved.Properties["resolutionStatus"]);
+        }
+
+        // 4. PRRT_kwDOS4xeu87LNINx: Captured options builder in nested lambda inside AddDbContext<OrdersContext>
+        // (o.UseNpgsql(...); Action configure = () => o.UseSqlServer(...); configure();) -> MUST emit MultipleProvidersConfiguredForContext!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using System;
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn, string sqlConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o =>
+                        {
+                            o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations"));
+                            Action configure = () => o.UseSqlServer(sqlConn);
+                            configure();
+                        });
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var gap = Assert.Single(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.Properties.GetValueOrDefault("gapKind") == "MultipleProvidersConfiguredForContext");
+            Assert.Equal("postgresql,sqlserver", gap.Properties["configuredProviders"]);
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+        }
+
+        // 5. Sibling of PRRT_kwDOS4xeu87LNINx: Sole provider inside nested lambda AND unresolved provider inside nested lambda -> MUST stay unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using System;
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o =>
+                        {
+                            Action configure = () => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations"));
+                            configure();
+                        });
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal("runtime-conditioned-provider", resolved.Properties["reason"]);
+        }
+
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using System;
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn, string sqliteConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o =>
+                        {
+                            o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations"));
+                            Action configure = () => o.UseSqlite(sqliteConn);
+                            configure();
+                        });
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.RuleId == RuleIds.DatabaseEfCoreProviderConfig
+                && f.Properties.GetValueOrDefault("gapKind") == "SemanticBindingUnavailable");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+        }
+    }
+
+    [Fact]
     public async Task Reporting_consumers_validate_provenance_for_efcore_linkage_facts_and_reject_stale_or_mismatched_rows()
     {
         using var repo = new TempDirectory();
