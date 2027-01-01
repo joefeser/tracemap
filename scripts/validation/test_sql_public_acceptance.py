@@ -272,6 +272,32 @@ class AcceptanceReconstructionTests(unittest.TestCase):
         self.assertEqual(list(result), ['parameter', 'reader', 'helper', 'field'])
         self.assertEqual([event[1] for event in events if event[0] == 'verified'], list(result))
 
+    def test_native_gate_subset_runs_only_selected_and_refuses_invalid(self):
+        events = []
+        def command(*args):
+            events.append(('command', tuple(str(arg) for arg in args)))
+        def verify(root, label, revision, helpers):
+            events.append(('verified', label))
+            return label
+        with patch.object(A, 'command', side_effect=command), patch.object(A, 'verify_gate', side_effect=verify):
+            result = A.native_gates(self.root, 'frozen-head', object(), selected=('helper', 'field'))
+        self.assertEqual(list(result), ['helper', 'field'])
+        self.assertEqual([event[1] for event in events if event[0] == 'verified'], ['helper', 'field'])
+        for bad in ((), ('unknown',), ('parameter', 'parameter')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                A.native_gates(self.root, 'frozen-head', object(), selected=bad)
+        import sys
+        dnn_dir = str(A.ROOT / 'scripts/dnn-sql-validation')
+        with patch.object(sys, 'path', [dnn_dir, *sys.path]):
+            cli_spec = importlib.util.spec_from_file_location('native_cli_test', A.ROOT / 'scripts/dnn-sql-validation/native_compatibility.py')
+            native_cli = importlib.util.module_from_spec(cli_spec)
+            cli_spec.loader.exec_module(native_cli)
+        self.assertIsNone(native_cli.parse_gates(None))
+        self.assertEqual(native_cli.parse_gates('parameter, reader'), ('parameter', 'reader'))
+        for bad_raw in ('', ' , ', 'bogus', 'parameter,parameter'):
+            with self.subTest(bad_raw=bad_raw), self.assertRaises(ValueError):
+                native_cli.parse_gates(bad_raw)
+
     def fixture(self, label):
         root = self.root / label
         matrix = self.matrix

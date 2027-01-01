@@ -1,7 +1,10 @@
 name: Local distribution validation
 
 on:
-  pull_request:
+  push:
+    branches:
+      - dev
+      - main
     paths:
       - ".github/workflows/local-distribution-validation.yml"
       - "scripts/smoke-local-distribution.ps1"
@@ -21,10 +24,53 @@ on:
       - "docs/contracts/local-review-result.v1.schema.json"
       - "docs/contracts/local-distribution-smoke.v1.schema.json"
       - "docs/contracts/tracemap-version.v1.schema.json"
+  pull_request:
+    paths:
+      - ".github/workflows/local-distribution-validation.yml"
+      - "scripts/smoke-local-distribution.ps1"
+      - "scripts/Invoke-ExistingWebFormsPublishProof.ps1"
+      - "scripts/tests/Test-ExistingWebFormsPublishProof.ps1"
+      - "scripts/tests/Test-FocusedWebFormsOutputSafety.ps1"
+      - "scripts/Invoke-FocusedWebFormsPipeline.ps1"
+      - "scripts/webforms-review/FocusedWebFormsPipelineConfig.ps1"
+      - "global.json"
+      - "src/dotnet/TraceMap.sln"
+      - "src/dotnet/Directory.Build.props"
+      - "src/dotnet/TraceMap.Cli/**"
+      - "src/dotnet/TraceMap.Storage/**"
+      - "src/dotnet/TraceMap.Core/Il*"
+      - "src/dotnet/TraceMap.Core/*Metadata*"
+      - "src/dotnet/TraceMap.Core/*Pdb*"
+      - "src/dotnet/TraceMap.Core/Compiled*"
+      - "src/dotnet/TraceMap.Core/*WebForms*"
+      - "src/dotnet/TraceMap.Core/Scan*"
+      - "src/dotnet/TraceMap.Core/FileInventory.cs"
+      - "src/dotnet/TraceMap.Reporting/Compiled*"
+      - "src/dotnet/TraceMap.Reporting/WebForms*"
+      - "src/dotnet/tests/TraceMap.Tests/ManagedMetadata*"
+      - "src/dotnet/tests/TraceMap.Tests/SourceMetadata*"
+      - "src/dotnet/tests/TraceMap.Tests/PortablePdb*"
+      - "src/dotnet/tests/TraceMap.Tests/Il*"
+      - "src/dotnet/tests/TraceMap.Tests/WebForms*"
+      - "src/dotnet/tests/TraceMap.Tests/DirectoryLink*"
+      - "samples/compiled-dotnet-evidence/**"
+      - "rules/rule-catalog.yml"
+      - ".kiro/specs/compiled-dotnet-evidence-foundation/**"
+      - "docs/DOTNET_COMPLETENESS_STATUS.md"
+      - "docs/VALIDATION.md"
+      - "docs/LOCAL_DISTRIBUTION.md"
+      - "docs/LOCAL_REVIEW_WORKFLOW.md"
+      - "docs/contracts/local-review-result.v1.schema.json"
+      - "docs/contracts/local-distribution-smoke.v1.schema.json"
+      - "docs/contracts/tracemap-version.v1.schema.json"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: local-distribution-validation-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # The serial lane list used to be the pull-request critical path (Windows ~26 min, macOS
@@ -37,7 +83,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Run macOS on dev/main pushes and manual dispatches; PRs validate Linux + Windows.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest", "ubuntu-latest"]' || '["windows-latest", "ubuntu-latest", "macos-latest"]') }}
         lane: [metadata, pdb-rewrite, il-body, distribution]
     runs-on: ${{ matrix.os }}
     steps:
@@ -47,6 +94,13 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/dotnet/**/*.csproj', 'src/dotnet/**/*.vbproj', 'src/dotnet/**/Directory.*.props', 'samples/**/*.csproj', 'samples/**/*.vbproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
       - name: Restore locked dependencies
         run: dotnet restore src/dotnet/TraceMap.sln --locked-mode
       - name: Run portable compiled metadata fixture matrix

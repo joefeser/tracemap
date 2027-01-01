@@ -1,11 +1,40 @@
 name: WebForms gap family regression
 on:
   push:
+    branches: [dev, main]
     paths: ['src/dotnet/**', 'samples/webforms-pattern-matrix/**', 'samples/http-entry-boundaries/**', '.github/workflows/webforms-gap-family-regression.yml']
   pull_request:
-    paths: ['src/dotnet/**', 'samples/webforms-pattern-matrix/**', 'samples/http-entry-boundaries/**', '.github/workflows/webforms-gap-family-regression.yml']
+    paths:
+      - 'global.json'
+      - 'src/dotnet/Directory.Build.props'
+      - 'src/dotnet/TraceMap.sln'
+      - 'src/dotnet/TraceMap.Core/ScanEngine.cs'
+      - 'src/dotnet/TraceMap.Core/CompilationInputSet.cs'
+      - 'src/dotnet/TraceMap.Core/*WebForms*'
+      - 'src/dotnet/TraceMap.Core/VisualBasic*'
+      - 'src/dotnet/TraceMap.Core/CSharp*'
+      - 'src/dotnet/TraceMap.Core/ConfigExtractor.cs'
+      - 'src/dotnet/TraceMap.Core/CombinedSurfaceProjection.cs'
+      - 'src/dotnet/TraceMap.Core/EndpointRouteNormalizer.cs'
+      - 'src/dotnet/TraceMap.Cli/Program.cs'
+      - 'src/dotnet/TraceMap.Cli/WebForms*'
+      - 'src/dotnet/TraceMap.Reporting/WebForms*'
+      - 'src/dotnet/TraceMap.Reporting/IntegratedMigrationReport.cs'
+      - 'src/dotnet/TraceMap.Reporting/CombinedDependencyPaths*'
+      - 'src/dotnet/tests/TraceMap.Tests/*WebForms*'
+      - 'src/dotnet/tests/TraceMap.Tests/*HttpEntry*'
+      - 'src/dotnet/tests/TraceMap.Tests/*AppCode*'
+      - 'src/dotnet/tests/TraceMap.Tests/*RuntimeInventory*'
+      - 'src/dotnet/tests/TraceMap.Tests/*Migration*'
+      - 'samples/webforms-pattern-matrix/**'
+      - 'samples/http-entry-boundaries/**'
+      - '.github/workflows/webforms-gap-family-regression.yml'
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: webforms-gap-family-regression-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   synthetic:
     strategy:
@@ -19,6 +48,13 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: 10.0.302
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/dotnet/**/*.csproj', 'src/dotnet/**/*.vbproj', 'src/dotnet/**/Directory.*.props', 'samples/**/*.csproj', 'samples/**/*.vbproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
       - name: Build synthetic fixtures
         timeout-minutes: 8
         run: dotnet build src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj --nologo

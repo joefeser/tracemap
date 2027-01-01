@@ -14,11 +14,18 @@ class MatrixOracleTests(unittest.TestCase):
         for section in [workflow.split("  push:\n", 1)[1].split("  pull_request:\n", 1)[0],
                         workflow.split("  pull_request:\n", 1)[1].split("  workflow_dispatch:", 1)[0]]:
             paths = [line.strip()[3:-1] for line in section.splitlines() if line.strip().startswith("- '")]
-            for path in ["src/dotnet/TraceMap.Core/CSharpSemanticExtractor.cs",
+            for path in ["src/dotnet/Directory.Build.props",
+                         "src/dotnet/TraceMap.Core/ScanEngine.cs",
+                         "src/dotnet/TraceMap.Core/CompilationInputSet.cs",
+                         "src/dotnet/TraceMap.Core/OutboundHttpApi.cs",
+                         "src/dotnet/TraceMap.Core/OutboundHttpCallEvidence.cs",
+                         "src/dotnet/TraceMap.Core/CSharpSemanticExtractor.cs",
                          "src/dotnet/TraceMap.Core/VisualBasicSemanticExtractor.cs",
                          "src/dotnet/TraceMap.Core/CombinedSurfaceProjection.cs",
+                         "src/dotnet/TraceMap.Cli/Program.cs",
                          "src/dotnet/TraceMap.Reporting/GroupedCompiledPathHandoff.cs",
                          "src/dotnet/TraceMap.Reporting/GroupedCompiledPathReportWriter.cs",
+                         "src/dotnet/TraceMap.Reporting/MarkdownReportWriter.cs",
                          "scripts/validation/http_matrix_expectations.py",
                          "scripts/validation/test_http_matrix_expectations.py",
                          "samples/outbound-http-coverage/CONTROL-EXPECTATIONS.json"]:

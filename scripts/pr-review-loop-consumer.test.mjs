@@ -23,7 +23,7 @@ const loadedPacket = await loadPacket(options)
 assert.equal(loadedPacket.configSource.laneConfig.status, 'loaded')
 assert.equal(loadedPacket.configSource.laneConfig.repoLocal, true)
 assert.equal(loadedPacket.configSource.laneConfig.committed, true)
-assert.equal(loadedPacket.hostedReviewers.baz.authority, 'trusted_exact_head')
+assert.equal(loadedPacket.hostedReviewers.baz.authority, 'advisory_only')
 
 for (const invalid of ['missing', 'altered', 'external', 'untracked', 'overlay']) {
   test(`real ACK loader rejects ${invalid} lane authority`, async () => {
@@ -64,7 +64,7 @@ for (const invalid of ['missing', 'altered', 'external', 'untracked', 'overlay']
 const head = '1111111111111111111111111111111111111111'
 
 for (const baz of ['missing', 'stale', 'current']) {
-  test(`real ACK consumer holds ${baz} Baz correctly and never requests retired Qodo`, () => {
+  test(`real ACK consumer treats ${baz} Baz as advisory and never requests retired Qodo`, () => {
     const root = mkdtempSync(join(tmpdir(), 'tracemap-ack-consumer-'))
     try {
       const packet = structuredClone(loadedPacket)
@@ -80,8 +80,7 @@ for (const baz of ['missing', 'stale', 'current']) {
       const path = join(root, 'fixture.json')
       writeFileSync(path, JSON.stringify(fixture))
       const result = JSON.parse(execFileSync(process.execPath, [cli, 'pr-loop', 'simulate', '--fixture', path], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }))
-      assert.equal(result.resultJson.canMerge, baz === 'current', JSON.stringify(result.resultJson))
-      if (baz !== 'current') assert.equal(result.resultJson.evidence.hostedReviewBatch.patchAuthorized, false)
+      assert.equal(result.resultJson.canMerge, true, JSON.stringify(result.resultJson))
       assert.ok(!JSON.stringify(result.mutations).includes('@qodo'))
       assert.ok(!result.resultJson.evidence.requiredReviewBatch?.unsettledReviewers?.includes('qodo'))
     } finally { rmSync(root, { recursive: true, force: true }) }

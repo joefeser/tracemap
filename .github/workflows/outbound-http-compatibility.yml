@@ -1,7 +1,7 @@
 name: Outbound HTTP public compatibility
 on:
   push:
-    branches: [codex/outbound-http-coverage-861]
+    branches: [dev, main]
     paths:
       - 'samples/outbound-http-coverage/**'
       - 'src/dotnet/**'
@@ -12,7 +12,27 @@ on:
   pull_request:
     paths:
       - 'samples/outbound-http-coverage/**'
-      - 'src/dotnet/**'
+      - 'global.json'
+      - 'src/dotnet/Directory.Build.props'
+      - 'src/dotnet/TraceMap.sln'
+      - 'src/dotnet/TraceMap.EndpointAlignment/**'
+      - 'src/dotnet/TraceMap.Core/ScanEngine.cs'
+      - 'src/dotnet/TraceMap.Core/CompilationInputSet.cs'
+      - 'src/dotnet/TraceMap.Core/CSharpSemanticExtractor.cs'
+      - 'src/dotnet/TraceMap.Core/CSharpSyntaxExtractor.cs'
+      - 'src/dotnet/TraceMap.Core/CSharpIntegrationSyntaxExtractor.cs'
+      - 'src/dotnet/TraceMap.Core/VisualBasic*'
+      - 'src/dotnet/TraceMap.Core/CombinedSurfaceProjection.cs'
+      - 'src/dotnet/TraceMap.Core/*Http*'
+      - 'src/dotnet/TraceMap.Core/EndpointRouteNormalizer.cs'
+      - 'src/dotnet/TraceMap.Core/Il*'
+      - 'src/dotnet/TraceMap.Core/ManagedMetadata*'
+      - 'src/dotnet/TraceMap.Cli/Program.cs'
+      - 'src/dotnet/TraceMap.Reporting/GroupedCompiledPath*'
+      - 'src/dotnet/TraceMap.Reporting/CombinedDependencyPaths*'
+      - 'src/dotnet/TraceMap.Reporting/IntegratedMigrationReport.cs'
+      - 'src/dotnet/TraceMap.Reporting/MarkdownReportWriter.cs'
+      - 'src/dotnet/tests/TraceMap.Tests/*Http*'
       - 'scripts/validation/*http*'
       - 'scripts/diagnostics/InspectHttpFramework/**'
       - 'scripts/validation/test_http_framework_inspection.py'
@@ -20,6 +40,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: outbound-http-compatibility-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build-and-static-scan:
     runs-on: windows-latest
@@ -33,6 +56,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/dotnet/**/*.csproj', 'src/dotnet/**/*.vbproj', 'src/dotnet/**/Directory.*.props', 'samples/**/*.csproj', 'samples/**/*.vbproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
       - name: Build and verify public reference signatures, IL and retained reports
         run: dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj --filter "FullyQualifiedName~OutboundHttpCoverageTests|FullyQualifiedName~OutboundHttpLegacyCoverageTests|FullyQualifiedName~ProjectlessVisualBasicHttpTests" -warnaserror
       - name: Validate independent HTTP matrix oracle guards
@@ -41,4 +71,4 @@ jobs:
         run: python scripts/validation/test_http_framework_inspection.py
       - name: Native CLI compatibility smoke (never execute fixture methods)
         shell: pwsh
-        run: python scripts/validation/http-coverage-smoke.py --output "$env:RUNNER_TEMP/http-coverage"
+        run: python scripts/validation/http-coverage-smoke.py --output "$env:RUNNER_TEMP/http-coverage" --jobs 4

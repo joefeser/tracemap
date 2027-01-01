@@ -15,16 +15,17 @@ agentControl:
 
 lane:
   id: tracemap-pr-review-loop
-  version: 0.3.0
+  version: 0.4.0
   status: active
   description: >
     Repo-local PR-loop policy for TraceMap. This YAML file is lane
     configuration consumed by agent-control, not an exchanged coordination
-    packet payload. Codex and the trusted exact-head Baz review must settle
-    before agents process partial review findings. Qodo is retired and disabled;
-    ACK observes Baz reviews without requesting them. Stale reviews cannot manufacture merge
-    readiness. Direct Claude and its automatic fallback are disabled.
-    Bounded timeouts produce typed human-decision evidence.
+    packet payload. Codex is the required reviewer and must settle before
+    agents process partial review findings. Baz is advisory only (retiring)
+    and Qodo is retired and disabled; ACK observes Baz without blocking or
+    requesting it. Stale reviews cannot manufacture merge readiness. Direct
+    Claude and its automatic fallback are disabled. Bounded timeouts produce
+    typed human-decision evidence.
 
 # agent-control lane config key; not an inter-agent coordination packet payload.
 prLoopPacket:
@@ -47,10 +48,9 @@ prLoopPacket:
       - site/scripts/validate.ts
   hostedReviewers:
     baz:
-      authority: trusted_exact_head
-      quorumGroups:
-        - trustedCodeReview
-      # ACK 0.5.7 caps hosted-reviewer cycles at five (owner ceiling: six).
+      authority: advisory_only
+      quorumGroups: []
+      # Baz is advisory-only while retiring; unresolved Baz threads still block until addressed.
       maxFixCycles: 5
   reviewQuorum:
     enabled: true

@@ -749,6 +749,41 @@ confined to leaf areas (review fixes, test-only edits, docs), run the touched la
 run the full Debug suite with `-warnaserror` for shared-core changes and on the final
 head before merge.
 
+### Per-adapter PR gating, auxiliary workflow tiering, and parallel SQL lanes
+
+To keep single-change pull requests fast without reducing `dev`/`main` coverage:
+
+- **Per-adapter gating (`adapter-validation.yml`)**: `select_adapters()` in
+  `scripts/select_dotnet_test_lane.py` emits `run_typescript`, `run_python`, `run_jvm`,
+  `run_swift`, and `run_combine`. On pull requests, non-.NET adapters run when their
+  `src/<adapter>/`, `samples/<adapter>-*`, or adapter-consumed schema paths (such as
+  `docs/contracts/base44-static-evidence.v1.schema.json` for TypeScript) are touched; changes to cross-adapter
+  contract or shared-fixture paths (`TraceMap.Combine`, `TraceMap.Storage`,
+  `TraceMap.Cli/Program.cs`, `TraceMap.Reporting/CombinedDependencyReport.cs`,
+  `samples/sql-shape-fixtures/`, `samples/contract-deltas/`, `samples/modern-sample/`,
+  `rules/`, `validate-adapter-artifacts.py`, the selector, or the workflow), PRs touching
+  two or more non-.NET adapters, `push` events to `dev`/`main`, `workflow_dispatch`,
+  missing change data, and large change sets (250+ files) always run all five adapters
+  and `Five-adapter combine`.
+- **Parallel Windows SQL compatibility (`sql-database-compatibility.yml`)**: split into
+  three parallel `windows-latest` job definitions (four runners total) —
+  `sdk-and-regression-guards`, `native-compatibility` (matrix across
+  `--gates parameter,reader` and `--gates helper,field`), and `sql-cli-matrix` (using
+  `sql-coverage-smoke.py --jobs 4` across disjoint `(tfm, language)` fixtures; duplicate
+  HTTP CLI matrix coverage remains in `outbound-http-compatibility.yml` with `--jobs 4`).
+- **PR vs `dev`/`main` tiering across heavy Windows/multi-OS workflows**: pushes to
+  `dev`/`main` and manual dispatches keep blanket `src/dotnet/**` path triggers and full
+  OS matrices (`ubuntu-latest`, `macos-latest`, `windows-latest`). Pull requests scope
+  `pull_request.paths` to domain-relevant and shared scan/build paths and defer
+  `macos-latest` on `local-distribution-validation.yml` and
+  `compiled-dotnet-extended-validation.yml` to `dev`/`main` pushes and `workflow_dispatch`.
+- **PR concurrency cancellation and NuGet caching**: workflows targeting `dev`/`main`
+  key `concurrency.group` by `github.ref` for `pull_request` events (with
+  `cancel-in-progress: true`) and by `github.run_id` for `push`/`workflow_dispatch`
+  events (with `cancel-in-progress: false`), so superseded PR runs cancel immediately
+  while queued `dev`/`main` push runs are never replaced or cancelled. Hosted `.NET` jobs
+  cache `~/.nuget/packages` (skipped on self-hosted `push` runs).
+
 ## Web Forms large-index report memory
 
 For changes to packet input loading or serialization, run the memory regressions

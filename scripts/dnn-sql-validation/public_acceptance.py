@@ -310,10 +310,19 @@ def replay(args):
     print('Verified public synthetic gates and 8 same-execution pairs; DNN remains BLOCKED; SQL NOT RUN')
 
 
-def native_gates(output, revision, helpers):
+def native_gates(output, revision, helpers, selected=None):
     """Same bounded producer/consumer compatibility gate for local replay and CI."""
+    if selected is None:
+        labels = tuple(GATES)
+    else:
+        labels = tuple(selected)
+        require(len(labels) > 0, 'at least one native gate required')
+        require(len(set(labels)) == len(labels), 'duplicate native gate requested')
+        unknown = [label for label in labels if label not in GATES]
+        require(not unknown, 'unknown native gate(s): ' + ', '.join(unknown))
     gates = {}
-    for label, (kind, *_rest) in GATES.items():
+    for label in labels:
+        kind, *_rest = GATES[label]
         print('Running offline gate: ' + label, flush=True)
         # Fresh worktrees have no fixture assets. Restore/build only these public
         # compile-only projects, never a second full solution or upstream DNN.
