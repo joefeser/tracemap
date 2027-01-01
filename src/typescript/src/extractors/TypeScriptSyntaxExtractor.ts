@@ -8,7 +8,7 @@ import { hash } from "../util/Hash";
 
 export async function extractSyntaxFacts(manifest: ScanManifest, inventory: readonly FileInventoryItem[]): Promise<CodeFact[]> {
   const facts: CodeFact[] = [];
-  for (const item of inventory.filter((file) => !file.skipped && (file.relativePath.endsWith(".ts") || file.relativePath.endsWith(".tsx") || file.relativePath.endsWith(".d.ts")))) {
+  for (const item of inventory.filter((file) => !file.skipped && file.kind !== "drizzle-config" && (file.relativePath.endsWith(".ts") || file.relativePath.endsWith(".tsx") || file.relativePath.endsWith(".d.ts")))) {
     const text = await fs.readFile(item.absolutePath, "utf8");
     const sourceFile = ts.createSourceFile(item.absolutePath, text, ts.ScriptTarget.Latest, true, item.relativePath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     const parseDiagnostics = (sourceFile as ts.SourceFile & { parseDiagnostics?: readonly ts.DiagnosticWithLocation[] }).parseDiagnostics ?? [];

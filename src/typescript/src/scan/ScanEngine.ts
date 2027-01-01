@@ -10,6 +10,7 @@ import { AnalysisGapCollector } from "./AnalysisGapCollector";
 import { aggregateDiagnostics } from "./DiagnosticAggregator";
 import { extractPackageFacts } from "../extractors/PackageJsonExtractor";
 import { extractConfigFacts } from "../extractors/ConfigExtractor";
+import { extractDeclarativeDatabaseSettingsFacts } from "../extractors/DeclarativeDatabaseSettingsExtractor";
 import { LoadedProjectSet, loadTypeScriptProjects } from "../extractors/TypeScriptProjectLoader";
 import { extractSyntaxFacts } from "../extractors/TypeScriptSyntaxExtractor";
 import { extractSemanticFacts } from "../extractors/TypeScriptSemanticExtractor";
@@ -99,6 +100,7 @@ export async function scan(options: ScanOptions, testHooks: ScanTestHooks = {}):
   }
   facts.push(...await extractPackageFacts(manifest, repoPath, inventory, gapCollector));
   facts.push(...await extractConfigFacts(manifest, inventory));
+  facts.push(...await extractDeclarativeDatabaseSettingsFacts(manifest, repoPath, inventory, facts, gapCollector));
   facts.push(...await extractBase44Facts(manifest, inventory));
 
   manifest.projects = projects.map((project) => project.projectPath).sort();

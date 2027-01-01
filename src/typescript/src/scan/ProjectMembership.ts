@@ -8,7 +8,7 @@ import { RuleIds, ScannerVersions } from "../facts/RuleIds";
 // one scan-scoped row, never a speculative file × project cross product.
 export function* projectMembership(manifest: ScanManifest, inventory: readonly FileInventoryItem[],
   projects: readonly LoadedProject[], semantic: boolean, loadFailed: boolean): Generator<CodeFact> {
-  const sources = new Map(inventory.filter(item => /\.[tj]sx?$/.test(item.relativePath))
+  const sources = new Map(inventory.filter(item => /\.[tj]sx?$/.test(item.relativePath) && item.kind !== "drizzle-config")
     .map(item => [path.resolve(item.absolutePath), item]));
   const visited = new Set<string>();
   function row(file: string, projectPath: string | null, membership: string, analysis: string, reason: string) {
