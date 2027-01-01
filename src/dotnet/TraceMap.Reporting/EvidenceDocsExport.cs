@@ -855,7 +855,10 @@ public static partial class EvidenceDocsExporter
         IndexFactLoadMode.GapsOnly => "where fact_type = 'AnalysisGap' or fact_type like '%Gap' or rule_id in ('"
             + RuleIds.DatabaseFrameworkMigrationDeclaration + "', '"
             + RuleIds.DatabaseFrameworkMigrationOperation + "', '"
-            + RuleIds.DatabaseFrameworkMigrationGap + "')",
+            + RuleIds.DatabaseFrameworkMigrationGap + "', '"
+            + RuleIds.DatabaseFrameworkMigrationContextLink + "', '"
+            + RuleIds.DatabaseEfCoreProviderConfig + "', '"
+            + RuleIds.DatabaseFrameworkMigrationProviderScope + "')",
         _ => string.Empty
     };
 
@@ -3029,7 +3032,10 @@ public static partial class EvidenceDocsExporter
     private static bool IsFrameworkMigrationFact(DocFact fact) =>
         fact.RuleId is RuleIds.DatabaseFrameworkMigrationDeclaration
             or RuleIds.DatabaseFrameworkMigrationOperation
-            or RuleIds.DatabaseFrameworkMigrationGap;
+            or RuleIds.DatabaseFrameworkMigrationGap
+            or RuleIds.DatabaseFrameworkMigrationContextLink
+            or RuleIds.DatabaseEfCoreProviderConfig
+            or RuleIds.DatabaseFrameworkMigrationProviderScope;
 
     private static LegacyDataModelDescriptorProjectionRow? TryProjectLegacyDataDescriptor(DocFact fact)
     {

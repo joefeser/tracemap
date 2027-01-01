@@ -208,6 +208,7 @@ public static class MarkdownReportWriter
         }
         AddSqlExecutionContext(lines, result);
         AddProjectOwnershipAndAttribution(lines, result);
+        AddEfCoreMigrationProviderLinkage(lines, result);
         AddSqlProtectedMaterial(lines, result);
         AddPostgresArchiveLinks(lines, result);
         AddPostgresPermissionPrerequisites(lines, result);
@@ -1124,6 +1125,39 @@ public static class MarkdownReportWriter
             if (purposes.Length > 50)
                 lines.Add($"- Omitted `{purposes.Length - 50}` additional project purpose rows; full evidence remains in `facts.ndjson` and `index.sqlite`.");
         }
+    }
+
+    private static void AddEfCoreMigrationProviderLinkage(List<string> lines, ScanResult result)
+    {
+        var scopes = result.Facts
+            .Where(f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved)
+            .OrderBy(f => f.Evidence.FilePath, StringComparer.Ordinal)
+            .ThenBy(f => f.Evidence.StartLine)
+            .ThenBy(f => f.FactId, StringComparer.Ordinal)
+            .ToArray();
+        if (scopes.Length == 0)
+            return;
+
+        lines.Add("");
+        lines.Add("## EF Core Migration Context & Provider Linkage");
+        lines.Add("");
+        lines.Add("Static EF Core migration-to-DbContext-to-provider linkage only. Connection arguments and secrets are excluded. `runtimeUseProven` is always `false`; unknown is retained whenever any link in the chain is missing, wrapped, conditionally compiled, ambiguous, or conflicting.");
+        lines.Add("");
+        lines.Add("| Migration File | Assembly | Provider Scope | Status | Surface | Tier | Runtime Proven | Reason |");
+        lines.Add("|---|---|---|---|---|---|---|---|");
+        foreach (var scope in scopes.Take(50))
+        {
+            var file = DisplayCodeValue(CombinedReportHelpers.SafePath(scope.Evidence.FilePath));
+            var asm = DisplayCodeValue(scope.Properties.GetValueOrDefault("migrationAssemblyName") ?? "unknown");
+            var provider = DisplayCodeValue(scope.Properties.GetValueOrDefault("providerScope") ?? "unknown");
+            var status = DisplayCodeValue(scope.Properties.GetValueOrDefault("resolutionStatus") ?? "unknown");
+            var surface = DisplayCodeValue(scope.Properties.GetValueOrDefault("configurationSurface") ?? "unknown");
+            var runtime = DisplayCodeValue(scope.Properties.GetValueOrDefault("runtimeUseProven") ?? "false");
+            var reason = DisplayCodeValue(scope.Properties.GetValueOrDefault("reason") ?? "chain-resolved");
+            lines.Add($"| `{file}:{scope.Evidence.StartLine}` | `{asm}` | `{provider}` | `{status}` | `{surface}` | `{scope.EvidenceTier}` | `{runtime}` | `{reason}` |");
+        }
+        if (scopes.Length > 50)
+            lines.Add($"- Omitted `{scopes.Length - 50}` additional EF Core migration provider-scope rows; full evidence remains in `facts.ndjson` and `index.sqlite`.");
     }
 
     private static void AddSqlRunbookPacketSummary(List<string> lines, ScanResult result, SqlRunbookPacket? suppliedPacket)

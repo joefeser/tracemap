@@ -939,6 +939,13 @@ public static partial class StaticHtmlEvidenceExplorer
         CodeFact fact,
         string? expectedCommitSha)
     {
+        if (fact.RuleId is RuleIds.DatabaseFrameworkMigrationContextLink
+            or RuleIds.DatabaseEfCoreProviderConfig
+            or RuleIds.DatabaseFrameworkMigrationProviderScope)
+        {
+            return EfCoreLinkageMetadata(fact, expectedCommitSha);
+        }
+
         var expected = fact.RuleId switch
         {
             RuleIds.DatabaseFrameworkMigrationDeclaration => (
@@ -968,10 +975,12 @@ public static partial class StaticHtmlEvidenceExplorer
         var evidence = fact.Evidence;
         var expectedExtractor = evidence is not null
             && ((evidence.ExtractorId == "FrameworkMigrationEvidenceExtractor"
-                    && evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationEvidenceExtractor)
+                    && (evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationEvidenceExtractor
+                        || evidence.ExtractorVersion == "framework-migration/0.3.0"))
                 || (fact.RuleId == RuleIds.DatabaseFrameworkMigrationGap
                     && evidence.ExtractorId == "FrameworkMigrationSyntaxFallbackExtractor"
-                    && evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationSyntaxFallbackExtractor));
+                    && (evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationSyntaxFallbackExtractor
+                        || evidence.ExtractorVersion == "framework-migration-syntax-fallback/0.1.0")));
         var valid = fact.FactType == expected.Item1
             && fact.EvidenceTier == expected.Item2
             && coverage == expected.Item3
@@ -987,6 +996,64 @@ public static partial class StaticHtmlEvidenceExplorer
         return (true, valid, valid ? coverage : null, valid ? limitation : null);
     }
 
+    private static (bool IsFrameworkMigration, bool IsValid, string? CoverageLabel, string? Limitation) EfCoreLinkageMetadata(
+        CodeFact fact,
+        string? expectedCommitSha)
+    {
+        var coverage = fact.Properties?.GetValueOrDefault("coverageLabel");
+        var limitation = fact.Properties?.GetValueOrDefault("limitations");
+        var evidence = fact.Evidence;
+
+        var commonValid = IsUsableCommitSha(fact.CommitSha)
+            && IsUsableCommitSha(expectedCommitSha)
+            && fact.CommitSha.Equals(expectedCommitSha, StringComparison.OrdinalIgnoreCase)
+            && evidence is not null
+            && !string.IsNullOrWhiteSpace(evidence.FilePath)
+            && evidence.StartLine > 0
+            && evidence.EndLine >= evidence.StartLine
+            && !string.IsNullOrWhiteSpace(limitation);
+        if (!commonValid)
+        {
+            return (true, false, null, null);
+        }
+
+        var isSemanticExtractor = evidence!.ExtractorId == "FrameworkMigrationEvidenceExtractor"
+            && evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationEvidenceExtractor;
+        var isSyntaxFallbackExtractor = evidence.ExtractorId == "FrameworkMigrationSyntaxFallbackExtractor"
+            && evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationSyntaxFallbackExtractor;
+        var isLinkerExtractor = evidence.ExtractorId == nameof(EfCoreMigrationContextLinkExtractor)
+            && evidence.ExtractorVersion == ScannerVersions.EfCoreMigrationContextLinkExtractor;
+
+        var shapeValid = fact.RuleId switch
+        {
+            RuleIds.DatabaseFrameworkMigrationContextLink when fact.FactType == FactTypes.FrameworkMigrationContextLinked =>
+                (fact.EvidenceTier == EvidenceTiers.Tier1Semantic && isSemanticExtractor && coverage == "bounded-static-migration")
+                || (fact.EvidenceTier == EvidenceTiers.Tier3SyntaxOrTextual && isSyntaxFallbackExtractor && coverage == "reduced-static-migration"),
+            RuleIds.DatabaseFrameworkMigrationContextLink when fact.FactType == FactTypes.AnalysisGap =>
+                fact.EvidenceTier == EvidenceTiers.Tier4Unknown
+                && (isSemanticExtractor || isSyntaxFallbackExtractor)
+                && coverage == "reduced-static-migration",
+            RuleIds.DatabaseEfCoreProviderConfig when fact.FactType == FactTypes.EfCoreProviderConfigured =>
+                (fact.EvidenceTier == EvidenceTiers.Tier1Semantic && isSemanticExtractor && coverage == "bounded-static-efcore-provider")
+                || (fact.EvidenceTier == EvidenceTiers.Tier3SyntaxOrTextual && isSyntaxFallbackExtractor && coverage == "reduced-static-efcore-provider"),
+            RuleIds.DatabaseEfCoreProviderConfig when fact.FactType == FactTypes.AnalysisGap =>
+                fact.EvidenceTier == EvidenceTiers.Tier4Unknown
+                && (isSemanticExtractor || isSyntaxFallbackExtractor)
+                && coverage == "reduced-static-efcore-provider",
+            RuleIds.DatabaseFrameworkMigrationProviderScope when fact.FactType == FactTypes.FrameworkMigrationProviderScopeResolved =>
+                isLinkerExtractor
+                && ((fact.EvidenceTier is EvidenceTiers.Tier1Semantic or EvidenceTiers.Tier2Structural && coverage == "bounded-static-migration-provider-scope")
+                    || (fact.EvidenceTier == EvidenceTiers.Tier4Unknown && coverage == "reduced-static-migration-provider-scope")),
+            RuleIds.DatabaseFrameworkMigrationProviderScope when fact.FactType == FactTypes.AnalysisGap =>
+                isLinkerExtractor
+                && fact.EvidenceTier == EvidenceTiers.Tier4Unknown
+                && coverage == "reduced-static-migration-provider-scope",
+            _ => false
+        };
+
+        return (true, shapeValid, shapeValid ? coverage : null, shapeValid ? limitation : null);
+    }
+
     private static string RegisterFrameworkMigrationLimitation(
         CodeFact fact,
         string message,
@@ -997,6 +1064,9 @@ public static partial class StaticHtmlEvidenceExplorer
             RuleIds.DatabaseFrameworkMigrationDeclaration => "framework-migration-declaration-static-boundary",
             RuleIds.DatabaseFrameworkMigrationOperation => "framework-migration-operation-static-boundary",
             RuleIds.DatabaseFrameworkMigrationGap => "framework-migration-gap-static-boundary",
+            RuleIds.DatabaseFrameworkMigrationContextLink => "framework-migration-context-link-static-boundary",
+            RuleIds.DatabaseEfCoreProviderConfig => "efcore-provider-config-static-boundary",
+            RuleIds.DatabaseFrameworkMigrationProviderScope => "framework-migration-provider-scope-static-boundary",
             _ => throw new InvalidOperationException("Framework migration limitation registration requires a supported rule ID.")
         };
         var limitationId = $"limitation:{idPart}";

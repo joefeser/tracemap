@@ -305,7 +305,9 @@ public static class ScanEngine
         var packageManifestReducedCoverage = packageManifestGaps.Length > 0;
         var migrationFallbackReducedCoverage = migrationFallbackGaps.Length > 0;
         var semanticBuildReducedCoverage = semanticResult.GapFacts.Any(gap =>
-            gap.RuleId != RuleIds.DatabaseFrameworkMigrationGap
+            gap.RuleId is not (RuleIds.DatabaseFrameworkMigrationGap
+                or RuleIds.DatabaseFrameworkMigrationContextLink
+                or RuleIds.DatabaseEfCoreProviderConfig)
             && !IsProducerLocalSemanticGap(gap));
         var semanticBuildStatus = semanticResult.Attempted
             ? semanticBuildReducedCoverage ? "FailedOrPartial" : "Succeeded"
@@ -1335,6 +1337,10 @@ public static class ScanEngine
             .ToArray();
         var protectedLineRanges = BuildProtectedLineRanges(repoPath, protectedSourceSpans);
         facts.AddRange(CSharpSemanticExtractor.MaterializeFacts(manifest, migrationSyntaxFallback.Gaps));
+        if (migrationSyntaxFallback.Facts is { Count: > 0 })
+        {
+            facts.AddRange(CSharpSemanticExtractor.MaterializeFacts(manifest, migrationSyntaxFallback.Facts));
+        }
         progress?.StartStage(ScanProgressReporter.ScanOperation, ScanProgressStages.SyntaxFallback);
         var syntax = CSharpSyntaxExtractor.Extract(repoPath, manifest, inventory, protectedSourceSpans);
         facts.AddRange(syntax);
@@ -1403,6 +1409,9 @@ public static class ScanEngine
             () => ConfigExtractor.Extract(repoPath, manifest, inventory)));
         facts.AddRange(CSharpSemanticExtractor.MaterializeFacts(manifest, semanticResult.GapFacts));
         facts.AddRange(materializedSemanticFacts);
+        facts.AddRange(Observe(
+            ScanPerformanceExtractors.EfCoreMigrationContextLink,
+            () => EfCoreMigrationContextLinkExtractor.Link(manifest, facts)));
         facts.AddRange(SourceMetadataReconciler.Reconcile(
             manifest,
             semanticResult.SourceMetadataCandidates,
@@ -1514,7 +1523,9 @@ public static class ScanEngine
         {
             return message;
         }
-        if (gap.RuleId == RuleIds.DatabaseFrameworkMigrationGap)
+        if (gap.RuleId is RuleIds.DatabaseFrameworkMigrationGap
+            or RuleIds.DatabaseFrameworkMigrationContextLink
+            or RuleIds.DatabaseEfCoreProviderConfig)
         {
             var gapKind = gap.Properties?.GetValueOrDefault("gapKind") ?? gap.ContractElement ?? "UnknownMigrationGap";
             return $"Framework migration coverage reduced: {gapKind}.";

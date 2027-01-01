@@ -268,6 +268,9 @@ public static class FactTypes
     public const string DatabasePrerequisiteEvidence = nameof(DatabasePrerequisiteEvidence);
     public const string FrameworkMigrationDeclared = nameof(FrameworkMigrationDeclared);
     public const string FrameworkMigrationOperationCandidate = nameof(FrameworkMigrationOperationCandidate);
+    public const string FrameworkMigrationContextLinked = nameof(FrameworkMigrationContextLinked);
+    public const string EfCoreProviderConfigured = nameof(EfCoreProviderConfigured);
+    public const string FrameworkMigrationProviderScopeResolved = nameof(FrameworkMigrationProviderScopeResolved);
     public const string TypeDeclared = nameof(TypeDeclared);
     public const string MethodDeclared = nameof(MethodDeclared);
     public const string PropertyDeclared = nameof(PropertyDeclared);
@@ -585,6 +588,9 @@ public static class RuleIds
     public const string DatabaseFrameworkMigrationDeclaration = "database.framework-migration.declaration.v1";
     public const string DatabaseFrameworkMigrationOperation = "database.framework-migration.operation.v1";
     public const string DatabaseFrameworkMigrationGap = "database.framework-migration.gap.v1";
+    public const string DatabaseFrameworkMigrationContextLink = "database.framework-migration.context-link.v1";
+    public const string DatabaseEfCoreProviderConfig = "database.efcore.provider-config.v1";
+    public const string DatabaseFrameworkMigrationProviderScope = "database.framework-migration.provider-scope.v1";
     public const string BuildEnvironmentTargetFramework = "build.environment.target-framework.v1";
     public const string BuildEnvironmentToolset = "build.environment.toolset.v1";
     public const string BuildEnvironmentProjectFormat = "build.environment.project-format.v1";
@@ -794,8 +800,9 @@ public static class ScannerVersions
     public const string VisualBasicSemanticExtractor = "vb-semantic/0.15.0";
     public const string VisualBasicSyntaxExtractor = "vb-syntax/0.6.0";
     public const string CSharpPropertyMappingExtractor = "csharp-property-mapping/0.5.0";
-    public const string FrameworkMigrationEvidenceExtractor = "framework-migration/0.3.0";
-    public const string FrameworkMigrationSyntaxFallbackExtractor = "framework-migration-syntax-fallback/0.1.0";
+    public const string FrameworkMigrationEvidenceExtractor = "framework-migration/0.4.0"; // 0.4.0: extract migration [DbContext] links, bound EF Core provider configuration calls, and protect provider argument spans (#1030); 0.3.0: initial bounded EF Core migration declaration/operation extractor
+    public const string FrameworkMigrationSyntaxFallbackExtractor = "framework-migration-syntax-fallback/0.2.0"; // 0.2.0: Tier3 syntax fallback for migration [DbContext] links and EF Core provider configuration calls with secret-span protection (#1030)
+    public const string EfCoreMigrationContextLinkExtractor = "efcore-migration-context-link/0.1.0"; // 0.1.0: cross-project EF Core migration-to-context-to-provider scope resolution (#1030)
     public const string ManagedMetadataExtractor = "managed-metadata/0.2.0+cecil-0.11.6"; // 0.2.0: ManagedAssemblyDeclared gains runtimeFloor* properties (#853)
     public const string SourceMetadataReconciliationExtractor = "source-metadata-reconciliation/0.5.0";
     public const string PortablePdbExtractor = "portable-pdb/0.1.0+srm-10.0.0+cecil-0.11.6";
