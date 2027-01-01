@@ -739,3 +739,63 @@ def test_setup_cfg_percent_encoded_url_does_not_abort_root_discovery(tmp_path: P
     ids = _method_ids(facts)
     assert ids["ns/alpha/util.py"] == "py:function:ns.alpha.util.run"
     assert _root_gaps(facts) == []
+
+
+def test_relative_import_beyond_top_level_package_fails_closed(tmp_path: Path) -> None:
+    repo = tmp_path / "repo-rel-import-bounds"
+    _write_files(
+        repo,
+        {
+            "pyproject.toml": (
+                '[project]\nname = "rel-bounds"\nversion = "1.0.0"\n'
+                '[tool.setuptools]\npackages = ["a", "ns.alpha"]\n'
+            ),
+            "standalone.py": (
+                "from .util import run as bad_top_1\n"
+                "from ..util import run as bad_top_2\n"
+                "def call_top() -> int:\n"
+                "    return bad_top_1() + bad_top_2()\n"
+            ),
+            "a/__init__.py": (
+                "from .util import run as ok_init\n"
+                "from ..util import run as bad_init\n"
+                "def call_init() -> int:\n"
+                "    return ok_init() + bad_init()\n"
+            ),
+            "a/util.py": "def run() -> int:\n    return 1\n",
+            "a/caller.py": (
+                "from .util import run as ok_caller\n"
+                "from ..util import run as bad_caller\n"
+                "def call_a() -> int:\n"
+                "    return ok_caller() + bad_caller()\n"
+            ),
+            "ns/alpha/__init__.py": (
+                "from .util import run as ok_ns_init\n"
+                "from ..beta import run as ok_ns_parent\n"
+                "from ...util import run as bad_ns_init\n"
+                "def call_ns_init() -> int:\n"
+                "    return ok_ns_init() + ok_ns_parent() + bad_ns_init()\n"
+            ),
+            "ns/alpha/util.py": "def run() -> int:\n    return 2\n",
+            "ns/alpha/caller.py": (
+                "from .util import run as ok_ns_caller\n"
+                "from ..beta import run as ok_ns_sibling\n"
+                "from ...util import run as bad_ns_caller\n"
+                "def call_ns() -> int:\n"
+                "    return ok_ns_caller() + ok_ns_sibling() + bad_ns_caller()\n"
+            ),
+        },
+    )
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out-rel-import-bounds")))
+
+    calls_by_source: dict[str, set[str]] = {}
+    for fact in facts:
+        if fact.fact_type == "CallEdge" and fact.source_symbol:
+            calls_by_source.setdefault(fact.source_symbol, set()).add(fact.target_symbol or "")
+
+    # Out-of-bounds relative imports remain unresolved local names (never fabricated top-level `util.run`).
+    assert calls_by_source["standalone.call_top"] == {"bad_top_1", "bad_top_2"}
+    assert calls_by_source["a.call_init"] == {"a.util.run", "bad_init"}
+    assert calls_by_source["a.caller.call_a"] == {"a.util.run", "bad_caller"}
+    assert calls_by_source["ns.alpha.call_ns_init"] == {"ns.alpha.util.run", "ns.beta.run", "bad_ns_init"}
+    assert calls_by_source["ns.alpha.caller.call_ns"] == {"ns.alpha.util.run", "ns.beta.run", "bad_ns_caller"}

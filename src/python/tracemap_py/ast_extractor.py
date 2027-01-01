@@ -268,6 +268,10 @@ class AstVisitor(ast.NodeVisitor):
             for alias in node.names:
                 if alias.name != "*":
                     self.ctx.import_aliases[alias.asname or alias.name] = f"{resolved_module}.{alias.name}"
+        elif node.level > 0:
+            for alias in node.names:
+                if alias.name != "*":
+                    self.ctx.import_aliases.pop(alias.asname or alias.name, None)
         self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -1470,7 +1474,7 @@ def _resolve_import_from_module(
         return None
     package_parts = current_module.split(".") if is_package_init else current_module.split(".")[:-1]
     ascend = level - 1
-    if ascend > len(package_parts):
+    if ascend >= len(package_parts):
         return None
     base_parts = package_parts[: len(package_parts) - ascend]
     if module:
@@ -1496,6 +1500,10 @@ def _import_aliases(root: ast.Module, current_module: str = "", is_package_init:
                 for alias in node.names:
                     if alias.name != "*":
                         aliases[alias.asname or alias.name] = f"{resolved_module}.{alias.name}"
+            elif node.level > 0:
+                for alias in node.names:
+                    if alias.name != "*":
+                        aliases.pop(alias.asname or alias.name, None)
     return aliases
 
 
