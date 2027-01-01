@@ -2596,6 +2596,147 @@ public sealed class EfCoreMigrationContextProviderTests
     }
 
     [Fact]
+    public void Fail_closed_invariant_preserves_constructed_generic_context_identities_and_inspects_disabled_sibling_registrations()
+    {
+        // 1. PRRT_kwDOS4xeu87LNOAi: Closed generic contexts TenantContext<TenantA> and TenantContext<TenantB> MUST keep distinct
+        // linking keys so registering only TenantContext<TenantA> NEVER resolves migrations attributed to TenantContext<TenantB>!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            var refsDir = WriteStubRefs(repo.Path);
+            Write(repo.Path, "MultiTenant/MultiTenant.csproj", Csproj("MultiTenant", refsDir,
+                includeEfCore: true, includeRelational: true,
+                providerDlls: ["Npgsql.EntityFrameworkCore.PostgreSQL.dll"]));
+            Write(repo.Path, "MultiTenant/Contexts.cs", """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.EntityFrameworkCore.Infrastructure;
+                using Microsoft.EntityFrameworkCore.Migrations;
+                using Microsoft.Extensions.DependencyInjection;
+                namespace MultiTenant;
+                public sealed class TenantA { }
+                public sealed class TenantB { }
+                public class TenantContext<TTenant>(DbContextOptions<TenantContext<TTenant>> options) : DbContext(options) { }
+                [DbContext(typeof(TenantContext<TenantA>))]
+                public sealed class InitA : Migration
+                {
+                    protected override void Up(MigrationBuilder b) => b.DropTable("a_items");
+                    protected override void Down(MigrationBuilder b) { }
+                }
+                [DbContext(typeof(TenantContext<TenantB>))]
+                public sealed class InitB : Migration
+                {
+                    protected override void Up(MigrationBuilder b) => b.DropTable("b_items");
+                    protected override void Down(MigrationBuilder b) { }
+                }
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn)
+                        => services.AddDbContext<TenantContext<TenantA>>(o => o.UseNpgsql(pgConn));
+                }
+                """);
+
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var scopes = scan.Facts.Where(f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved).ToArray();
+            Assert.Equal(2, scopes.Length);
+
+            var scopeA = Assert.Single(scopes, s => s.Properties["migrationTypeName"].EndsWith("InitA", StringComparison.Ordinal));
+            Assert.Equal("postgresql", scopeA.Properties["providerScope"]);
+            Assert.Equal("resolved", scopeA.Properties["resolutionStatus"]);
+
+            var scopeB = Assert.Single(scopes, s => s.Properties["migrationTypeName"].EndsWith("InitB", StringComparison.Ordinal));
+            Assert.Equal("unknown", scopeB.Properties["providerScope"]);
+            Assert.Equal("no-provider-configured-for-context", scopeB.Properties["reason"]);
+            Assert.NotEqual(scopeA.Properties["contextTypeSymbolId"], scopeB.Properties["contextTypeSymbolId"]);
+        }
+
+        // 2. PRRT_kwDOS4xeu87LNOAj: Active AddDbContext<OrdersContext>(UseNpgsql) with sibling disabled #if AddDbContext<OrdersContext>(UseSqlServer)
+        // -> MUST emit MultipleProvidersConfiguredForContext (conditionallyCompiled=true) and keep scope unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn, string sqlConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                #if USE_SQLSERVER
+                        services.AddDbContext<OrdersContext>(o => o.UseSqlServer(sqlConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                #endif
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var gap = Assert.Single(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.Properties.GetValueOrDefault("gapKind") == "MultipleProvidersConfiguredForContext");
+            Assert.Equal("postgresql,sqlserver", gap.Properties["configuredProviders"]);
+            Assert.Equal("true", gap.Properties["conditionallyCompiled"]);
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 3. Sibling of PRRT_kwDOS4xeu87LNOAj: Disabled #if design-time factory for OrdersContext -> MUST keep scope unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, extraApiFileName: "DesignTimeFactory.cs", extraApiSource: """
+                #if ENABLE_DESIGN_TIME_SQLSERVER
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.EntityFrameworkCore.Design;
+                using Orders.Data;
+                namespace Orders.Api;
+                public sealed class OrdersDesignTimeFactory : IDesignTimeDbContextFactory<OrdersContext>
+                {
+                    public OrdersContext CreateDbContext(string[] args)
+                    {
+                        var builder = new DbContextOptionsBuilder<OrdersContext>();
+                        builder.UseSqlServer("Server=local", b => b.MigrationsAssembly("Orders.Migrations"));
+                        return new OrdersContext(builder.Options);
+                    }
+                }
+                #endif
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.Properties.GetValueOrDefault("gapKind") == "MultipleProvidersConfiguredForContext");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+        }
+
+        // 4. Positive control for PRRT_kwDOS4xeu87LNOAj: Disabled #if registration for an UNRELATED context (OtherContext)
+        // MUST NOT block OrdersContext from resolving postgresql!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn, string sqlConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                #if USE_OTHER_SQLSERVER
+                        services.AddDbContext<OtherContext>(o => o.UseSqlServer(sqlConn));
+                #endif
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("postgresql", resolved.Properties["providerScope"]);
+            Assert.Equal("resolved", resolved.Properties["resolutionStatus"]);
+        }
+    }
+
+    [Fact]
     public async Task Reporting_consumers_validate_provenance_for_efcore_linkage_facts_and_reject_stale_or_mismatched_rows()
     {
         using var repo = new TempDirectory();

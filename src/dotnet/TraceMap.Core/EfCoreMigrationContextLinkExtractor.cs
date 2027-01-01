@@ -165,7 +165,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                         if (typeOfExpr is not null
                             && model.GetTypeInfo(typeOfExpr.Type).Type is INamedTypeSymbol contextSymbol
                             && DerivesFromTrustedDbContext(contextSymbol)
-                            && CSharpSymbolIdentityProvider.TryCreate(contextSymbol) is { } contextIdentity)
+                            && CreateContextSymbolId(contextSymbol) is { } contextSymbolId)
                         {
                             CollectInheritedOnConfiguringBaseContexts(
                                 contextSymbol,
@@ -178,7 +178,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                                 ["contextAssemblyIdentity"] = FrameworkMigrationEvidenceExtractor.AssemblyIdentity(contextSymbol.ContainingAssembly),
                                 ["contextAssemblyName"] = contextSymbol.ContainingAssembly?.Identity.Name ?? "unknown",
                                 ["contextTypeName"] = contextSymbol.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat),
-                                ["contextTypeSymbolId"] = contextIdentity.SymbolId,
+                                ["contextTypeSymbolId"] = contextSymbolId,
                                 ["coverageLabel"] = "bounded-static-migration",
                                 ["declarationKind"] = "migration-dbcontext-attribute",
                                 ["frameworkFamily"] = "ef-core",
@@ -267,7 +267,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
             if (concreteContext is null || targetMethod is null)
                 continue;
 
-            var contextId = CSharpSymbolIdentityProvider.TryCreate(concreteContext)?.SymbolId;
+            var contextId = CreateContextSymbolId(concreteContext);
             var optionsArg = FindOptionsActionArgument(invocation, targetMethod);
             if (optionsArg is null)
                 continue;
@@ -326,7 +326,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 continue;
             if (methodSymbol.ContainingType is not { } contextSymbol || !DerivesFromTrustedDbContext(contextSymbol))
                 continue;
-            var contextId = CSharpSymbolIdentityProvider.TryCreate(contextSymbol)?.SymbolId;
+            var contextId = CreateContextSymbolId(contextSymbol);
             var optionsParam = methodSymbol.Parameters.FirstOrDefault();
             if (optionsParam is not null && !string.IsNullOrWhiteSpace(contextId))
             {
@@ -380,7 +380,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
             {
                 foreach (var factoryCtx in factoryContexts)
                 {
-                    var ctxId = CSharpSymbolIdentityProvider.TryCreate(factoryCtx)?.SymbolId;
+                    var ctxId = CreateContextSymbolId(factoryCtx);
                     if (!string.IsNullOrWhiteSpace(ctxId))
                     {
                         gaps.Add(CreateSemanticGap(
@@ -432,7 +432,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     var targets = ResolveTargetContextsForOperand(expr, fileGenericBuilderMap, factoryContexts, model);
                     foreach (var targetCtx in targets)
                     {
-                        var ctxId = CSharpSymbolIdentityProvider.TryCreate(targetCtx)?.SymbolId;
+                        var ctxId = CreateContextSymbolId(targetCtx);
                         if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, call.SpanStart)))
                         {
                             gaps.Add(CreateSemanticGap(
@@ -470,7 +470,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     var targets = ResolveTargetContextsForOperand(arg.Expression, fileGenericBuilderMap, factoryContexts, model);
                     foreach (var targetCtx in targets)
                     {
-                        var ctxId = CSharpSymbolIdentityProvider.TryCreate(targetCtx)?.SymbolId;
+                        var ctxId = CreateContextSymbolId(targetCtx);
                         if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, creation.SpanStart)))
                         {
                             gaps.Add(CreateSemanticGap(
@@ -505,7 +505,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 var targets = ResolveTargetContextsForOperand(assign.Right, fileGenericBuilderMap, factoryContexts, model);
                 foreach (var targetCtx in targets)
                 {
-                    var ctxId = CSharpSymbolIdentityProvider.TryCreate(targetCtx)?.SymbolId;
+                    var ctxId = CreateContextSymbolId(targetCtx);
                     if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, assign.SpanStart)))
                     {
                         gaps.Add(CreateSemanticGap(
@@ -544,7 +544,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
             {
                 foreach (var genericCtx in CollectGenericBuilderContexts(expr, fileGenericBuilderMap, model))
                 {
-                    var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
+                    var ctxId = CreateContextSymbolId(genericCtx);
                     if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, call.SpanStart)))
                     {
                         gaps.Add(CreateSemanticGap(
@@ -572,7 +572,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
             {
                 foreach (var genericCtx in CollectGenericBuilderContexts(arg.Expression, fileGenericBuilderMap, model))
                 {
-                    var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
+                    var ctxId = CreateContextSymbolId(genericCtx);
                     if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, creation.SpanStart)))
                     {
                         gaps.Add(CreateSemanticGap(
@@ -602,7 +602,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
             foreach (var genericCtx in genericContexts)
             {
-                var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
+                var ctxId = CreateContextSymbolId(genericCtx);
                 if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, assign.SpanStart)))
                 {
                     gaps.Add(CreateSemanticGap(
@@ -630,7 +630,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
             foreach (var genericCtx in CollectGenericBuilderContexts(decl.Initializer.Value, fileGenericBuilderMap, model))
             {
-                var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
+                var ctxId = CreateContextSymbolId(genericCtx);
                 if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, decl.SpanStart)))
                 {
                     gaps.Add(CreateSemanticGap(
@@ -658,7 +658,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
             foreach (var genericCtx in CollectGenericBuilderContexts(initExpr, fileGenericBuilderMap, model))
             {
-                var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
+                var ctxId = CreateContextSymbolId(genericCtx);
                 if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, propDecl.SpanStart)))
                 {
                     gaps.Add(CreateSemanticGap(
@@ -685,7 +685,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
             foreach (var genericCtx in genericContexts)
             {
-                var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
+                var ctxId = CreateContextSymbolId(genericCtx);
                 if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, retStmt.SpanStart)))
                 {
                     gaps.Add(CreateSemanticGap(
@@ -712,7 +712,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
             foreach (var genericCtx in genericContexts)
             {
-                var ctxId = CSharpSymbolIdentityProvider.TryCreate(genericCtx)?.SymbolId;
+                var ctxId = CreateContextSymbolId(genericCtx);
                 if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, arrow.SpanStart)))
                 {
                     gaps.Add(CreateSemanticGap(
@@ -730,6 +730,10 @@ public static partial class EfCoreMigrationContextLinkExtractor
         // 3c. Propagate generic DbContext wrapper registrations (e.g., Register<OrdersContext>(services) or
         // DbRegistrar<OrdersContext>.Register(services)) to context-scoped ProviderConfigurationWrapperUnavailable gaps.
         InspectGenericWrapperCallers(projectPath, filePath, root, model, gaps, reportedWrapperSpans);
+
+        // 3d. Inspect disabled #if/#elif/#else preprocessor blocks outside active options lambdas
+        // (sibling AddDbContext*/ConfigureDbContext/DbContextOptionsBuilder<T>/IDesignTimeDbContextFactory<T>/OnConfiguring).
+        InspectDisabledContextRegistrations(projectPath, filePath, root, model, gaps);
 
         // 4. Inspect every allowlisted EF Core provider invocation (UseNpgsql, UseSqlServer, UseSqlite, UseMySql/UseMySQL, UseOracle).
         foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>().OrderBy(n => n.SpanStart))
@@ -754,7 +758,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                         invocation,
                         RuleIds.DatabaseEfCoreProviderConfig,
                         "SemanticBindingUnavailable",
-                        contextSymbolId: CSharpSymbolIdentityProvider.TryCreate(unresolvedScope.Context)?.SymbolId,
+                        contextSymbolId: CreateContextSymbolId(unresolvedScope.Context),
                         configurationKind: unresolvedScope.ConfigKind));
                 }
                 continue;
@@ -804,7 +808,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                             invocation,
                             RuleIds.DatabaseEfCoreProviderConfig,
                             "UntrustedProviderExtensionMethod",
-                            contextSymbolId: CSharpSymbolIdentityProvider.TryCreate(binding.Context)?.SymbolId,
+                            contextSymbolId: CreateContextSymbolId(binding.Context),
                             extra: ("providerMethodName", methodName),
                             configurationKind: binding.ConfigKind));
                     }
@@ -824,7 +828,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
             foreach (var (contextSymbol, configKind, configSurface, enclosingScopeNode, uncertainReceiver) in resolvedBindings)
             {
-                var boundContextId = CSharpSymbolIdentityProvider.TryCreate(contextSymbol)?.SymbolId;
+                var boundContextId = CreateContextSymbolId(contextSymbol);
                 if (boundContextId is null)
                     continue;
 
@@ -2807,7 +2811,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                         && DerivesFromTrustedDbContext(concreteCtx)
                         && WrapperSymbolConfiguresDbContext(originalMethod, originalMethod.TypeParameters[i].Name, model.Compilation, cache, 0))
                     {
-                        var ctxId = CSharpSymbolIdentityProvider.TryCreate(concreteCtx)?.SymbolId;
+                        var ctxId = CreateContextSymbolId(concreteCtx);
                         if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, call.SpanStart)))
                         {
                             gaps.Add(CreateSemanticGap(
@@ -2834,7 +2838,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                         && DerivesFromTrustedDbContext(concreteCtx)
                         && WrapperSymbolConfiguresDbContext(origType, origType.TypeParameters[i].Name, model.Compilation, cache, 0))
                     {
-                        var ctxId = CSharpSymbolIdentityProvider.TryCreate(concreteCtx)?.SymbolId;
+                        var ctxId = CreateContextSymbolId(concreteCtx);
                         if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, call.SpanStart)))
                         {
                             gaps.Add(CreateSemanticGap(
@@ -2866,7 +2870,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     && DerivesFromTrustedDbContext(concreteCtx)
                     && WrapperSymbolConfiguresDbContext(origType, origType.TypeParameters[i].Name, model.Compilation, cache, 0))
                 {
-                    var ctxId = CSharpSymbolIdentityProvider.TryCreate(concreteCtx)?.SymbolId;
+                    var ctxId = CreateContextSymbolId(concreteCtx);
                     if (!string.IsNullOrWhiteSpace(ctxId) && reportedWrapperSpans.Add((ctxId, creation.SpanStart)))
                     {
                         gaps.Add(CreateSemanticGap(
@@ -3010,7 +3014,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
         if (results.Count <= 1)
             return results.ToArray();
         return results
-            .OrderBy(c => CSharpSymbolIdentityProvider.TryCreate(c)?.SymbolId ?? c.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat), StringComparer.Ordinal)
+            .OrderBy(c => CreateContextSymbolId(c) ?? c.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat), StringComparer.Ordinal)
             .ToArray();
     }
 
@@ -3495,7 +3499,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
         if (genericContexts.Count > 0)
         {
             return genericContexts
-                .OrderBy(c => CSharpSymbolIdentityProvider.TryCreate(c)?.SymbolId ?? c.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat), StringComparer.Ordinal)
+                .OrderBy(c => CreateContextSymbolId(c) ?? c.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat), StringComparer.Ordinal)
                 .Select(c => (c, "options-builder-generic"))
                 .ToArray();
         }
@@ -4035,10 +4039,19 @@ public static partial class EfCoreMigrationContextLinkExtractor
             {
                 hasExternalInheritedOnConfiguring = true;
             }
-            else if (CSharpSymbolIdentityProvider.TryCreate(baseCtx)?.SymbolId is { } baseId
-                && !inheritedBaseSymbolIds.Contains(baseId, StringComparer.Ordinal))
+            else
             {
-                inheritedBaseSymbolIds.Add(baseId);
+                if (CreateContextSymbolId(baseCtx) is { } baseId
+                    && !inheritedBaseSymbolIds.Contains(baseId, StringComparer.Ordinal))
+                {
+                    inheritedBaseSymbolIds.Add(baseId);
+                }
+                if (IsConstructedGenericNamedType(baseCtx)
+                    && CreateContextSymbolId(baseCtx.OriginalDefinition) is { } openBaseId
+                    && !inheritedBaseSymbolIds.Contains(openBaseId, StringComparer.Ordinal))
+                {
+                    inheritedBaseSymbolIds.Add(openBaseId);
+                }
             }
 
             if (!OnConfiguringCallsBase(baseOverride))
@@ -4099,6 +4112,343 @@ public static partial class EfCoreMigrationContextLinkExtractor
             syntaxFallback ? ScannerVersions.FrameworkMigrationSyntaxFallbackExtractor : ScannerVersions.FrameworkMigrationEvidenceExtractor);
     }
 
+    private static string? CreateContextSymbolId(INamedTypeSymbol? contextSymbol)
+    {
+        if (contextSymbol is null)
+            return null;
+        var baseId = CSharpSymbolIdentityProvider.TryCreate(contextSymbol)?.SymbolId;
+        if (string.IsNullOrWhiteSpace(baseId))
+            return null;
+        if (!IsConstructedGenericNamedType(contextSymbol))
+            return baseId;
+
+        var constructedKey = BuildConstructedTypeIdentityKey(contextSymbol);
+        return $"{baseId}#{FactFactory.Hash(constructedKey, 16)}";
+    }
+
+    private static bool IsConstructedGenericNamedType(INamedTypeSymbol? type)
+    {
+        for (var current = type; current is not null; current = current.ContainingType)
+        {
+            if (current.IsGenericType && !SymbolEqualityComparer.Default.Equals(current, current.OriginalDefinition))
+                return true;
+        }
+        return false;
+    }
+
+    private static string BuildConstructedTypeIdentityKey(ITypeSymbol type)
+    {
+        switch (type)
+        {
+            case INamedTypeSymbol named:
+                var sb = new System.Text.StringBuilder();
+                if (named.ContainingType is not null)
+                {
+                    sb.Append(BuildConstructedTypeIdentityKey(named.ContainingType));
+                    sb.Append('+');
+                }
+                else
+                {
+                    sb.Append(FrameworkMigrationEvidenceExtractor.AssemblyIdentity(named.ContainingAssembly));
+                    sb.Append('|');
+                    sb.Append(FrameworkMigrationEvidenceExtractor.GetNamespace(named));
+                    sb.Append('.');
+                }
+                sb.Append(named.MetadataName);
+                if (named.TypeArguments.Length > 0)
+                {
+                    sb.Append('<');
+                    for (var i = 0; i < named.TypeArguments.Length; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        sb.Append(BuildConstructedTypeIdentityKey(named.TypeArguments[i]));
+                    }
+                    sb.Append('>');
+                }
+                return sb.ToString();
+            case IArrayTypeSymbol arr:
+                return $"{BuildConstructedTypeIdentityKey(arr.ElementType)}[{new string(',', Math.Max(0, arr.Rank - 1))}]";
+            default:
+                return type.ToDisplayString(FrameworkMigrationEvidenceExtractor.DisplayFormat);
+        }
+    }
+
+    private static void InspectDisabledContextRegistrations(
+        string? projectPath,
+        string filePath,
+        SyntaxNode root,
+        SemanticModel model,
+        List<SemanticFactCandidate> gaps)
+    {
+        var disabledTrivia = root.DescendantTrivia(descendIntoTrivia: true)
+            .Where(t => t.IsKind(SyntaxKind.DisabledTextTrivia))
+            .ToArray();
+        if (disabledTrivia.Length == 0)
+            return;
+
+        List<INamedTypeSymbol>? compilationDbContexts = null;
+        HashSet<string>? fileUsingNamespaces = null;
+        var reportedDisabled = new HashSet<(string ContextId, int SpanStart)>();
+
+        foreach (var trivia in disabledTrivia)
+        {
+            var text = trivia.ToString();
+            if (string.IsNullOrWhiteSpace(text))
+                continue;
+
+            var disabledProviders = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (Match m in DisabledProviderCallRegex().Matches(text))
+            {
+                if (AllowlistedMethodFamilies.TryGetValue(m.Groups["method"].Value, out var family))
+                    disabledProviders.Add(family);
+            }
+
+            // 1. Disabled generic registrations / builders / factories mentioning a DbContext type argument.
+            var extractedContextNames = ExtractDisabledRegistrationContextNames(text);
+            if (extractedContextNames.Count > 0)
+            {
+                compilationDbContexts ??= CollectAllDbContextTypes(model.Compilation);
+                fileUsingNamespaces ??= CollectFileNamespaces(root);
+
+                foreach (var rawContextName in extractedContextNames)
+                {
+                    foreach (var matchedCtx in ResolveDbContextBySyntaxName(rawContextName, compilationDbContexts, fileUsingNamespaces))
+                    {
+                        var ctxId = CreateContextSymbolId(matchedCtx);
+                        if (string.IsNullOrWhiteSpace(ctxId) || !reportedDisabled.Add((ctxId, trivia.SpanStart)))
+                            continue;
+
+                        var props = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["contextTypeSymbolId"] = ctxId,
+                            ["coverageLabel"] = "reduced-static-efcore-provider",
+                            ["frameworkFamily"] = "ef-core",
+                            ["gapKind"] = "ConditionalCompilationProviderUnavailable",
+                            ["limitations"] = GapLimitations,
+                            ["providerScope"] = "unknown",
+                            ["reason"] = "disabled-context-registration",
+                            ["runtimeUseProven"] = "false"
+                        };
+                        if (disabledProviders.Count > 0)
+                        {
+                            props["disabledBranchProviders"] = string.Join(',', disabledProviders);
+                        }
+
+                        gaps.Add(new SemanticFactCandidate(
+                            FactTypes.AnalysisGap,
+                            RuleIds.DatabaseEfCoreProviderConfig,
+                            EvidenceTiers.Tier4Unknown,
+                            Evidence(filePath, trivia),
+                            projectPath,
+                            ContractElement: "ConditionalCompilationProviderUnavailable",
+                            Properties: props));
+                    }
+                }
+            }
+
+            // 2. Disabled OnConfiguring override inside an active DbContext class declaration.
+            if (DisabledOnConfiguringRegex().IsMatch(text))
+            {
+                var enclosingType = trivia.Token.Parent?.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().FirstOrDefault();
+                if (enclosingType is not null
+                    && model.GetDeclaredSymbol(enclosingType) is INamedTypeSymbol enclosingSym
+                    && DerivesFromTrustedDbContext(enclosingSym))
+                {
+                    var ctxId = CreateContextSymbolId(enclosingSym);
+                    if (!string.IsNullOrWhiteSpace(ctxId) && reportedDisabled.Add((ctxId, trivia.SpanStart)))
+                    {
+                        var props = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["configurationKind"] = "on-configuring",
+                            ["contextTypeSymbolId"] = ctxId,
+                            ["coverageLabel"] = "reduced-static-efcore-provider",
+                            ["frameworkFamily"] = "ef-core",
+                            ["gapKind"] = "ConditionalCompilationProviderUnavailable",
+                            ["limitations"] = GapLimitations,
+                            ["providerScope"] = "unknown",
+                            ["reason"] = "disabled-on-configuring",
+                            ["runtimeUseProven"] = "false"
+                        };
+                        if (disabledProviders.Count > 0)
+                        {
+                            props["disabledBranchProviders"] = string.Join(',', disabledProviders);
+                        }
+
+                        gaps.Add(new SemanticFactCandidate(
+                            FactTypes.AnalysisGap,
+                            RuleIds.DatabaseEfCoreProviderConfig,
+                            EvidenceTiers.Tier4Unknown,
+                            Evidence(filePath, trivia),
+                            projectPath,
+                            ContractElement: "ConditionalCompilationProviderUnavailable",
+                            Properties: props));
+                    }
+                }
+            }
+        }
+    }
+
+    private static List<string> ExtractDisabledRegistrationContextNames(string disabledText)
+    {
+        var names = new List<string>();
+        foreach (Match match in DisabledGenericContextRegistrationRegex().Matches(disabledText))
+        {
+            var kind = match.Groups["kind"].Value;
+            var argsStart = match.Index + match.Length;
+            var depth = 1;
+            var pos = argsStart;
+            while (pos < disabledText.Length && depth > 0)
+            {
+                if (disabledText[pos] == '<') depth++;
+                else if (disabledText[pos] == '>') depth--;
+                pos++;
+            }
+            if (depth != 0)
+                continue;
+
+            var innerArgs = disabledText[argsStart..(pos - 1)];
+            var splitArgs = SplitTopLevelTypeArguments(innerArgs);
+            if (splitArgs.Count == 0)
+                continue;
+
+            var selected = kind is "AddDbContext" or "AddDbContextPool" && splitArgs.Count >= 2
+                ? splitArgs[1]
+                : splitArgs[0];
+            var trimmed = selected.Trim();
+            if (!string.IsNullOrWhiteSpace(trimmed) && !names.Contains(trimmed, StringComparer.Ordinal))
+            {
+                names.Add(trimmed);
+            }
+        }
+        return names;
+    }
+
+    private static List<string> SplitTopLevelTypeArguments(string text)
+    {
+        var result = new List<string>();
+        var depth = 0;
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (ch == '<') depth++;
+            else if (ch == '>') depth--;
+            else if (ch == ',' && depth == 0)
+            {
+                result.Add(text[start..i].Trim());
+                start = i + 1;
+            }
+        }
+        if (start <= text.Length)
+        {
+            var tail = text[start..].Trim();
+            if (tail.Length > 0)
+                result.Add(tail);
+        }
+        return result;
+    }
+
+    private static List<INamedTypeSymbol> CollectAllDbContextTypes(Compilation compilation)
+    {
+        var results = new List<INamedTypeSymbol>();
+        var visited = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+
+        static void VisitNamespace(INamespaceSymbol ns, List<INamedTypeSymbol> output, HashSet<INamedTypeSymbol> seen)
+        {
+            foreach (var type in ns.GetTypeMembers())
+                VisitType(type, output, seen);
+            foreach (var childNs in ns.GetNamespaceMembers())
+                VisitNamespace(childNs, output, seen);
+        }
+
+        static void VisitType(INamedTypeSymbol type, List<INamedTypeSymbol> output, HashSet<INamedTypeSymbol> seen)
+        {
+            if (seen.Add(type) && DerivesFromTrustedDbContext(type))
+                output.Add(type);
+            foreach (var nested in type.GetTypeMembers())
+                VisitType(nested, output, seen);
+        }
+
+        VisitNamespace(compilation.Assembly.GlobalNamespace, results, visited);
+        foreach (var reference in compilation.References)
+        {
+            if (compilation.GetAssemblyOrModuleSymbol(reference) is not IAssemblySymbol refAsm)
+                continue;
+            var asmName = refAsm.Identity.Name;
+            if (asmName.StartsWith("System.", StringComparison.Ordinal)
+                || asmName is "System" or "mscorlib" or "netstandard"
+                || asmName.StartsWith("Microsoft.", StringComparison.Ordinal))
+            {
+                continue;
+            }
+            VisitNamespace(refAsm.GlobalNamespace, results, visited);
+        }
+        return results;
+    }
+
+    private static HashSet<string> CollectFileNamespaces(SyntaxNode root)
+    {
+        var namespaces = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var u in root.DescendantNodes().OfType<UsingDirectiveSyntax>())
+        {
+            if (u.Name is not null)
+                namespaces.Add(u.Name.ToString());
+        }
+        foreach (var ns in root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>())
+        {
+            namespaces.Add(ns.Name.ToString());
+        }
+        return namespaces;
+    }
+
+    private static IReadOnlyList<INamedTypeSymbol> ResolveDbContextBySyntaxName(
+        string rawTypeName,
+        List<INamedTypeSymbol> compilationDbContexts,
+        HashSet<string> fileNamespaces)
+    {
+        var normalized = rawTypeName.Replace("global::", string.Empty, StringComparison.Ordinal).Trim();
+        var genericIdx = normalized.IndexOf('<');
+        var baseName = genericIdx >= 0 ? normalized[..genericIdx].Trim() : normalized;
+        var simpleName = baseName.Contains('.', StringComparison.Ordinal)
+            ? baseName[(baseName.LastIndexOf('.') + 1)..]
+            : baseName;
+
+        var candidates = new List<INamedTypeSymbol>();
+        foreach (var ctx in compilationDbContexts)
+        {
+            if (baseName.Contains('.', StringComparison.Ordinal))
+            {
+                var full = $"{FrameworkMigrationEvidenceExtractor.GetNamespace(ctx)}.{ctx.Name}".TrimStart('.');
+                if (string.Equals(full, baseName, StringComparison.Ordinal))
+                    candidates.Add(ctx);
+            }
+            else if (string.Equals(ctx.Name, simpleName, StringComparison.Ordinal))
+            {
+                candidates.Add(ctx);
+            }
+        }
+
+        if (candidates.Count <= 1 || baseName.Contains('.', StringComparison.Ordinal))
+            return candidates;
+
+        var inScope = candidates
+            .Where(c => fileNamespaces.Contains(FrameworkMigrationEvidenceExtractor.GetNamespace(c)))
+            .ToList();
+        return inScope.Count > 0 ? inScope : candidates;
+    }
+
+    private static EvidenceSpan Evidence(string filePath, SyntaxTrivia trivia)
+    {
+        var span = trivia.GetLocation().GetLineSpan();
+        return new EvidenceSpan(
+            FileInventory.NormalizeRelativePath(filePath),
+            span.StartLinePosition.Line + 1,
+            Math.Max(span.StartLinePosition.Line + 1, span.EndLinePosition.Line + 1),
+            null,
+            "FrameworkMigrationEvidenceExtractor",
+            ScannerVersions.FrameworkMigrationEvidenceExtractor);
+    }
+
     private static bool HasDisabledMigrationsAssembly(SyntaxNode scopeNode) =>
         scopeNode.DescendantTrivia(descendIntoTrivia: true)
             .Where(t => t.IsKind(SyntaxKind.DisabledTextTrivia))
@@ -4111,6 +4461,12 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
     [GeneratedRegex(@"\b(?<method>UseNpgsql|UseSqlServer|UseSqlite|UseMySql|UseMySQL|UseOracle)\s*(?:<[^>]+>)?\s*\(", RegexOptions.CultureInvariant)]
     private static partial Regex DisabledProviderCallRegex();
+
+    [GeneratedRegex(@"\b(?<kind>AddDbContext|AddDbContextPool|AddDbContextFactory|AddPooledDbContextFactory|ConfigureDbContext|DbContextOptionsBuilder|IDesignTimeDbContextFactory)\s*<", RegexOptions.CultureInvariant)]
+    private static partial Regex DisabledGenericContextRegistrationRegex();
+
+    [GeneratedRegex(@"\boverride\s+void\s+OnConfiguring\s*\(", RegexOptions.CultureInvariant)]
+    private static partial Regex DisabledOnConfiguringRegex();
 
     [GeneratedRegex(@"\bMigrationsAssembly\s*\(", RegexOptions.CultureInvariant)]
     private static partial Regex DisabledMigrationsAssemblyRegex();
