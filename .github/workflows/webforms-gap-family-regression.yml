@@ -5,12 +5,18 @@ on:
     paths: ['src/dotnet/**', 'samples/webforms-pattern-matrix/**', 'samples/http-entry-boundaries/**', '.github/workflows/webforms-gap-family-regression.yml']
   pull_request:
     paths:
-      - 'src/dotnet/TraceMap.Core/WebForms*'
+      - 'global.json'
+      - 'src/dotnet/Directory.Build.props'
+      - 'src/dotnet/TraceMap.sln'
+      - 'src/dotnet/TraceMap.Core/ScanEngine.cs'
+      - 'src/dotnet/TraceMap.Core/CompilationInputSet.cs'
+      - 'src/dotnet/TraceMap.Core/*WebForms*'
       - 'src/dotnet/TraceMap.Core/VisualBasic*'
       - 'src/dotnet/TraceMap.Core/CSharp*'
       - 'src/dotnet/TraceMap.Core/ConfigExtractor.cs'
       - 'src/dotnet/TraceMap.Core/CombinedSurfaceProjection.cs'
       - 'src/dotnet/TraceMap.Core/EndpointRouteNormalizer.cs'
+      - 'src/dotnet/TraceMap.Cli/Program.cs'
       - 'src/dotnet/TraceMap.Cli/WebForms*'
       - 'src/dotnet/TraceMap.Reporting/WebForms*'
       - 'src/dotnet/TraceMap.Reporting/IntegratedMigrationReport.cs'
@@ -27,7 +33,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: webforms-gap-family-regression-${{ github.ref }}
+  group: webforms-gap-family-regression-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   synthetic:

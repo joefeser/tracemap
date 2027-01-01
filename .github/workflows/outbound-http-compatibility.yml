@@ -12,19 +12,26 @@ on:
   pull_request:
     paths:
       - 'samples/outbound-http-coverage/**'
+      - 'global.json'
+      - 'src/dotnet/Directory.Build.props'
+      - 'src/dotnet/TraceMap.sln'
       - 'src/dotnet/TraceMap.EndpointAlignment/**'
+      - 'src/dotnet/TraceMap.Core/ScanEngine.cs'
+      - 'src/dotnet/TraceMap.Core/CompilationInputSet.cs'
       - 'src/dotnet/TraceMap.Core/CSharpSemanticExtractor.cs'
       - 'src/dotnet/TraceMap.Core/CSharpSyntaxExtractor.cs'
       - 'src/dotnet/TraceMap.Core/CSharpIntegrationSyntaxExtractor.cs'
       - 'src/dotnet/TraceMap.Core/VisualBasic*'
       - 'src/dotnet/TraceMap.Core/CombinedSurfaceProjection.cs'
-      - 'src/dotnet/TraceMap.Core/HttpRequestMethodEvidence.cs'
+      - 'src/dotnet/TraceMap.Core/*Http*'
       - 'src/dotnet/TraceMap.Core/EndpointRouteNormalizer.cs'
       - 'src/dotnet/TraceMap.Core/Il*'
       - 'src/dotnet/TraceMap.Core/ManagedMetadata*'
+      - 'src/dotnet/TraceMap.Cli/Program.cs'
       - 'src/dotnet/TraceMap.Reporting/GroupedCompiledPath*'
       - 'src/dotnet/TraceMap.Reporting/CombinedDependencyPaths*'
       - 'src/dotnet/TraceMap.Reporting/IntegratedMigrationReport.cs'
+      - 'src/dotnet/TraceMap.Reporting/MarkdownReportWriter.cs'
       - 'src/dotnet/tests/TraceMap.Tests/*Http*'
       - 'scripts/validation/*http*'
       - 'scripts/diagnostics/InspectHttpFramework/**'
@@ -34,7 +41,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: outbound-http-compatibility-${{ github.ref }}
+  group: outbound-http-compatibility-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build-and-static-scan:

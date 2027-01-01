@@ -102,6 +102,14 @@ FAMILIES: dict[str, tuple[str, tuple[str, ...]]] = {
 CROSS_ADAPTER_PREFIXES: tuple[str, ...] = (
     "src/dotnet/TraceMap.Combine/",
     "src/dotnet/TraceMap.Storage/",
+    "src/dotnet/TraceMap.Cli/Program.cs",
+    "src/dotnet/TraceMap.Cli/TraceMap.Cli.csproj",
+    "src/dotnet/TraceMap.Reporting/CombinedDependencyReport.cs",
+    "src/dotnet/TraceMap.Reporting/CombinedReportHelpers.cs",
+    "src/dotnet/TraceMap.Reporting/TraceMap.Reporting.csproj",
+    "samples/sql-shape-fixtures/",
+    "samples/contract-deltas/",
+    "samples/modern-sample/",
     "rules/",
     "scripts/validate-adapter-artifacts.py",
     "scripts/test_validate_adapter_artifacts.py",
@@ -201,9 +209,13 @@ def select_adapters(changed_paths: list[str], event: str) -> AdapterSelection:
         name: any(path.startswith(triggers) for path in paths)
         for name, triggers in ADAPTER_TRIGGERS.items()
     }
-    all_four = all(flags.values())
-    reason = "all adapters touched" if all_four else "scoped to touched non-.NET adapter paths"
-    return AdapterSelection(flags["typescript"], flags["python"], flags["jvm"], flags["swift"], all_four, reason)
+    touched = sum(1 for enabled in flags.values() if enabled)
+    if touched >= 2:
+        return AdapterSelection(True, True, True, True, True, f"{touched} non-.NET adapters touched; running every adapter and combine")
+    return AdapterSelection(
+        flags["typescript"], flags["python"], flags["jvm"], flags["swift"], False,
+        "scoped to touched non-.NET adapter paths",
+    )
 
 
 @dataclass(frozen=True)

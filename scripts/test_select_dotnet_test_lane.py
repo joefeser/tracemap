@@ -399,6 +399,11 @@ class AdapterSelectionTests(unittest.TestCase):
         for path in [
             "src/dotnet/TraceMap.Combine/Combiner.cs",
             "src/dotnet/TraceMap.Storage/SqliteIndexWriter.cs",
+            "src/dotnet/TraceMap.Cli/Program.cs",
+            "src/dotnet/TraceMap.Reporting/CombinedDependencyReport.cs",
+            "samples/sql-shape-fixtures/sql-shape-v1.json",
+            "samples/contract-deltas/typescript-modern.status.json",
+            "samples/modern-sample/Program.cs",
             "rules/rule-catalog.yml",
             "scripts/validate-adapter-artifacts.py",
             ".github/workflows/adapter-validation.yml",
@@ -406,6 +411,14 @@ class AdapterSelectionTests(unittest.TestCase):
             selected = MODULE.select_adapters([path], PR)
             self.assertEqual((True, True, True, True, True),
                              (selected.typescript, selected.python, selected.jvm, selected.swift, selected.combine), path)
+
+    def test_multi_adapter_pr_triggers_every_adapter_and_combine(self) -> None:
+        selected = MODULE.select_adapters(
+            ["src/typescript/src/index.ts", "src/python/tracemap_py/cli.py"],
+            PR,
+        )
+        self.assertEqual((True, True, True, True, True),
+                         (selected.typescript, selected.python, selected.jvm, selected.swift, selected.combine))
 
 
 if __name__ == "__main__":

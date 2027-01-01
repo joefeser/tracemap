@@ -289,7 +289,9 @@ class AcceptanceReconstructionTests(unittest.TestCase):
         import sys
         dnn_dir = str(A.ROOT / 'scripts/dnn-sql-validation')
         with patch.object(sys, 'path', [dnn_dir, *sys.path]):
-            native_cli = A.load('native_cli_test', A.ROOT / 'scripts/dnn-sql-validation/native_compatibility.py')
+            cli_spec = importlib.util.spec_from_file_location('native_cli_test', A.ROOT / 'scripts/dnn-sql-validation/native_compatibility.py')
+            native_cli = importlib.util.module_from_spec(cli_spec)
+            cli_spec.loader.exec_module(native_cli)
         self.assertIsNone(native_cli.parse_gates(None))
         self.assertEqual(native_cli.parse_gates('parameter, reader'), ('parameter', 'reader'))
         for bad_raw in ('', ' , ', 'bogus', 'parameter,parameter'):

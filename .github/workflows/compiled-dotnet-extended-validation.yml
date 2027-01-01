@@ -17,8 +17,10 @@ on:
   pull_request:
     paths:
       - ".github/workflows/compiled-dotnet-extended-validation.yml"
+      - "global.json"
       - "src/dotnet/TraceMap.sln"
       - "src/dotnet/Directory.Build.props"
+      - "src/dotnet/TraceMap.Core/ScanEngine.cs"
       - "src/dotnet/TraceMap.Core/Il*"
       - "src/dotnet/TraceMap.Core/*Metadata*"
       - "src/dotnet/TraceMap.Core/*Pdb*"
@@ -39,7 +41,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: compiled-dotnet-extended-validation-${{ github.ref }}
+  group: compiled-dotnet-extended-validation-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

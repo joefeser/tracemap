@@ -82,8 +82,9 @@ class SqlOracleGuards(unittest.TestCase):
         self.assertIn("'src/dotnet/**'",push_section)
         for path in ['samples/sql-database-matrix/**','scripts/diagnostics/SqlReferenceMatrix/**','scripts/validation/*sql*','scripts/validate-adapter-artifacts.py','scripts/test_validate_adapter_artifacts.py','rules/**','prompts/plan-backend-api-extraction.md']:
             self.assertEqual(2,text.count("'"+path+"'"),path)
-        for path in ['src/dotnet/TraceMap.Core/*Sql*','src/dotnet/TraceMap.Core/*Database*','src/dotnet/TraceMap.Core/CSharpSemanticExtractor.cs','src/dotnet/TraceMap.Core/VisualBasic*','src/dotnet/TraceMap.Reporting/*Sql*','src/dotnet/TraceMap.Reporting/GroupedCompiledPath*','src/dotnet/TraceMap.Reporting/MarkdownReportWriter.cs']:
+        for path in ['src/dotnet/Directory.Build.props','src/dotnet/TraceMap.Core/ScanEngine.cs','src/dotnet/TraceMap.Core/CompilationInputSet.cs','src/dotnet/TraceMap.Core/*Sql*','src/dotnet/TraceMap.Core/*Database*','src/dotnet/TraceMap.Core/CSharpSemanticExtractor.cs','src/dotnet/TraceMap.Core/VisualBasic*','src/dotnet/TraceMap.Core/*WebForms*','src/dotnet/TraceMap.Cli/Program.cs','src/dotnet/TraceMap.Reporting/*Sql*','src/dotnet/TraceMap.Reporting/GroupedCompiledPath*','src/dotnet/TraceMap.Reporting/MarkdownReportWriter.cs']:
             self.assertIn("'"+path+"'",pr_section)
+        self.assertIn("group: sql-database-compatibility-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",text)
         self.assertIn('windows-latest',text)
         self.assertIn('test_sql_matrix_expectations.py',text)
         self.assertIn('branches: [dev, main]',text)

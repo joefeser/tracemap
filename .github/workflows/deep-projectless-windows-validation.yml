@@ -35,12 +35,18 @@ on:
       - samples/messy-dotnet-workspace/vb-lazy-logging-provider/**
       - samples/messy-dotnet-workspace/vb-deep-projectless/**
       - samples/messy-dotnet-workspace/vb-publish-crossdll-framework/**
-      - src/dotnet/TraceMap.Core/WebForms*
+      - global.json
+      - src/dotnet/Directory.Build.props
+      - src/dotnet/TraceMap.sln
+      - src/dotnet/TraceMap.Core/ScanEngine.cs
+      - src/dotnet/TraceMap.Core/CompilationInputSet.cs
+      - src/dotnet/TraceMap.Core/*WebForms*
       - src/dotnet/TraceMap.Core/VisualBasic*
       - src/dotnet/TraceMap.Core/CSharpSemanticExtractor.cs
       - src/dotnet/TraceMap.Core/CSharpSyntaxExtractor.cs
       - src/dotnet/TraceMap.Core/CombinedSurfaceProjection.cs
       - src/dotnet/TraceMap.Core/ConfigExtractor.cs
+      - src/dotnet/TraceMap.Cli/Program.cs
       - src/dotnet/TraceMap.Cli/WebForms*
       - src/dotnet/TraceMap.Cli/WorkspaceCommand*
       - src/dotnet/TraceMap.Reporting/WebForms*
@@ -54,7 +60,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deep-projectless-windows-validation-${{ github.ref }}
+  group: deep-projectless-windows-validation-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

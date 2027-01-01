@@ -5,10 +5,15 @@ on:
     paths: ['src/dotnet/**', 'samples/**', 'scripts/prepare-vb-compilation-context.py', 'scripts/validation/test_vb_context_preparation.py', '.github/workflows/vb-compilation-context-matrix.yml']
   pull_request:
     paths:
+      - 'global.json'
+      - 'src/dotnet/Directory.Build.props'
+      - 'src/dotnet/TraceMap.sln'
+      - 'src/dotnet/TraceMap.Core/ScanEngine.cs'
       - 'src/dotnet/TraceMap.Core/VisualBasic*'
-      - 'src/dotnet/TraceMap.Core/WebForms*'
+      - 'src/dotnet/TraceMap.Core/*WebForms*'
       - 'src/dotnet/TraceMap.Core/CompilationInputSet.cs'
       - 'src/dotnet/TraceMap.Core/CSharpProjectSnapshot.cs'
+      - 'src/dotnet/TraceMap.Cli/Program.cs'
       - 'src/dotnet/TraceMap.Cli/WebForms*'
       - 'src/dotnet/TraceMap.Cli/WorkspaceCommand*'
       - 'src/dotnet/TraceMap.Reporting/WebForms*'
@@ -28,7 +33,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: vb-compilation-context-matrix-${{ github.ref }}
+  group: vb-compilation-context-matrix-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   context:

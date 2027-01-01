@@ -33,6 +33,7 @@ on:
       - "scripts/tests/Test-FocusedWebFormsOutputSafety.ps1"
       - "scripts/Invoke-FocusedWebFormsPipeline.ps1"
       - "scripts/webforms-review/FocusedWebFormsPipelineConfig.ps1"
+      - "global.json"
       - "src/dotnet/TraceMap.sln"
       - "src/dotnet/Directory.Build.props"
       - "src/dotnet/TraceMap.Cli/**"
@@ -41,7 +42,7 @@ on:
       - "src/dotnet/TraceMap.Core/*Metadata*"
       - "src/dotnet/TraceMap.Core/*Pdb*"
       - "src/dotnet/TraceMap.Core/Compiled*"
-      - "src/dotnet/TraceMap.Core/WebForms*"
+      - "src/dotnet/TraceMap.Core/*WebForms*"
       - "src/dotnet/TraceMap.Core/Scan*"
       - "src/dotnet/TraceMap.Core/FileInventory.cs"
       - "src/dotnet/TraceMap.Reporting/Compiled*"
@@ -68,7 +69,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: local-distribution-validation-${{ github.ref }}
+  group: local-distribution-validation-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

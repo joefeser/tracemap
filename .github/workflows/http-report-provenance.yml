@@ -4,12 +4,16 @@ on:
     paths:
       - 'scripts/verify-http-report-provenance.py'
       - 'scripts/validation/test_http_report_provenance.py'
+      - 'global.json'
+      - 'src/dotnet/Directory.Build.props'
+      - 'src/dotnet/TraceMap.sln'
+      - 'src/dotnet/TraceMap.Core/ScanEngine.cs'
+      - 'src/dotnet/TraceMap.Core/*Http*'
       - 'src/dotnet/TraceMap.Reporting/GroupedCompiledPath*'
       - 'src/dotnet/TraceMap.Reporting/CanonicalJsonDigest.cs'
       - 'src/dotnet/TraceMap.Reporting/CombinedDependencyPaths*'
       - 'src/dotnet/TraceMap.Cli/Program.cs'
       - 'src/dotnet/TraceMap.Cli/WorkspaceCommand*'
-      - 'src/dotnet/TraceMap.Core/HttpRequestMethodEvidence.cs'
       - 'src/dotnet/tests/TraceMap.Tests/HttpReportProvenanceInteropTests.cs'
       - '.github/workflows/http-report-provenance.yml'
   push:
@@ -19,7 +23,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: http-report-provenance-${{ github.ref }}
+  group: http-report-provenance-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   synthetic:
