@@ -6439,6 +6439,41 @@ rules:
       - Environment base URL values are not stored raw; only hash evidence and cleartext relative path suffixes such as /api are stored for matching.
       - Variables, helper functions, destructured methods, indirect receivers, and complex URL expressions are marked dynamic and require review.
 
+  - id: typescript.database.declarative-settings.v1
+    name: TypeScript secret-safe declarative database settings
+    description: Extracts exact allowlisted non-secret database provider and dialect tokens from static Prisma schema datasource blocks and non-executed static Drizzle config ASTs (drizzle.config.{ts,js,mjs,cjs}) scoped to the owning package/module.
+    evidenceTier: Tier2Structural or Tier3SyntaxOrTextual
+    emits:
+      - DatabaseSettingDeclared
+    limitations:
+      - Only exact allowlisted non-secret tokens are admitted (Prisma datasource.provider: postgresql, postgres, mysql, sqlite, sqlserver, cockroachdb, mongodb; Drizzle dialect: postgresql, mysql, sqlite, turso, singlestore, gel).
+      - Connection strings, URLs, URL prefixes/schemes, dbCredentials, credentials, hosts, ports, environment variable values, and secret-derived digests are never inspected, stored, logged, or hashed.
+      - JavaScript and TypeScript Drizzle configuration files are parsed strictly as bounded static ASTs and are never executed or imported.
+      - Declarative database settings carry runtimeUseProven=false, useProven=false, and parserSwitchAllowed=false; they never prove runtime provider selection, deployment configuration, or database connectivity.
+      - Dynamic expressions, executable config exports, unsupported tokens, parse diagnostics, multiple datasources, and cross-source conflicts emit typescript.database.declarative-settings.gap.v1 at Tier4Unknown and never silently pick a winner.
+
+  - id: typescript.database.sql-resource.v1
+    name: TypeScript neutral standalone SQL resource attribution
+    description: Emits neutral standalone .sql resource attribution facts scoped strictly to explicitly linked packages (sql-ownership/v1 manifests/sidecars or static Drizzle out paths), combining layered explicit intent, module-local declarative settings, and package-local runtime npm driver hints without cross-package bleed.
+    evidenceTier: Tier2Structural, Tier3SyntaxOrTextual, or Tier4Unknown
+    emits:
+      - SqlResourceDeclared
+    limitations:
+      - Unmapped standalone .sql files (including files inside a package directory without an explicit sql-ownership/v1 or static Drizzle out link) remain neutral and unowned at Tier4Unknown with no configured provider candidate.
+      - Sibling packages and non-runtime npm dependency sections (devDependencies, peerDependencies, optionalDependencies, lockfile entries) never bleed across modules or establish production provider hints.
+      - Explicit conflicts between declarative settings, multiple datasources, or package-local runtime dependencies fail closed to Tier4Unknown.
+      - Neutral standalone SQL resource attribution does not read raw SQL comments or bodies into facts, does not add dedicated SQLite/MySQL/Oracle/T-SQL DDL parsing (#1021), and never proves runtime selection or SQL execution.
+
+  - id: typescript.database.declarative-settings.gap.v1
+    name: TypeScript declarative database settings and SQL resource gap
+    description: Records dynamic expressions, executable configs, unsupported tokens, missing or duplicate providers, multiple datasources, cross-source or dependency conflicts, parse/size failures, invalid ownership mappings, competing ownership, and unowned standalone SQL resources.
+    evidenceTier: Tier4Unknown
+    emits:
+      - AnalysisGap
+    limitations:
+      - Gap rows record categorical classifications, configuration keys, module/package scope, and bounded spans only; rejected tokens, raw expressions, connection strings, URLs, credentials, environment values, and secret-derived digests are never emitted or hashed.
+      - Extraction failures and unresolved conflicts reduce manifest coverage and keep unresolved settings unknown rather than guessing or falling through.
+
   - id: csharp.syntax.aspnetroute.v1
     name: C# ASP.NET syntax route fallback
     description: Extracts ASP.NET controller attribute route bindings from C# syntax and normalizes route templates without requiring framework references.
