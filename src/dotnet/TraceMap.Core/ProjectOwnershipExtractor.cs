@@ -1835,8 +1835,12 @@ public static partial class ProjectOwnershipExtractor
                         byPath[targetFile] = list = [];
                     list.Add(rec);
                 }
-                else if (eligibility == "guarded" && operation == "Include" && targetFile is not null)
+                else if (eligibility == "guarded" && operation == "Include" && targetFile is not null
+                         && !element.Ancestors().Any(a => a.Name.LocalName == "Target"))
                 {
+                    // Track only evaluation-phase guarded Includes as cancellable by a later
+                    // unconditional evaluation-phase Remove; <Target>-scoped Includes execute
+                    // after evaluation-phase Removes and must retain competing-owner blocking.
                     if (!guardedIncludes.TryGetValue(itemType, out var byPath))
                         guardedIncludes[itemType] = byPath = new Dictionary<string, List<FileMembershipRecord>>(StringComparer.OrdinalIgnoreCase);
                     if (!byPath.TryGetValue(targetFile, out var list))
@@ -1933,7 +1937,7 @@ public static partial class ProjectOwnershipExtractor
                 var name = ancestor.Name.LocalName;
                 if (ancestor.Attribute("Condition") is { } condition)
                 {
-                    var label = name is "Project" or "ItemGroup" or "PropertyGroup" or "Import" or "ImportGroup" or "When"
+                    var label = name is "Project" or "ItemGroup" or "PropertyGroup" or "Import" or "ImportGroup" or "When" or "Target"
                         ? name
                         : ancestor == element ? name : "Other";
                     parts.Add(label + (condition.Value.Contains("$(TargetFramework)", StringComparison.OrdinalIgnoreCase) ? ":tfm" : ":condition"));
