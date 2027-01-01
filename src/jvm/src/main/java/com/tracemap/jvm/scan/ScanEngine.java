@@ -425,6 +425,12 @@ public final class ScanEngine {
             if (fact.properties().containsKey("occurrenceId")) {
                 key += "|" + fact.evidenceTier() + "|" + fact.properties().get("occurrenceId");
             }
+            if (fact.properties().containsKey("declarationRole") || fact.properties().containsKey("declarationOrdinal")) {
+                key += "|" + fact.properties().getOrDefault("declarationRole", "")
+                    + "|" + fact.properties().getOrDefault("sectionPath", "")
+                    + "|" + fact.properties().getOrDefault("profileId", "")
+                    + "|" + fact.properties().getOrDefault("declarationOrdinal", "");
+            }
             CodeFact existing = bySite.get(key);
             if (existing == null || tierRank(fact.evidenceTier()) < tierRank(existing.evidenceTier())) {
                 bySite.put(key, fact);
