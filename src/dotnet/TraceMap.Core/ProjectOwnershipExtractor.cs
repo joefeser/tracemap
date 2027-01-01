@@ -195,7 +195,7 @@ public static partial class ProjectOwnershipExtractor
                     manifest,
                     FactTypes.ProjectReferenceDeclared,
                     RuleIds.ProjectReference,
-                    pref.Status == "resolved-in-repo" && string.IsNullOrEmpty(pref.Guards) && pref.Operation == "Include" && !pref.Removed
+                    pref.Status == "resolved-in-repo" && string.IsNullOrEmpty(pref.Guards) && pref.Operation == "Include" && !pref.Removed && !pref.GuardedByRemoval
                         ? EvidenceTiers.Tier2Structural
                         : EvidenceTiers.Tier4Unknown,
                     Span(pref.OriginPath, pref.StartLine, pref.EndLine),
@@ -204,7 +204,7 @@ public static partial class ProjectOwnershipExtractor
                     targetSymbol: pref.TargetProjectPath ?? $"ref-hash:{pref.IncludeHash}",
                     properties: props));
 
-                if (pref.Status == "resolved-in-repo" && !string.IsNullOrWhiteSpace(pref.TargetProjectPath) && pref.Operation == "Include" && !pref.Removed)
+                if (pref.Status == "resolved-in-repo" && !string.IsNullOrWhiteSpace(pref.TargetProjectPath) && pref.Operation == "Include" && !pref.Removed && !pref.GuardedByRemoval)
                 {
                     resolvedProjectRefs.Add((project.RelativePath, pref.TargetProjectPath!));
                 }
@@ -1277,6 +1277,7 @@ public static partial class ProjectOwnershipExtractor
         public string Guards { get; } = guards;
         public string? PrivateAssets { get; } = privateAssets;
         public bool Removed { get; set; }
+        public bool GuardedByRemoval { get; set; }
     }
 
     private sealed class FileMembershipRecord(
@@ -1339,7 +1340,9 @@ public static partial class ProjectOwnershipExtractor
         bool repoHasSqlFiles)
     {
         private readonly HashSet<string> visited = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, List<FileMembershipRecord>> activeIncludes = new(StringComparer.OrdinalIgnoreCase);
+        // Keyed by MSBuild itemType (OrdinalIgnoreCase) -> resolved targetFile (OrdinalIgnoreCase)
+        // because MSBuild Remove operates strictly on items of the matching item type.
+        private readonly Dictionary<string, Dictionary<string, List<FileMembershipRecord>>> activeIncludes = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<ProjectReferenceRecord>> activeRefs = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> observedDspFamilies = new(StringComparer.Ordinal);
         private bool dspConditional;
@@ -1595,7 +1598,9 @@ public static partial class ProjectOwnershipExtractor
                 var includeHash = FactFactory.Hash(raw, 32);
                 string status;
                 string? targetProject = null;
-                if (TryResolveRelativeUnderRoot(root, currentPath, raw, out var resolved, out status))
+                // MSBuild resolves item paths relative to the owning project file (MSBuildProjectDirectory),
+                // while retaining currentPath for evidence provenance.
+                if (TryResolveRelativeUnderRoot(root, project.RelativePath, raw, out var resolved, out status))
                 {
                     if (projectSetExact.Contains(resolved!))
                     {
@@ -1624,11 +1629,25 @@ public static partial class ProjectOwnershipExtractor
                         activeRefs[targetProject] = list = [];
                     list.Add(rec);
                 }
-                else if (operation == "Remove" && string.IsNullOrEmpty(guards) && targetProject is not null)
+                else if (operation == "Remove")
                 {
-                    if (activeRefs.Remove(targetProject, out var list))
+                    if (targetProject is not null && activeRefs.TryGetValue(targetProject, out var list))
                     {
-                        foreach (var prior in list) prior.Removed = true;
+                        if (string.IsNullOrEmpty(guards))
+                        {
+                            foreach (var prior in list) prior.Removed = true;
+                            activeRefs.Remove(targetProject);
+                        }
+                        else
+                        {
+                            foreach (var prior in list) prior.GuardedByRemoval = true;
+                        }
+                    }
+                    else if (targetProject is null && status is "wildcard-unexpanded" or "unresolved-expression")
+                    {
+                        foreach (var prior in activeRefs.Values.SelectMany(l => l))
+                            prior.GuardedByRemoval = true;
+                        activeRefs.Clear();
                     }
                 }
             }
@@ -1648,14 +1667,11 @@ public static partial class ProjectOwnershipExtractor
 
             foreach (var raw in entries)
             {
-                if (!ShouldRecordMembershipItem(itemType, raw, rawLink, rawExclude, currentPath))
-                    continue;
-
-                if (++totalItems > MaxItemsPerProject) return;
-                var includeHash = FactFactory.Hash(raw, 32);
+                // MSBuild resolves item paths relative to the owning project file (MSBuildProjectDirectory),
+                // while retaining currentPath for evidence provenance.
                 string? targetFile = null;
                 string pathStatus;
-                if (TryResolveRelativeUnderRoot(root, currentPath, raw, out var resolved, out pathStatus))
+                if (TryResolveRelativeUnderRoot(root, project.RelativePath, raw, out var resolved, out pathStatus))
                 {
                     if (sqlSetExact.Contains(resolved!))
                     {
@@ -1672,6 +1688,20 @@ public static partial class ProjectOwnershipExtractor
                         pathStatus = "missing-in-repo";
                     }
                 }
+
+                // Process wildcard/expression or literal removals affecting active includes of this
+                // item type BEFORE applying the SQL-path filter (e.g. <Content Remove="Migrations/**/*" />).
+                var hasActiveForType = activeIncludes.TryGetValue(itemType, out var activeForType) && activeForType.Count > 0;
+                var affectsActiveRemoval = operation == "Remove" && hasActiveForType
+                    && (targetFile is not null
+                        ? activeForType!.ContainsKey(targetFile)
+                        : pathStatus is "wildcard-unexpanded" or "unresolved-expression");
+
+                if (!affectsActiveRemoval && !ShouldRecordMembershipItem(itemType, raw, rawLink, rawExclude, targetFile))
+                    continue;
+
+                if (++totalItems > MaxItemsPerProject) return;
+                var includeHash = FactFactory.Hash(raw, 32);
 
                 var isUnderProjectDir = targetFile is not null
                     && IsSameOrAncestorDirectory(projectDir, NormalizeDirectory(targetFile));
@@ -1697,7 +1727,7 @@ public static partial class ProjectOwnershipExtractor
                 }
 
                 var hasExclude = !string.IsNullOrWhiteSpace(rawExclude);
-                var excludeStatus = EvaluateExclude(currentPath, rawExclude, targetFile);
+                var excludeStatus = EvaluateExclude(rawExclude, targetFile);
                 var excluded = excludeStatus is "literal-matched" or "wildcard-or-expression";
 
                 var membershipKind = (projectKind, itemType.ToLowerInvariant(), isLinked) switch
@@ -1739,32 +1769,35 @@ public static partial class ProjectOwnershipExtractor
 
                 if (eligibility == "included" && targetFile is not null)
                 {
-                    if (!activeIncludes.TryGetValue(targetFile, out var list))
-                        activeIncludes[targetFile] = list = [];
+                    if (!activeIncludes.TryGetValue(itemType, out var byPath))
+                        activeIncludes[itemType] = byPath = new Dictionary<string, List<FileMembershipRecord>>(StringComparer.OrdinalIgnoreCase);
+                    if (!byPath.TryGetValue(targetFile, out var list))
+                        byPath[targetFile] = list = [];
                     list.Add(rec);
                 }
-                else if (operation == "Remove")
+                else if (operation == "Remove" && activeIncludes.TryGetValue(itemType, out var byPath))
                 {
-                    if (targetFile is not null && activeIncludes.TryGetValue(targetFile, out var list))
+                    if (targetFile is not null && byPath.TryGetValue(targetFile, out var list))
                     {
                         var newStatus = string.IsNullOrEmpty(guards) ? "removed-by-subsequent-item" : "guarded";
                         foreach (var prior in list) prior.Eligibility = newStatus;
-                        if (string.IsNullOrEmpty(guards)) activeIncludes.Remove(targetFile);
+                        if (string.IsNullOrEmpty(guards)) byPath.Remove(targetFile);
                     }
-                    else if (targetFile is null)
+                    else if (targetFile is null && pathStatus is "wildcard-unexpanded" or "unresolved-expression")
                     {
-                        // Wildcard or expression Remove makes all prior active includes uncertain.
-                        foreach (var prior in activeIncludes.Values.SelectMany(l => l))
+                        // Wildcard or expression Remove makes all prior active includes of THIS item type uncertain.
+                        foreach (var prior in byPath.Values.SelectMany(l => l))
                             prior.Eligibility = "guarded";
-                        activeIncludes.Clear();
+                        byPath.Clear();
                     }
                 }
             }
         }
 
-        private bool ShouldRecordMembershipItem(string itemType, string raw, string? rawLink, string? rawExclude, string currentPath)
+        private bool ShouldRecordMembershipItem(string itemType, string raw, string? rawLink, string? rawExclude, string? resolvedSqlTarget)
         {
             if (projectKind == "sqlproj") return true;
+            if (resolvedSqlTarget is not null) return true;
             if (raw.EndsWith(".sql", StringComparison.OrdinalIgnoreCase)
                 || raw.Contains(".sql", StringComparison.OrdinalIgnoreCase)
                 || (rawLink is not null && rawLink.EndsWith(".sql", StringComparison.OrdinalIgnoreCase))
@@ -1776,21 +1809,16 @@ public static partial class ProjectOwnershipExtractor
                 || itemType.Equals("PostDeploy", StringComparison.OrdinalIgnoreCase))
                 return true;
 
-            if (repoHasSqlFiles
-                && TryResolveRelativeUnderRoot(root, currentPath, raw, out var resolved, out _)
-                && (sqlSetExact.Contains(resolved!) || sqlSetFolded.ContainsKey(resolved!)))
-                return true;
-
             return false;
         }
 
-        private string? EvaluateExclude(string currentPath, string? rawExclude, string? targetFile)
+        private string? EvaluateExclude(string? rawExclude, string? targetFile)
         {
             if (string.IsNullOrWhiteSpace(rawExclude)) return null;
             var parts = rawExclude.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             foreach (var part in parts)
             {
-                if (!TryResolveRelativeUnderRoot(root, currentPath, part, out var resolved, out _))
+                if (!TryResolveRelativeUnderRoot(root, project.RelativePath, part, out var resolved, out _))
                     return "wildcard-or-expression";
                 if (targetFile is not null && string.Equals(resolved, targetFile, StringComparison.OrdinalIgnoreCase))
                     return "literal-matched";

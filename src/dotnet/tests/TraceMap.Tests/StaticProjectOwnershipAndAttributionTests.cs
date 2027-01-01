@@ -997,6 +997,132 @@ public sealed class StaticProjectOwnershipAndAttributionTests
         Assert.Contains("startup-project", own.Properties["candidateReasons"]);
     }
 
+    [Fact]
+    public void Imported_props_items_resolve_relative_to_owning_project_while_keeping_imported_file_provenance()
+    {
+        using var repo = new TempDirectory();
+        using var output = new TempDirectory();
+        Write(repo.Path, "build/Common.props", """
+            <Project>
+              <ItemGroup>
+                <ProjectReference Include="..\Shared\Shared.csproj" />
+                <Content Include="Scripts/init.sql" />
+                <Content Include="Scripts/excluded.sql" Exclude="Scripts/excluded.sql" />
+              </ItemGroup>
+            </Project>
+            """);
+        Write(repo.Path, "App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+              <Import Project="../build/Common.props" />
+              <ItemGroup>
+                <PackageReference Include="Npgsql" Version="9.0.3" />
+              </ItemGroup>
+            </Project>
+            """);
+        Write(repo.Path, "Shared/Shared.csproj", Project(string.Empty));
+        Write(repo.Path, "App/Scripts/init.sql", PortableDdl);
+        Write(repo.Path, "App/Scripts/excluded.sql", PortableDdl);
+        // Decoy file under build/Scripts must NOT be falsely owned by App/App.csproj!
+        Write(repo.Path, "build/Scripts/init.sql", PortableDdl);
+
+        var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+
+        // App/Scripts/init.sql IS owned by App/App.csproj, with evidence provenance on build/Common.props!
+        var appOwn = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlFileOwnershipResolved
+            && f.Evidence.FilePath == "App/Scripts/init.sql");
+        Assert.Equal("owned", appOwn.Properties["ownershipStatus"]);
+        Assert.Equal("App/App.csproj", appOwn.Properties["ownerProject"]);
+        var membership = Assert.Single(scan.Facts, f => f.FactType == FactTypes.ProjectFileMembershipDeclared
+            && f.Properties.GetValueOrDefault("targetFilePath") == "App/Scripts/init.sql");
+        Assert.Equal("build/Common.props", membership.Evidence.FilePath);
+        Assert.Equal("App/App.csproj", membership.ProjectPath);
+
+        // Decoy build/Scripts/init.sql stays unowned with no provider hint!
+        var buildDecoyOwn = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlFileOwnershipResolved
+            && f.Evidence.FilePath == "build/Scripts/init.sql");
+        Assert.Equal("unowned", buildDecoyOwn.Properties["ownershipStatus"]);
+        var buildDecoyAttr = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlProviderAttributionResolved
+            && f.Evidence.FilePath == "build/Scripts/init.sql");
+        Assert.Equal("unknown", buildDecoyAttr.Properties["dependencyHintFamily"]);
+
+        // Excluded item in Common.props resolves against App/App.csproj and is excluded!
+        var excludedOwn = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlFileOwnershipResolved
+            && f.Evidence.FilePath == "App/Scripts/excluded.sql");
+        Assert.Equal("unowned", excludedOwn.Properties["ownershipStatus"]);
+
+        // Imported ProjectReference resolves relative to App/App.csproj -> Shared/Shared.csproj, with provenance build/Common.props!
+        var pref = Assert.Single(scan.Facts, f => f.FactType == FactTypes.ProjectReferenceDeclared
+            && f.ProjectPath == "App/App.csproj");
+        Assert.Equal("resolved-in-repo", pref.Properties["referenceStatus"]);
+        Assert.Equal("Shared/Shared.csproj", pref.Properties["targetProjectPath"]);
+        Assert.Equal("build/Common.props", pref.Evidence.FilePath);
+    }
+
+    [Fact]
+    public void Wildcard_and_typed_removals_invalidate_matching_item_types_without_cancelling_other_item_types()
+    {
+        using var repo = new TempDirectory();
+        using var output = new TempDirectory();
+        Write(repo.Path, "Orders.Api/Orders.Api.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Npgsql" Version="9.0.3" />
+                <ProjectReference Include="..\Data\Data.csproj" />
+                <ProjectReference Remove="*" />
+                <Content Include="Migrations/001_wildcard_removed.sql" />
+                <Content Remove="Migrations/**/*" />
+                <Content Include="Migrations/002_expr_removed.sql" />
+                <Content Remove="$(RemovedItems)" />
+                <EmbeddedResource Include="Migrations/004_resource_wildcard_removed.sql" />
+                <EmbeddedResource Remove="Migrations/**/*" />
+                <EmbeddedResource Include="Migrations/003_surviving_resource.sql" />
+                <None Remove="Migrations/003_surviving_resource.sql" />
+                <Content Remove="Migrations/**/*" />
+              </ItemGroup>
+            </Project>
+            """);
+        Write(repo.Path, "Data/Data.csproj", Project(string.Empty));
+        Write(repo.Path, "Orders.Api/Migrations/001_wildcard_removed.sql", PortableDdl);
+        Write(repo.Path, "Orders.Api/Migrations/002_expr_removed.sql", PortableDdl);
+        Write(repo.Path, "Orders.Api/Migrations/003_surviving_resource.sql", PortableDdl);
+        Write(repo.Path, "Orders.Api/Migrations/004_resource_wildcard_removed.sql", PortableDdl);
+
+        var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+
+        // 001 and 002: Content Remove with wildcard / expression (no ".sql" substring) invalidates Content Includes -> unowned!
+        foreach (var removed in new[]
+                 {
+                     "Orders.Api/Migrations/001_wildcard_removed.sql",
+                     "Orders.Api/Migrations/002_expr_removed.sql",
+                     "Orders.Api/Migrations/004_resource_wildcard_removed.sql"
+                 })
+        {
+            var own = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlFileOwnershipResolved && f.Evidence.FilePath == removed);
+            Assert.Equal("unowned", own.Properties["ownershipStatus"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, own.EvidenceTier);
+            var attr = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlProviderAttributionResolved && f.Evidence.FilePath == removed);
+            Assert.Equal("unknown", attr.Properties["dependencyHintFamily"]);
+        }
+
+        // 003: None Remove and Content Remove MUST NOT cancel EmbeddedResource Include -> stays owned with scoped hint!
+        var survivingOwn = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlFileOwnershipResolved
+            && f.Evidence.FilePath == "Orders.Api/Migrations/003_surviving_resource.sql");
+        Assert.Equal("owned", survivingOwn.Properties["ownershipStatus"]);
+        Assert.Equal("module-local-resource", survivingOwn.Properties["ownershipBasis"]);
+        Assert.Equal("Orders.Api/Orders.Api.csproj", survivingOwn.Properties["ownerProject"]);
+        var survivingAttr = Assert.Single(scan.Facts, f => f.FactType == FactTypes.SqlProviderAttributionResolved
+            && f.Evidence.FilePath == "Orders.Api/Migrations/003_surviving_resource.sql");
+        Assert.Equal("postgresql", survivingAttr.Properties["dependencyHintFamily"]);
+        Assert.Equal("false", survivingAttr.Properties["useProven"]);
+
+        // ProjectReference Include followed by wildcard ProjectReference Remove drops from Tier2Structural to Tier4Unknown!
+        var pref = Assert.Single(scan.Facts, f => f.FactType == FactTypes.ProjectReferenceDeclared
+            && f.Properties["referenceOperation"] == "Include");
+        Assert.Equal(EvidenceTiers.Tier4Unknown, pref.EvidenceTier);
+    }
+
     private static string[] BuildFixture(string root, string name, bool explicitlyMapped)
     {
         switch (name)
