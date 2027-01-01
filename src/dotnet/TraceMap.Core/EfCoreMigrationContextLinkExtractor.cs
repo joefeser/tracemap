@@ -2717,12 +2717,21 @@ public static partial class EfCoreMigrationContextLinkExtractor
             "AddDbContextPool" => "di-add-dbcontext-pool",
             "AddDbContextFactory" => "di-add-dbcontext-factory",
             "AddPooledDbContextFactory" => "di-add-pooled-dbcontext-factory",
+            "ConfigureDbContext" => "di-configure-dbcontext",
             _ => string.Empty
         };
         if (configurationKind.Length == 0 || method.TypeArguments.Length == 0)
             return false;
 
-        var targetTypeArg = method.TypeArguments.Length >= 2 ? method.TypeArguments[1] : method.TypeArguments[0];
+        // AddDbContext<TContextService, TContextImplementation> and
+        // AddDbContextPool<TContextService, TContextImplementation> carry the DbContext
+        // implementation in type argument 1; AddDbContextFactory<TContext, TFactory>,
+        // AddPooledDbContextFactory<TContext>, and ConfigureDbContext<TContext> carry it in 0.
+        var contextArgIndex = original.Name is "AddDbContext" or "AddDbContextPool"
+            && method.TypeArguments.Length >= 2
+                ? 1
+                : 0;
+        var targetTypeArg = method.TypeArguments[contextArgIndex];
         if (targetTypeArg is ITypeParameterSymbol)
         {
             isGenericTypeParameterContext = true;
@@ -2963,7 +2972,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
         foreach (var outer in invocation.Ancestors().OfType<InvocationExpressionSyntax>())
         {
             var outerName = InvocationName(outer);
-            if (outerName is "AddDbContext" or "AddDbContextPool" or "AddDbContextFactory" or "AddPooledDbContextFactory")
+            if (outerName is "AddDbContext" or "AddDbContextPool" or "AddDbContextFactory" or "AddPooledDbContextFactory" or "ConfigureDbContext")
             {
                 var generic = outer.Expression switch
                 {
@@ -2973,7 +2982,11 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 };
                 if (generic is not null && generic.TypeArgumentList.Arguments.Count > 0)
                 {
-                    return generic.TypeArgumentList.Arguments[^1].ToString();
+                    var contextIndex = outerName is "AddDbContext" or "AddDbContextPool"
+                        && generic.TypeArgumentList.Arguments.Count >= 2
+                            ? 1
+                            : 0;
+                    return generic.TypeArgumentList.Arguments[contextIndex].ToString();
                 }
             }
         }

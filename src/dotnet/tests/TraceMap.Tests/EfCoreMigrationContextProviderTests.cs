@@ -1512,6 +1512,166 @@ public sealed class EfCoreMigrationContextProviderTests
     }
 
     [Fact]
+    public void Fail_closed_invariant_selects_context_type_argument_correctly_across_all_efcore_di_overloads()
+    {
+        // 1. PRRT_kwDOS4xeu87LMnxY: AddDbContextFactory<OrdersContext, OrdersFactory>(o => o.UseSqlServer(...))
+        // alongside AddDbContext<OrdersContext>(o => o.UseNpgsql(...)) -> MUST emit MultipleProvidersConfiguredForContext!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public sealed class OrdersFactory : IDbContextFactory<OrdersContext>
+                {
+                    public OrdersContext CreateDbContext() => new(new DbContextOptions<OrdersContext>());
+                }
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn, string sqlConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                        services.AddDbContextFactory<OrdersContext, OrdersFactory>(o => o.UseSqlServer(sqlConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var gap = Assert.Single(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.Properties.GetValueOrDefault("gapKind") == "MultipleProvidersConfiguredForContext");
+            Assert.Equal("postgresql,sqlserver", gap.Properties["configuredProviders"]);
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 2. Sibling: AddDbContextFactory<OrdersContext, OrdersFactory> with opaque helper -> MUST emit ProviderConfigurationWrapperUnavailable!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public sealed class OrdersFactory : IDbContextFactory<OrdersContext>
+                {
+                    public OrdersContext CreateDbContext() => new(new DbContextOptions<OrdersContext>());
+                }
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                        services.AddDbContextFactory<OrdersContext, OrdersFactory>(o => ConfigureOpaque(o));
+                    }
+                    private static void ConfigureOpaque(DbContextOptionsBuilder b) => b.UseSqlServer("Server=other");
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.RuleId == RuleIds.DatabaseEfCoreProviderConfig
+                && f.Properties.GetValueOrDefault("gapKind") == "ProviderConfigurationWrapperUnavailable");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+        }
+
+        // 3. Sibling: ConfigureDbContext<OrdersContext> conflicting with AddDbContext<OrdersContext> -> MUST emit MultipleProvidersConfiguredForContext!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn, string sqlConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                        services.ConfigureDbContext<OrdersContext>(o => o.UseSqlServer(sqlConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.Properties.GetValueOrDefault("gapKind") == "MultipleProvidersConfiguredForContext");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+        }
+
+        // 4. Positive controls: AddDbContextFactory<OrdersContext, OrdersFactory> alone AND AddDbContext<object, OrdersContext> both resolve cleanly!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public sealed class OrdersFactory : IDbContextFactory<OrdersContext>
+                {
+                    public OrdersContext CreateDbContext() => new(new DbContextOptions<OrdersContext>());
+                }
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn)
+                    {
+                        services.AddDbContextFactory<OrdersContext, OrdersFactory>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("postgresql", resolved.Properties["providerScope"]);
+            Assert.Equal("di-add-dbcontext-factory", resolved.Properties["configurationKind"]);
+        }
+
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public static class Startup
+                {
+                    public static void Configure(IServiceCollection services, string pgConn)
+                    {
+                        services.AddDbContext<object, OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("postgresql", resolved.Properties["providerScope"]);
+            Assert.Equal("di-add-dbcontext", resolved.Properties["configurationKind"]);
+        }
+
+        // 5. Syntax fallback sibling: AddDbContextFactory<OrdersContext, OrdersFactory> extracts OrdersContext (not OrdersFactory).
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            Write(repo.Path, "Program.cs", """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                public static class Program
+                {
+                    public static void Main(IServiceCollection services)
+                        => services.AddDbContextFactory<OrdersContext, OrdersFactory>(o => o.UseNpgsql("Host=localhost"));
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var cfg = Assert.Single(scan.Facts, f => f.FactType == FactTypes.EfCoreProviderConfigured);
+            Assert.Equal(EvidenceTiers.Tier3SyntaxOrTextual, cfg.EvidenceTier);
+            Assert.Equal("OrdersContext", cfg.Properties["contextTypeName"]);
+        }
+    }
+
+    [Fact]
     public async Task Reporting_consumers_validate_provenance_for_efcore_linkage_facts_and_reject_stale_or_mismatched_rows()
     {
         using var repo = new TempDirectory();
