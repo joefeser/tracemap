@@ -1388,3 +1388,94 @@ def test_fx14b_wildcard_only_split_settings_and_dynamic_namespace_mutations_fail
         assert inv.properties["kind"] == "PythonSource"
     assert any(f.fact_type == FactTypes.METHOD_DECLARED and f.contract_element == "run" for f in facts)
     assert any(f.fact_type == FactTypes.TYPE_DECLARED and f.contract_element == "AppSettings" for f in facts)
+
+
+def test_fx14b_class_body_execution_order_global_reads_fail_closed(tmp_path: Path) -> None:
+    """PR #1063 pass-4 regression: class-body global reads before local binding, conditional bindings, or after del fail closed."""
+    repo = _init_repo(
+        tmp_path,
+        "fx14b-pass4-class-order",
+        {
+            # 1. `DATABASES = DATABASES` inside class body reads global DATABASES before binding class-locally
+            "apps/self_alias/pyproject.toml": '[project]\nname = "self-alias"\nversion = "1.0.0"\n',
+            "apps/self_alias/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "class Patch:\n"
+                "    DATABASES = DATABASES\n"
+                '    DATABASES["default"]["ENGINE"] = "django.db.backends.mysql"\n'
+            ),
+            "apps/self_alias/sql/001.sql": "CREATE TABLE t1 (id INT);\n",
+            "apps/self_alias/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 2. Global read before later class-local binding
+            "apps/read_before_bind/pyproject.toml": '[project]\nname = "read-before-bind"\nversion = "1.0.0"\n',
+            "apps/read_before_bind/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "class LateBind:\n"
+                '    DATABASES["default"]["ENGINE"] = "django.db.backends.mysql"\n'
+                "    DATABASES = {}\n"
+            ),
+            # 3. Conditional class binding does not shadow subsequent global mutation
+            "apps/cond_class_bind/pyproject.toml": '[project]\nname = "cond-class-bind"\nversion = "1.0.0"\n',
+            "apps/cond_class_bind/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "class CondBind:\n"
+                "    if False:\n"
+                "        DATABASES = {}\n"
+                '    DATABASES["default"]["ENGINE"] = "django.db.backends.mysql"\n'
+            ),
+            # 4. `del DATABASES` in class body exposes global DATABASES again
+            "apps/del_class_bind/pyproject.toml": '[project]\nname = "del-class-bind"\nversion = "1.0.0"\n',
+            "apps/del_class_bind/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "class DelBind:\n"
+                "    DATABASES = {}\n"
+                "    del DATABASES\n"
+                '    DATABASES["default"]["ENGINE"] = "django.db.backends.mysql"\n'
+            ),
+            # 5. Method inside class with class-local DATABASES still accesses global DATABASES (LEGB skips class scope)
+            "apps/method_legb/pyproject.toml": '[project]\nname = "method-legb"\nversion = "1.0.0"\n',
+            "apps/method_legb/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "class Holder:\n"
+                '    DATABASES = ["local_only"]\n'
+                "    def mutate(self):\n"
+                '        DATABASES["default"]["ENGINE"] = "django.db.backends.mysql"\n'
+            ),
+            # 6. Positive control: pure class-local DATABASES binding whose RHS does not read global DATABASES
+            "apps/safe_class_local/pyproject.toml": '[project]\nname = "safe-class-local"\nversion = "1.0.0"\n',
+            "apps/safe_class_local/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "class SafeMeta:\n"
+                '    DATABASES = ["alpha", "beta"]\n'
+                "    COUNT = len(DATABASES)\n"
+            ),
+        },
+    )
+
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    resources = {r.evidence.file_path: r for r in _sql_resources(facts)}
+    gaps = _db_gaps(facts)
+
+    # Only safe_class_local may emit a DatabaseSettingDeclared fact!
+    settings = _db_settings(facts)
+    assert [s.properties["module"] for s in settings] == ["apps/safe_class_local"]
+    assert settings[0].properties["providerFamily"] == "postgresql"
+
+    for mod in (
+        "apps/self_alias",
+        "apps/read_before_bind",
+        "apps/cond_class_bind",
+        "apps/del_class_bind",
+        "apps/method_legb",
+    ):
+        assert any(
+            g.properties.get("module") == mod and g.properties.get("gapKind") == "dynamic-database-setting"
+            for g in gaps
+        ), f"expected dynamic gap for {mod}"
+
+    r1 = resources["apps/self_alias/sql/001.sql"]
+    assert r1.evidence_tier == EvidenceTiers.TIER4
+    assert r1.properties["resolvedProviderFamily"] == "unknown"
+    assert r1.properties["resolvedProviderBasis"] == "conflicting-inference"

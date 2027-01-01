@@ -682,10 +682,11 @@ def _collect_unshadowed_databases_lines(
                     visit_expr(base, is_shadowed)
                 for kw in stmt.keywords:
                     visit_expr(kw.value, is_shadowed)
-                class_binds_local = _class_body_binds_local_databases(stmt.body)
-                class_shadowed = is_shadowed or class_binds_local
-                # Per Python LEGB, methods inside a class skip the class scope and see enclosing_func_shadowed.
-                visit_stmts(stmt.body, class_shadowed, enclosing_func_shadowed)
+                # Python class bodies execute dynamically with LOAD_NAME (no static local hoisting):
+                # reads/escapes before an unconditional class-local binding (including `DATABASES = DATABASES`),
+                # after `del DATABASES`, or after conditional bindings resolve to the enclosing/global scope.
+                # Nested methods inside the class skip the class scope per Python LEGB.
+                visit_class_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
                 continue
             if isinstance(stmt, ast.If):
                 visit_expr(stmt.test, is_shadowed)
@@ -726,46 +727,84 @@ def _collect_unshadowed_databases_lines(
                 continue
             visit_expr(stmt, is_shadowed)
 
+    def visit_class_stmts(stmts: list[ast.stmt], base_shadowed: bool, enclosing_func_shadowed: bool) -> None:
+        class_shadowed = base_shadowed
+        for stmt in stmts:
+            if isinstance(stmt, ast.Assign):
+                # Evaluate RHS BEFORE creating any class-local binding (e.g. `DATABASES = DATABASES`).
+                visit_expr(stmt.value, class_shadowed)
+                binds_direct = False
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name) and target.id == "DATABASES":
+                        binds_direct = True
+                    elif isinstance(target, (ast.Tuple, ast.List, ast.Starred)):
+                        # Visit any subscript/attribute parts inside unpacking targets before binding.
+                        for sub in ast.walk(target):
+                            if isinstance(sub, (ast.Subscript, ast.Attribute)):
+                                visit_expr(sub, class_shadowed)
+                        if "DATABASES" in _direct_bound_names(target):
+                            binds_direct = True
+                    else:
+                        visit_expr(target, class_shadowed)
+                if binds_direct:
+                    class_shadowed = True
+                continue
+            if isinstance(stmt, ast.AnnAssign):
+                visit_expr(stmt.annotation, class_shadowed)
+                if stmt.value is not None:
+                    visit_expr(stmt.value, class_shadowed)
+                if isinstance(stmt.target, ast.Name) and stmt.target.id == "DATABASES":
+                    if stmt.value is not None:
+                        class_shadowed = True
+                else:
+                    visit_expr(stmt.target, class_shadowed)
+                continue
+            if isinstance(stmt, ast.AugAssign):
+                # `DATABASES |= ...` reads before rebinding.
+                visit_expr(stmt.target, class_shadowed)
+                visit_expr(stmt.value, class_shadowed)
+                if isinstance(stmt.target, ast.Name) and stmt.target.id == "DATABASES":
+                    class_shadowed = True
+                continue
+            if isinstance(stmt, ast.Delete):
+                unbounds_direct = False
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name) and target.id == "DATABASES":
+                        unbounds_direct = True
+                    else:
+                        visit_expr(target, class_shadowed)
+                if unbounds_direct:
+                    class_shadowed = base_shadowed
+                continue
+            if isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    if (alias.asname or alias.name.split(".")[0]) == "DATABASES":
+                        class_shadowed = True
+                continue
+            if isinstance(stmt, ast.ImportFrom):
+                for alias in stmt.names:
+                    if alias.name != "*" and (alias.asname or alias.name) == "DATABASES":
+                        class_shadowed = True
+                continue
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit_stmts([stmt], class_shadowed, enclosing_func_shadowed)
+                if stmt.name == "DATABASES":
+                    class_shadowed = True
+                continue
+            if isinstance(stmt, ast.ClassDef):
+                visit_stmts([stmt], class_shadowed, enclosing_func_shadowed)
+                if stmt.name == "DATABASES":
+                    class_shadowed = True
+                continue
+            # Conditional/loop/try/with/match statements may not execute; do not treat bindings inside
+            # them as shadowing subsequent statements in the class body.
+            visit_stmts([stmt], class_shadowed, enclosing_func_shadowed)
+
     if isinstance(node, ast.Module):
         visit_stmts(node.body, shadowed, shadowed)
     else:
         visit_expr(node, shadowed)
     return lines
-
-
-def _class_body_binds_local_databases(stmts: list[ast.stmt]) -> bool:
-    for stmt in _iter_module_scope_stmts(stmts):
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.name == "DATABASES":
-            return True
-        if isinstance(stmt, ast.Import):
-            for alias in stmt.names:
-                if (alias.asname or alias.name.split(".")[0]) == "DATABASES":
-                    return True
-        if isinstance(stmt, ast.ImportFrom):
-            for alias in stmt.names:
-                if alias.name != "*" and (alias.asname or alias.name) == "DATABASES":
-                    return True
-        if isinstance(stmt, (ast.For, ast.AsyncFor)) and "DATABASES" in _direct_bound_names(stmt.target):
-            return True
-        if isinstance(stmt, (ast.With, ast.AsyncWith)):
-            for item in stmt.items:
-                if item.optional_vars is not None and "DATABASES" in _direct_bound_names(item.optional_vars):
-                    return True
-    for node in _iter_module_scope_nodes(stmts):
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if "DATABASES" in _direct_bound_names(target):
-                    return True
-        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
-            if "DATABASES" in _direct_bound_names(node.target):
-                return True
-        elif isinstance(node, ast.ExceptHandler) and node.name == "DATABASES":
-            return True
-        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name == "DATABASES":
-            return True
-        elif isinstance(node, ast.MatchMapping) and node.rest == "DATABASES":
-            return True
-    return False
 
 
 def _find_module_databases_non_name_binding_lines(
