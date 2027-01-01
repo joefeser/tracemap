@@ -1,11 +1,15 @@
 name: Retained gap inventory
 on:
   push:
+    branches: [dev, main]
     paths: ['scripts/summarize-retained-gaps.py', 'scripts/validation/test_retained_gap_inventory.py', '.github/workflows/retained-gap-inventory.yml']
   pull_request:
     paths: ['scripts/summarize-retained-gaps.py', 'scripts/validation/test_retained_gap_inventory.py', '.github/workflows/retained-gap-inventory.yml']
 permissions:
   contents: read
+concurrency:
+  group: retained-gap-inventory-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   synthetic:
     strategy:

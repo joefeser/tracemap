@@ -1,11 +1,35 @@
 name: VB compilation context matrix
 on:
   push:
+    branches: [dev, main]
     paths: ['src/dotnet/**', 'samples/**', 'scripts/prepare-vb-compilation-context.py', 'scripts/validation/test_vb_context_preparation.py', '.github/workflows/vb-compilation-context-matrix.yml']
   pull_request:
-    paths: ['src/dotnet/**', 'samples/**', 'scripts/prepare-vb-compilation-context.py', 'scripts/validation/test_vb_context_preparation.py', '.github/workflows/vb-compilation-context-matrix.yml']
+    paths:
+      - 'src/dotnet/TraceMap.Core/VisualBasic*'
+      - 'src/dotnet/TraceMap.Core/WebForms*'
+      - 'src/dotnet/TraceMap.Core/CompilationInputSet.cs'
+      - 'src/dotnet/TraceMap.Core/CSharpProjectSnapshot.cs'
+      - 'src/dotnet/TraceMap.Cli/WebForms*'
+      - 'src/dotnet/TraceMap.Cli/WorkspaceCommand*'
+      - 'src/dotnet/TraceMap.Reporting/WebForms*'
+      - 'src/dotnet/tests/TraceMap.Tests/*VisualBasic*'
+      - 'src/dotnet/tests/TraceMap.Tests/*Vb*'
+      - 'src/dotnet/tests/TraceMap.Tests/*Projectless*'
+      - 'src/dotnet/tests/TraceMap.Tests/*AppCode*'
+      - 'src/dotnet/tests/TraceMap.Tests/*Migration*'
+      - 'samples/*vb*/**'
+      - 'samples/messy-dotnet-workspace/**'
+      - 'samples/webforms-*/**'
+      - 'samples/*migration*/**'
+      - 'scripts/prepare-vb-compilation-context.py'
+      - 'scripts/validation/test_vb_context_preparation.py'
+      - '.github/workflows/vb-compilation-context-matrix.yml'
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: vb-compilation-context-matrix-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   context:
     strategy:
@@ -19,6 +43,13 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: 10.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/dotnet/**/*.csproj', 'src/dotnet/**/*.vbproj', 'src/dotnet/**/Directory.*.props', 'samples/**/*.csproj', 'samples/**/*.vbproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
       - name: Build
         timeout-minutes: 8
         run: dotnet build src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj --nologo

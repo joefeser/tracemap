@@ -2,7 +2,7 @@ name: Deep projectless Windows validation
 
 on:
   push:
-    branches: [codex/webforms-config-migration]
+    branches: [dev, main]
     paths:
       - .github/workflows/deep-projectless-windows-validation.yml
       - scripts/validation/Test-DeepProjectlessCorpus.ps1
@@ -35,11 +35,27 @@ on:
       - samples/messy-dotnet-workspace/vb-lazy-logging-provider/**
       - samples/messy-dotnet-workspace/vb-deep-projectless/**
       - samples/messy-dotnet-workspace/vb-publish-crossdll-framework/**
-      - src/dotnet/**
+      - src/dotnet/TraceMap.Core/WebForms*
+      - src/dotnet/TraceMap.Core/VisualBasic*
+      - src/dotnet/TraceMap.Core/CSharpSemanticExtractor.cs
+      - src/dotnet/TraceMap.Core/CSharpSyntaxExtractor.cs
+      - src/dotnet/TraceMap.Core/CombinedSurfaceProjection.cs
+      - src/dotnet/TraceMap.Core/ConfigExtractor.cs
+      - src/dotnet/TraceMap.Cli/WebForms*
+      - src/dotnet/TraceMap.Cli/WorkspaceCommand*
+      - src/dotnet/TraceMap.Reporting/WebForms*
+      - src/dotnet/TraceMap.Reporting/CombinedDependencyPaths*
+      - src/dotnet/TraceMap.Reporting/GroupedCompiledPath*
+      - src/dotnet/tests/TraceMap.Tests/*WebForms*
+      - src/dotnet/tests/TraceMap.Tests/*Projectless*
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: deep-projectless-windows-validation-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   public-corpus:
@@ -52,6 +68,13 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/dotnet/**/*.csproj', 'src/dotnet/**/*.vbproj', 'src/dotnet/**/Directory.*.props', 'samples/**/*.csproj', 'samples/**/*.vbproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
       - name: Validate deep routes and authentic mapped/mapless ASP.NET publishing
         shell: pwsh
         run: ./scripts/validation/Test-DeepProjectlessCorpus.ps1 -RequireWindowsPublish -OutputRoot "${{ runner.temp }}/tracemap-deep-public"

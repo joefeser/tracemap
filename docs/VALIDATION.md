@@ -749,6 +749,35 @@ confined to leaf areas (review fixes, test-only edits, docs), run the touched la
 run the full Debug suite with `-warnaserror` for shared-core changes and on the final
 head before merge.
 
+### Per-adapter PR gating, auxiliary workflow tiering, and parallel SQL lanes
+
+To keep single-change pull requests fast without reducing `dev`/`main` coverage:
+
+- **Per-adapter gating (`adapter-validation.yml`)**: `select_adapters()` in
+  `scripts/select_dotnet_test_lane.py` emits `run_typescript`, `run_python`, `run_jvm`,
+  `run_swift`, and `run_combine`. On pull requests, non-.NET adapters run when their
+  `src/<adapter>/` or `samples/<adapter>-*` paths are touched; changes to cross-adapter
+  contract paths (`TraceMap.Combine`, `TraceMap.Storage`, `rules/`,
+  `validate-adapter-artifacts.py`, the selector, or the workflow), `push` events to
+  `dev`/`main`, `workflow_dispatch`, missing change data, and large change sets (250+
+  files) always run all five adapters and `Five-adapter combine`.
+- **Parallel Windows SQL compatibility (`sql-database-compatibility.yml`)**: split into
+  three parallel `windows-latest` job definitions (four runners total) —
+  `sdk-and-regression-guards`, `native-compatibility` (matrix across
+  `--gates parameter,reader` and `--gates helper,field`), and `sql-cli-matrix` (using
+  `sql-coverage-smoke.py --jobs 4` across disjoint `(tfm, language)` fixtures; duplicate
+  HTTP CLI matrix coverage remains in `outbound-http-compatibility.yml` with `--jobs 4`).
+- **PR vs `dev`/`main` tiering across heavy Windows/multi-OS workflows**: pushes to
+  `dev`/`main` and manual dispatches keep blanket `src/dotnet/**` path triggers and full
+  OS matrices (`ubuntu-latest`, `macos-latest`, `windows-latest`). Pull requests scope
+  `pull_request.paths` to domain-relevant paths and defer `macos-latest` on
+  `local-distribution-validation.yml` and `compiled-dotnet-extended-validation.yml` to
+  `dev`/`main` pushes and `workflow_dispatch`.
+- **PR concurrency cancellation and NuGet caching**: all workflows cancel superseded
+  in-flight runs for `pull_request` events only (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`)
+  while never cancelling `dev`/`main` pushes, and hosted `.NET` jobs cache
+  `~/.nuget/packages` (skipped on self-hosted `push` runs).
+
 ## Web Forms large-index report memory
 
 For changes to packet input loading or serialization, run the memory regressions

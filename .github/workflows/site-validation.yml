@@ -16,6 +16,10 @@ on:
       - "site/**"
       - ".kiro/specs/site-*/**"
 
+concurrency:
+  group: site-validation-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   site-validation:
     name: Site validation

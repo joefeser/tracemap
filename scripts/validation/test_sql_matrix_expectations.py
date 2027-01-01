@@ -77,15 +77,20 @@ class SqlOracleGuards(unittest.TestCase):
         with self.assertRaises(AssertionError):assert_compiled_cases([fact,fact],self.cases)
     def test_workflow_covers_producers_consumers(self):
         text=(ROOT/'.github/workflows/sql-database-compatibility.yml').read_text()
-        for path in ['src/dotnet/**','samples/sql-database-matrix/**','scripts/diagnostics/SqlReferenceMatrix/**','scripts/validation/*sql*','scripts/validate-adapter-artifacts.py','scripts/test_validate_adapter_artifacts.py','rules/**','prompts/plan-backend-api-extraction.md']:
-            self.assertEqual(2,text.count("'"+path+"'"))
+        push_section=text.split('  push:\n',1)[1].split('  pull_request:\n',1)[0]
+        pr_section=text.split('  pull_request:\n',1)[1].split('  workflow_dispatch:',1)[0]
+        self.assertIn("'src/dotnet/**'",push_section)
+        for path in ['samples/sql-database-matrix/**','scripts/diagnostics/SqlReferenceMatrix/**','scripts/validation/*sql*','scripts/validate-adapter-artifacts.py','scripts/test_validate_adapter_artifacts.py','rules/**','prompts/plan-backend-api-extraction.md']:
+            self.assertEqual(2,text.count("'"+path+"'"),path)
+        for path in ['src/dotnet/TraceMap.Core/*Sql*','src/dotnet/TraceMap.Core/*Database*','src/dotnet/TraceMap.Core/CSharpSemanticExtractor.cs','src/dotnet/TraceMap.Core/VisualBasic*','src/dotnet/TraceMap.Reporting/*Sql*','src/dotnet/TraceMap.Reporting/GroupedCompiledPath*','src/dotnet/TraceMap.Reporting/MarkdownReportWriter.cs']:
+            self.assertIn("'"+path+"'",pr_section)
         self.assertIn('windows-latest',text)
         self.assertIn('test_sql_matrix_expectations.py',text)
-        self.assertIn('branches: [dev, main, codex/sql-database-matrix-864]',text)
+        self.assertIn('branches: [dev, main]',text)
         self.assertIn('FullyQualifiedName~MarkdownReportWriterTests',text)
         self.assertIn('FullyQualifiedName~SqlReviewRegressionTests',text)
         actions=re.findall(r'uses: (actions/[^@\s]+)@([^\s]+)',text)
-        self.assertEqual(3,len(actions))
+        self.assertGreaterEqual(len(actions),3)
         for name,sha in actions:
             self.assertRegex(sha,r'^[a-f0-9]{40}$',name)
 

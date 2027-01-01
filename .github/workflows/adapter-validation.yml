@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: adapter-validation-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   select:
@@ -23,6 +23,11 @@ jobs:
       lane: ${{ steps.lane.outputs.lane }}
       partial: ${{ steps.lane.outputs.partial }}
       matrix: ${{ steps.lane.outputs.matrix }}
+      run_typescript: ${{ steps.lane.outputs.run_typescript }}
+      run_python: ${{ steps.lane.outputs.run_python }}
+      run_jvm: ${{ steps.lane.outputs.run_jvm }}
+      run_swift: ${{ steps.lane.outputs.run_swift }}
+      run_combine: ${{ steps.lane.outputs.run_combine }}
     steps:
       - uses: actions/checkout@v4
       # Change-impact v1: pull requests confined to leaf areas run a reduced lane that
@@ -87,6 +92,14 @@ jobs:
           dotnet-version: |
             10.0.x
             10.0.302
+      - name: Cache NuGet packages
+        if: github.event_name != 'push'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/dotnet/**/*.csproj', 'src/dotnet/**/*.vbproj', 'src/dotnet/**/Directory.*.props', 'samples/**/*.csproj', 'samples/**/*.vbproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
       - name: Verify pinned SQL fixture SDK resolves
         working-directory: samples/sql-database-matrix
         run: dotnet --version
@@ -146,6 +159,8 @@ jobs:
 
   typescript:
     name: TypeScript adapter
+    needs: select
+    if: needs.select.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -173,6 +188,8 @@ jobs:
 
   python:
     name: Python adapter
+    needs: select
+    if: needs.select.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -199,6 +216,8 @@ jobs:
 
   jvm:
     name: JVM adapter
+    needs: select
+    if: needs.select.outputs.run_jvm == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -225,6 +244,8 @@ jobs:
 
   swift:
     name: Swift adapter
+    needs: select
+    if: needs.select.outputs.run_swift == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -248,11 +269,13 @@ jobs:
   combined-conformance:
     name: Five-adapter combine
     needs:
+      - select
       - dotnet
       - typescript
       - python
       - jvm
       - swift
+    if: needs.select.outputs.run_combine == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

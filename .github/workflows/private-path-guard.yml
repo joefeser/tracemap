@@ -6,6 +6,10 @@ on:
     branches:
       - "**"
 
+concurrency:
+  group: private-path-guard-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   private-path-guard:
     name: Private path guard
