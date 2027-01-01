@@ -346,7 +346,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
 
         // 3b. Inspect IDesignTimeDbContextFactory<T> implementations and standalone DbContextOptionsBuilder<T>
         // usages independently of whether a direct allowlisted provider call exists in the same method/type.
-        var (fileGenericBuilderMap, _) = CollectGenericBuilderContextMap(root, model);
+        var (fileGenericBuilderMap, fileUncertainSymbols) = CollectGenericBuilderContextMap(root, model);
         foreach (var typeDecl in root.DescendantNodes().OfType<TypeDeclarationSyntax>().OrderBy(n => n.SpanStart))
         {
             if (model.GetDeclaredSymbol(typeDecl) is not INamedTypeSymbol typeSymbol)
@@ -480,7 +480,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     continue;
                 }
 
-                var enclosingScope = (SyntaxNode?)assign.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault() ?? typeDecl;
+                var enclosingScope = FindEnclosingExecutableScope(assign, typeDecl);
                 var lhsSymbol = model.GetSymbolInfo(assign.Left).Symbol;
                 if (lhsSymbol is not null && IsDeclaredInsideScope(lhsSymbol, enclosingScope))
                     continue;
@@ -578,8 +578,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 continue;
 
             var enclosingScope = (SyntaxNode?)assign.Ancestors().OfType<AnonymousFunctionExpressionSyntax>().FirstOrDefault()
-                ?? (SyntaxNode?)assign.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault()
-                ?? root;
+                ?? FindEnclosingExecutableScope(assign, root);
             var lhsSymbol = model.GetSymbolInfo(assign.Left).Symbol;
             if (lhsSymbol is not null && IsDeclaredInsideScope(lhsSymbol, enclosingScope))
                 continue;
@@ -640,7 +639,13 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 continue;
 
             var receiverExpression = GetExtensionReceiverExpression(invocation, targetMethod);
-            var resolvedBindings = ResolveContextBindings(invocation, receiverExpression, model);
+            var resolvedBindings = ResolveContextBindings(
+                invocation,
+                receiverExpression,
+                root,
+                fileGenericBuilderMap,
+                fileUncertainSymbols,
+                model);
 
             var spec = MatchAllowlistedProviderExtension(originalMethod);
             if (spec is null)
@@ -1875,6 +1880,19 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 if (HasPrecedingControlFlowExit(switchSection.Statements, sectionStmt, insideTryWithCatch))
                     return true;
             }
+            else if (current is CompilationUnitSyntax unit && previous is GlobalStatementSyntax targetGlobal)
+            {
+                foreach (var member in unit.Members)
+                {
+                    if (ReferenceEquals(member, targetGlobal))
+                        break;
+                    if (member is GlobalStatementSyntax precedingGlobal
+                        && StatementContainsScopeExit(precedingGlobal.Statement, insideTryWithCatch))
+                    {
+                        return true;
+                    }
+                }
+            }
 
             if (ReferenceEquals(current, boundary))
                 break;
@@ -2826,27 +2844,48 @@ public static partial class EfCoreMigrationContextLinkExtractor
         return null;
     }
 
+    private static SyntaxNode FindEnclosingExecutableScope(SyntaxNode node, SyntaxNode fallbackRoot)
+    {
+        for (var current = node.Parent; current is not null; current = current.Parent)
+        {
+            if (current is BaseMethodDeclarationSyntax
+                or AccessorDeclarationSyntax
+                or PropertyDeclarationSyntax
+                or CompilationUnitSyntax)
+            {
+                return current;
+            }
+            if (ReferenceEquals(current, fallbackRoot))
+                return fallbackRoot;
+        }
+        return fallbackRoot;
+    }
+
     private static IReadOnlyList<(INamedTypeSymbol Context, string ConfigKind, string ConfigSurface, SyntaxNode? ScopeNode, bool UncertainReceiver)>
         ResolveContextBindings(
             InvocationExpressionSyntax invocation,
             ExpressionSyntax? receiverExpression,
+            SyntaxNode fileRoot,
+            Dictionary<ISymbol, HashSet<INamedTypeSymbol>> fileGenericBuilderMap,
+            HashSet<ISymbol> fileUncertainSymbols,
             SemanticModel model)
     {
+        var enclosingExecutableScope = FindEnclosingExecutableScope(invocation, fileRoot);
+        var enclosingTypeNode = invocation.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
+
         // 1. Generic receiver DbContextOptionsBuilder<TContext> directly carries TContext!
         if (receiverExpression is not null
             && model.GetTypeInfo(receiverExpression).Type is { } receiverType
             && IsTrustedDbContextOptionsBuilder(receiverType, out var genericContext)
             && genericContext is not null)
         {
-            var enclosingMethod = invocation.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault();
-            var enclosingType = invocation.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
-            if (enclosingType is not null
-                && model.GetDeclaredSymbol(enclosingType) is INamedTypeSymbol typeSymbol
+            if (enclosingTypeNode is not null
+                && model.GetDeclaredSymbol(enclosingTypeNode) is INamedTypeSymbol typeSymbol
                 && ImplementsDesignTimeFactoryFor(typeSymbol, genericContext))
             {
-                return [(genericContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethod ?? enclosingType, false)];
+                return [(genericContext, "design-time-factory", "design-time", enclosingExecutableScope, false)];
             }
-            return [(genericContext, "options-builder-generic", "runtime", (SyntaxNode?)enclosingMethod ?? invocation, false)];
+            return [(genericContext, "options-builder-generic", "runtime", enclosingExecutableScope, false)];
         }
 
         // 2. Walk back along trusted fluent/cast/parenthesized DbContextOptionsBuilder chain to root expression.
@@ -2934,16 +2973,15 @@ public static partial class EfCoreMigrationContextLinkExtractor
             }
         }
 
-        // 2c. Generic DbContextOptionsBuilder<TContext> local, multi-context alias/ternary, or untyped local in IDesignTimeDbContextFactory<T>.
-        var enclosingTypeNode = invocation.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
-        if (enclosingMethodNode is not null && receiverExpression is not null)
+        // 2c. Generic DbContextOptionsBuilder<TContext> local, multi-context alias/ternary (including top-level statements,
+        // constructors, property accessors, and methods), or untyped local in IDesignTimeDbContextFactory<T>.
+        if (receiverExpression is not null)
         {
-            var (methodGenericMap, uncertainSymbols) = CollectGenericBuilderContextMap(enclosingMethodNode, model);
-            var aliasedGenericContexts = CollectGenericBuilderContexts(receiverExpression, methodGenericMap, model);
+            var aliasedGenericContexts = CollectGenericBuilderContexts(receiverExpression, fileGenericBuilderMap, model);
             if (aliasedGenericContexts.Count > 0)
             {
                 var isUncertain = aliasedGenericContexts.Count > 1
-                    || (rootSymbol is not null && uncertainSymbols.Contains(rootSymbol))
+                    || (rootSymbol is not null && fileUncertainSymbols.Contains(rootSymbol))
                     || rootExpr is ConditionalExpressionSyntax or SwitchExpressionSyntax
                     || (rootExpr is BinaryExpressionSyntax bin && bin.IsKind(SyntaxKind.CoalesceExpression));
 
@@ -2955,11 +2993,11 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 {
                     if (enclosingTypeSym is not null && ImplementsDesignTimeFactoryFor(enclosingTypeSym, ctx))
                     {
-                        results.Add((ctx, "design-time-factory", "design-time", enclosingMethodNode, isUncertain));
+                        results.Add((ctx, "design-time-factory", "design-time", enclosingExecutableScope, isUncertain));
                     }
                     else
                     {
-                        results.Add((ctx, "options-builder-generic", "runtime", enclosingMethodNode, isUncertain));
+                        results.Add((ctx, "options-builder-generic", "runtime", enclosingExecutableScope, isUncertain));
                     }
                 }
                 return results;
@@ -2974,9 +3012,9 @@ public static partial class EfCoreMigrationContextLinkExtractor
                     && model.GetDeclaredSymbol(enclosingTypeNode) is INamedTypeSymbol typeSymbol
                     && ImplementsDesignTimeFactoryFor(typeSymbol, localContext))
                 {
-                    return [(localContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethodNode ?? enclosingTypeNode, false)];
+                    return [(localContext, "design-time-factory", "design-time", enclosingExecutableScope, false)];
                 }
-                return [(localContext, "options-builder-generic", "runtime", (SyntaxNode?)enclosingMethodNode ?? invocation, false)];
+                return [(localContext, "options-builder-generic", "runtime", enclosingExecutableScope, false)];
             }
 
             if (enclosingTypeNode is not null
@@ -2984,7 +3022,7 @@ public static partial class EfCoreMigrationContextLinkExtractor
                 && TryGetSingleDesignTimeFactoryContext(factoryType, out var factoryContext)
                 && factoryContext is not null)
             {
-                return [(factoryContext, "design-time-factory", "design-time", (SyntaxNode?)enclosingMethodNode ?? enclosingTypeNode, false)];
+                return [(factoryContext, "design-time-factory", "design-time", enclosingExecutableScope, false)];
             }
         }
 

@@ -2065,6 +2065,93 @@ public sealed class EfCoreMigrationContextProviderTests
     }
 
     [Fact]
+    public void Fail_closed_invariant_resolves_builder_aliases_and_control_flow_in_top_level_statements_and_constructors()
+    {
+        // 1. PRRT_kwDOS4xeu87LM98Y: Minimal-hosting top-level statements (no MethodDeclarationSyntax) with untyped builder alias
+        // calling UseSqlServer alongside AddDbContext<OrdersContext>(UseNpgsql) -> MUST emit MultipleProvidersConfiguredForContext!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, apiExe: true, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                IServiceCollection services = null!;
+                services.AddDbContext<OrdersContext>(o => o.UseNpgsql("Host=pg", b => b.MigrationsAssembly("Orders.Migrations")));
+                DbContextOptionsBuilder shared = new DbContextOptionsBuilder<OrdersContext>();
+                shared.UseSqlServer("Server=sql", b => b.MigrationsAssembly("Orders.Migrations"));
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var gap = Assert.Single(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.Properties.GetValueOrDefault("gapKind") == "MultipleProvidersConfiguredForContext");
+            Assert.Equal("postgresql,sqlserver", gap.Properties["configuredProviders"]);
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal(EvidenceTiers.Tier4Unknown, resolved.EvidenceTier);
+        }
+
+        // 2. Sibling: Untyped builder alias inside a constructor (ConstructorDeclarationSyntax, no MethodDeclarationSyntax)
+        // calling conflicting UseSqlServer -> MUST emit MultipleProvidersConfiguredForContext!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.Extensions.DependencyInjection;
+                using Orders.Data;
+                namespace Orders.Api;
+                public sealed class Startup
+                {
+                    public Startup(IServiceCollection services, string pgConn, string sqlConn)
+                    {
+                        services.AddDbContext<OrdersContext>(o => o.UseNpgsql(pgConn, b => b.MigrationsAssembly("Orders.Migrations")));
+                        DbContextOptionsBuilder shared = new DbContextOptionsBuilder<OrdersContext>();
+                        shared.UseSqlServer(sqlConn, b => b.MigrationsAssembly("Orders.Migrations"));
+                    }
+                }
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            Assert.Contains(scan.Facts, f => f.FactType == FactTypes.AnalysisGap
+                && f.Properties.GetValueOrDefault("gapKind") == "MultipleProvidersConfiguredForContext");
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+        }
+
+        // 3. Sibling: Early return or branch in top-level statements before sole provider call -> MUST keep scope unknown!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, apiExe: true, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Orders.Data;
+                if (args.Length > 0) return;
+                var builder = new DbContextOptionsBuilder<OrdersContext>();
+                builder.UseNpgsql("Host=pg", b => b.MigrationsAssembly("Orders.Migrations"));
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("unknown", resolved.Properties["providerScope"]);
+            Assert.Equal("runtime-conditioned-provider", resolved.Properties["reason"]);
+        }
+
+        // 4. Positive control: Unconditional untyped alias in top-level statements resolves postgresql cleanly!
+        using (var repo = new TempDirectory())
+        using (var output = new TempDirectory())
+        {
+            BuildFx11Repo(repo.Path, apiExe: true, customProgramSource: """
+                using Microsoft.EntityFrameworkCore;
+                using Orders.Data;
+                DbContextOptionsBuilder shared = new DbContextOptionsBuilder<OrdersContext>();
+                shared.UseNpgsql("Host=pg", b => b.MigrationsAssembly("Orders.Migrations"));
+                """);
+            var scan = ScanEngine.Scan(new ScanOptions(repo.Path, output.Path));
+            var resolved = Assert.Single(scan.Facts, f => f.FactType == FactTypes.FrameworkMigrationProviderScopeResolved);
+            Assert.Equal("postgresql", resolved.Properties["providerScope"]);
+            Assert.Equal("resolved", resolved.Properties["resolutionStatus"]);
+        }
+    }
+
+    [Fact]
     public async Task Reporting_consumers_validate_provenance_for_efcore_linkage_facts_and_reject_stale_or_mismatched_rows()
     {
         using var repo = new TempDirectory();
@@ -2189,7 +2276,8 @@ public sealed class EfCoreMigrationContextProviderTests
         string? customProgramSource = null,
         string? extraApiFileName = null,
         string? extraApiSource = null,
-        string connectionStringLiteral = "Host=localhost;Database=orders")
+        string connectionStringLiteral = "Host=localhost;Database=orders",
+        bool apiExe = false)
     {
         var refsDir = WriteStubRefs(root);
 
@@ -2267,6 +2355,10 @@ public sealed class EfCoreMigrationContextProviderTests
               </ItemGroup>
               """
             : string.Empty;
+        if (apiExe)
+        {
+            extraItemGroup = "<PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>\n" + extraItemGroup;
+        }
 
         Write(root, "Orders.Api/Orders.Api.csproj", Csproj("Orders.Api", refsDir,
             includeEfCore: true, includeRelational: true,
