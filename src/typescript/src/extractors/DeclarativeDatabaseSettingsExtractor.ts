@@ -779,9 +779,10 @@ async function parseDrizzleConfig(
     }, gapCollector, "Drizzle config contained syntax parse diagnostics."));
   }
 
-  const topLevelConsts = collectTopLevelConstInitializers(sourceFile);
-  const exportExpr = findDrizzleExportExpression(sourceFile);
-  if (!exportExpr) {
+  const drizzleBindings = collectDrizzleDefineConfigBindings(sourceFile);
+  const topLevelConsts = collectSafeTopLevelConstInitializers(sourceFile);
+  const exportResolution = findDrizzleExportExpression(sourceFile);
+  if (exportResolution.kind === "missing") {
     state.hasDynamicOrInvalidGap = true;
     facts.push(createDbGap(manifest, {
       filePath: item.relativePath,
@@ -795,7 +796,27 @@ async function parseDrizzleConfig(
     return;
   }
 
-  const resolvedConfig = resolveStaticConfigObject(exportExpr, topLevelConsts, new Set<string>());
+  if (exportResolution.kind === "dynamic") {
+    state.hasDynamicOrInvalidGap = true;
+    const line = lineOfNode(sourceFile, exportResolution.node);
+    facts.push(createDbGap(manifest, {
+      filePath: item.relativePath,
+      startLine: line,
+      endLine: line,
+      moduleScope: scope,
+      gapKind: "dynamic-database-setting",
+      configurationKey: "drizzle.dialect",
+      settingSource: "drizzle-config"
+    }, gapCollector, "Drizzle config export is conditionally assigned, reassigned, or mutated after export."));
+    return;
+  }
+
+  const resolvedConfig = resolveStaticConfigObject(
+    exportResolution.expression,
+    topLevelConsts,
+    drizzleBindings,
+    new Set<string>()
+  );
   if (resolvedConfig.kind === "executable") {
     state.hasDynamicOrInvalidGap = true;
     const line = lineOfNode(sourceFile, resolvedConfig.node);
@@ -807,7 +828,7 @@ async function parseDrizzleConfig(
       gapKind: "executable-database-config",
       configurationKey: "drizzle.dialect",
       settingSource: "drizzle-config"
-    }, gapCollector, "Drizzle config uses an executable function or dynamic factory call; TraceMap never executes configs."));
+    }, gapCollector, "Drizzle config uses an executable function or unverified call expression; TraceMap never executes configs."));
     return;
   }
 
@@ -822,12 +843,13 @@ async function parseDrizzleConfig(
       gapKind: "dynamic-database-setting",
       configurationKey: "drizzle.dialect",
       settingSource: "drizzle-config"
-    }, gapCollector, "Drizzle config export could not be resolved statically to a literal configuration object."));
+    }, gapCollector, "Drizzle config export could not be resolved statically to an unmutated literal configuration object."));
     return;
   }
 
   const configObject = resolvedConfig.object;
   let hasSpreadOrComputed = false;
+  let hasDynamicDialectOrOutMember = false;
   const dialectProps: ts.ObjectLiteralElementLike[] = [];
   const outProps: ts.ObjectLiteralElementLike[] = [];
 
@@ -840,6 +862,13 @@ async function parseDrizzleConfig(
       hasSpreadOrComputed = true;
       continue;
     }
+    if (ts.isAccessor(prop) || ts.isMethodDeclaration(prop)) {
+      const memberName = ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name) ? prop.name.text : null;
+      if (memberName === "dialect" || memberName === "out") {
+        hasDynamicDialectOrOutMember = true;
+      }
+      continue;
+    }
     const name = staticPropertyName(prop);
     // Explicitly ignore `dbCredentials` and every other secret-bearing property!
     if (name === "dialect") {
@@ -847,6 +876,23 @@ async function parseDrizzleConfig(
     } else if (name === "out") {
       outProps.push(prop);
     }
+  }
+
+  if (hasSpreadOrComputed || hasDynamicDialectOrOutMember) {
+    // Fail closed for BOTH dialect extraction and output linkage whenever spreads,
+    // computed keys, or getters/methods could override configuration properties.
+    state.hasDynamicOrInvalidGap = true;
+    const line = lineOfNode(sourceFile, configObject);
+    facts.push(createDbGap(manifest, {
+      filePath: item.relativePath,
+      startLine: line,
+      endLine: line,
+      moduleScope: scope,
+      gapKind: "dynamic-database-setting",
+      configurationKey: "drizzle.dialect",
+      settingSource: "drizzle-config"
+    }, gapCollector, "Drizzle config uses spread, computed, or accessor properties that can dynamically override dialect or output paths."));
+    return;
   }
 
   if (dialectProps.length === 0) {
@@ -857,12 +903,10 @@ async function parseDrizzleConfig(
       startLine: line,
       endLine: line,
       moduleScope: scope,
-      gapKind: hasSpreadOrComputed ? "dynamic-database-setting" : "missing-database-provider",
+      gapKind: "missing-database-provider",
       configurationKey: "drizzle.dialect",
       settingSource: "drizzle-config"
-    }, gapCollector, hasSpreadOrComputed
-      ? "Drizzle config uses spread or computed properties; dialect cannot be determined statically."
-      : "Drizzle config object did not declare a literal dialect property."));
+    }, gapCollector, "Drizzle config object did not declare a literal dialect property."));
   } else if (dialectProps.length > 1) {
     state.hasDynamicOrInvalidGap = true;
     const line = lineOfNode(sourceFile, dialectProps[1]);
@@ -936,9 +980,130 @@ async function parseDrizzleConfig(
   }
 }
 
-function collectTopLevelConstInitializers(sourceFile: ts.SourceFile): Map<string, ts.Expression | null> {
-  const result = new Map<string, ts.Expression | null>();
+interface DrizzleDefineConfigBindings {
+  directNames: Set<string>;
+  namespaceNames: Set<string>;
+}
+
+interface SafeTopLevelConsts {
+  unmutatedObjectConsts: Map<string, ts.Expression>;
+  stringLiteralConsts: Map<string, string>;
+}
+
+function collectDrizzleDefineConfigBindings(sourceFile: ts.SourceFile): DrizzleDefineConfigBindings {
+  const directNames = new Set<string>();
+  const namespaceNames = new Set<string>();
+  const localDeclaredNames = new Map<string, number>();
+
+  const recordDeclared = (name: string) => {
+    localDeclaredNames.set(name, (localDeclaredNames.get(name) ?? 0) + 1);
+  };
+
   for (const statement of sourceFile.statements) {
+    if (ts.isImportDeclaration(statement)) {
+      if (statement.importClause?.isTypeOnly) {
+        continue;
+      }
+      const isDrizzleKit = ts.isStringLiteral(statement.moduleSpecifier) && statement.moduleSpecifier.text === "drizzle-kit";
+      const clause = statement.importClause;
+      if (clause?.name) {
+        recordDeclared(clause.name.text);
+      }
+      const bindings = clause?.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const element of bindings.elements) {
+          if (element.isTypeOnly) {
+            continue;
+          }
+          recordDeclared(element.name.text);
+          const importedName = element.propertyName ? element.propertyName.text : element.name.text;
+          if (isDrizzleKit && importedName === "defineConfig") {
+            directNames.add(element.name.text);
+          }
+        }
+      } else if (bindings && ts.isNamespaceImport(bindings)) {
+        recordDeclared(bindings.name.text);
+        if (isDrizzleKit) {
+          namespaceNames.add(bindings.name.text);
+        }
+      }
+      continue;
+    }
+
+    if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) {
+      if (statement.name) {
+        recordDeclared(statement.name.text);
+      }
+      continue;
+    }
+
+    if (ts.isVariableStatement(statement)) {
+      const isConst = (statement.declarationList.flags & ts.NodeFlags.Const) !== 0;
+      for (const declaration of statement.declarationList.declarations) {
+        const isRequireDrizzleKit = Boolean(
+          isConst
+          && declaration.initializer
+          && isStaticRequireCall(declaration.initializer, "drizzle-kit")
+        );
+        if (ts.isIdentifier(declaration.name)) {
+          recordDeclared(declaration.name.text);
+          if (isRequireDrizzleKit) {
+            namespaceNames.add(declaration.name.text);
+          }
+        } else if (ts.isObjectBindingPattern(declaration.name)) {
+          for (const element of declaration.name.elements) {
+            if (ts.isIdentifier(element.name)) {
+              recordDeclared(element.name.text);
+              const propName = element.propertyName
+                ? (ts.isIdentifier(element.propertyName) || ts.isStringLiteralLike(element.propertyName) ? element.propertyName.text : null)
+                : element.name.text;
+              if (isRequireDrizzleKit && !element.dotDotDotToken && !element.initializer && propName === "defineConfig") {
+                directNames.add(element.name.text);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Drop any binding that is shadowed, redeclared, or reassigned anywhere in the file.
+  const reassignedNames = collectReassignedIdentifiers(sourceFile);
+  for (const name of [...directNames]) {
+    if ((localDeclaredNames.get(name) ?? 0) !== 1 || reassignedNames.has(name)) {
+      directNames.delete(name);
+    }
+  }
+  for (const name of [...namespaceNames]) {
+    if ((localDeclaredNames.get(name) ?? 0) !== 1 || reassignedNames.has(name)) {
+      namespaceNames.delete(name);
+    }
+  }
+
+  return { directNames, namespaceNames };
+}
+
+function isStaticRequireCall(expression: ts.Expression, expectedModule: string): boolean {
+  const unwrapped = unwrapStaticWrappers(expression);
+  return ts.isCallExpression(unwrapped)
+    && ts.isIdentifier(unwrapped.expression)
+    && unwrapped.expression.text === "require"
+    && unwrapped.arguments.length === 1
+    && ts.isStringLiteralLike(unwrapped.arguments[0])
+    && unwrapped.arguments[0].text === expectedModule;
+}
+
+function collectSafeTopLevelConstInitializers(sourceFile: ts.SourceFile): SafeTopLevelConsts {
+  const rawConsts = new Map<string, { declaration: ts.VariableDeclaration; initializer: ts.Expression } | null>();
+  const nonConstOrOtherDecls = new Set<string>();
+
+  for (const statement of sourceFile.statements) {
+    if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) {
+      if (statement.name) {
+        nonConstOrOtherDecls.add(statement.name.text);
+      }
+      continue;
+    }
     if (!ts.isVariableStatement(statement)) {
       continue;
     }
@@ -948,39 +1113,220 @@ function collectTopLevelConstInitializers(sourceFile: ts.SourceFile): Map<string
         continue;
       }
       const name = declaration.name.text;
-      if (!isConst || !declaration.initializer || result.has(name)) {
-        result.set(name, null);
+      if (!isConst || !declaration.initializer || rawConsts.has(name) || nonConstOrOtherDecls.has(name)) {
+        rawConsts.set(name, null);
       } else {
-        result.set(name, declaration.initializer);
+        rawConsts.set(name, { declaration, initializer: declaration.initializer });
       }
     }
   }
-  return result;
+
+  const refCounts = new Map<string, number>();
+  const mutatedOrEscaped = new Set<string>();
+  const reassignedNames = collectReassignedIdentifiers(sourceFile);
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node)) {
+      const name = node.text;
+      if (rawConsts.has(name) && isValueReferenceIdentifier(node)) {
+        const entry = rawConsts.get(name);
+        if (!entry || node !== entry.declaration.name) {
+          refCounts.set(name, (refCounts.get(name) ?? 0) + 1);
+          if (isMutatingOrEscapingReference(node)) {
+            mutatedOrEscaped.add(name);
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  const unmutatedObjectConsts = new Map<string, ts.Expression>();
+  const stringLiteralConsts = new Map<string, string>();
+
+  for (const [name, entry] of rawConsts.entries()) {
+    if (!entry || nonConstOrOtherDecls.has(name) || reassignedNames.has(name)) {
+      continue;
+    }
+    const unwrappedInit = unwrapStaticWrappers(entry.initializer);
+    if (ts.isStringLiteral(unwrappedInit) || ts.isNoSubstitutionTemplateLiteral(unwrappedInit)) {
+      stringLiteralConsts.set(name, unwrappedInit.text);
+      continue;
+    }
+    // An object/config const is safe to resolve ONLY when referenced once (zero alias/mutation/escape).
+    if ((refCounts.get(name) ?? 0) === 1 && !mutatedOrEscaped.has(name)) {
+      unmutatedObjectConsts.set(name, entry.initializer);
+    }
+  }
+
+  return { unmutatedObjectConsts, stringLiteralConsts };
 }
 
-function findDrizzleExportExpression(sourceFile: ts.SourceFile): ts.Expression | null {
+function isValueReferenceIdentifier(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  if (!parent) {
+    return true;
+  }
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) {
+    return false;
+  }
+  if (ts.isPropertyAssignment(parent) && parent.name === node) {
+    return false;
+  }
+  if (ts.isMethodDeclaration(parent) && parent.name === node) {
+    return false;
+  }
+  if ((ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent)) && parent.name === node) {
+    return false;
+  }
+  if (ts.isVariableDeclaration(parent) && parent.name === node) {
+    return false;
+  }
+  if ((ts.isFunctionDeclaration(parent) || ts.isClassDeclaration(parent) || ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent)) && parent.name === node) {
+    return false;
+  }
+  if (ts.isImportSpecifier(parent) || ts.isImportClause(parent) || ts.isNamespaceImport(parent)) {
+    return false;
+  }
+  if (ts.isTypeNode(parent) || ts.isTypeReferenceNode(parent)) {
+    return false;
+  }
+  return true;
+}
+
+function isMutatingOrEscapingReference(node: ts.Identifier): boolean {
+  let current: ts.Node = node;
+  while (current.parent
+    && (ts.isParenthesizedExpression(current.parent)
+      || ts.isAsExpression(current.parent)
+      || ts.isSatisfiesExpression(current.parent)
+      || ts.isTypeAssertionExpression(current.parent)
+      || ts.isNonNullExpression(current.parent))) {
+    current = current.parent;
+  }
+  const parent = current.parent;
+  if (!parent) {
+    return true;
+  }
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === current) {
+    return true;
+  }
+  if (ts.isElementAccessExpression(parent) && parent.expression === current) {
+    return true;
+  }
+  if (ts.isBinaryExpression(parent) && isAssignmentOperator(parent.operatorToken.kind) && parent.left === current) {
+    return true;
+  }
+  return false;
+}
+
+function collectReassignedIdentifiers(sourceFile: ts.SourceFile): Set<string> {
+  const reassigned = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind) && ts.isIdentifier(node.left)) {
+      reassigned.add(node.left.text);
+    } else if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))
+      && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
+      && ts.isIdentifier(node.operand)) {
+      reassigned.add(node.operand.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return reassigned;
+}
+
+function isAssignmentOperator(kind: ts.SyntaxKind): boolean {
+  return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+}
+
+function findDrizzleExportExpression(
+  sourceFile: ts.SourceFile
+): { kind: "expression"; expression: ts.Expression } | { kind: "dynamic"; node: ts.Node } | { kind: "missing" } {
+  const topLevelExports: Array<{ expression: ts.Expression; node: ts.Node }> = [];
   for (const statement of sourceFile.statements) {
     if (ts.isExportAssignment(statement)) {
-      return statement.expression;
+      topLevelExports.push({ expression: statement.expression, node: statement });
+      continue;
     }
     if (ts.isExpressionStatement(statement)
       && ts.isBinaryExpression(statement.expression)
       && statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken
-      && ts.isPropertyAccessExpression(statement.expression.left)) {
-      const left = statement.expression.left;
-      if (ts.isIdentifier(left.expression)
-        && ((left.expression.text === "module" && left.name.text === "exports")
-          || (left.expression.text === "exports" && left.name.text === "default"))) {
-        return statement.expression.right;
-      }
+      && isModuleExportsOrExportsDefault(statement.expression.left)) {
+      topLevelExports.push({ expression: statement.expression.right, node: statement.expression });
     }
   }
-  return null;
+
+  // Detect conditional/nested exports or post-export mutations of module.exports / exports.
+  let dynamicExportNode: ts.Node | null = null;
+  const topLevelExportNodes = new Set(topLevelExports.map((entry) => entry.node));
+  const visit = (node: ts.Node): void => {
+    if (dynamicExportNode) {
+      return;
+    }
+    if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind)) {
+      if (isModuleExportsOrExportsDefault(node.left)) {
+        if (!topLevelExportNodes.has(node)) {
+          dynamicExportNode = node;
+          return;
+        }
+      } else if (isNestedUnderModuleExports(node.left)) {
+        dynamicExportNode = node;
+        return;
+      }
+    } else if (ts.isDeleteExpression(node) && isNestedUnderModuleExports(node.expression)) {
+      dynamicExportNode = node;
+      return;
+    } else if (ts.isCallExpression(node)) {
+      for (const arg of node.arguments) {
+        if (isModuleExportsOrExportsDefault(arg) || isNestedUnderModuleExports(arg)) {
+          dynamicExportNode = node;
+          return;
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  if (dynamicExportNode) {
+    return { kind: "dynamic", node: dynamicExportNode };
+  }
+  if (topLevelExports.length === 0) {
+    return { kind: "missing" };
+  }
+  if (topLevelExports.length > 1) {
+    return { kind: "dynamic", node: topLevelExports[1].node };
+  }
+  return { kind: "expression", expression: topLevelExports[0].expression };
+}
+
+function isModuleExportsOrExportsDefault(node: ts.Node): boolean {
+  return ts.isPropertyAccessExpression(node)
+    && ts.isIdentifier(node.expression)
+    && ((node.expression.text === "module" && node.name.text === "exports")
+      || (node.expression.text === "exports" && node.name.text === "default"));
+}
+
+function isNestedUnderModuleExports(node: ts.Node): boolean {
+  let current: ts.Node = node;
+  while (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current)) {
+    if (isModuleExportsOrExportsDefault(current.expression)) {
+      return true;
+    }
+    if (ts.isIdentifier(current.expression) && current.expression.text === "exports") {
+      return true;
+    }
+    current = current.expression;
+  }
+  return false;
 }
 
 function resolveStaticConfigObject(
   expression: ts.Expression,
-  consts: ReadonlyMap<string, ts.Expression | null>,
+  consts: SafeTopLevelConsts,
+  bindings: DrizzleDefineConfigBindings,
   visited: Set<string>
 ): { kind: "object"; object: ts.ObjectLiteralExpression } | { kind: "executable"; node: ts.Node } | { kind: "dynamic"; node: ts.Node } {
   const unwrapped = unwrapStaticWrappers(expression);
@@ -995,18 +1341,24 @@ function resolveStaticConfigObject(
     if (visited.has(name)) {
       return { kind: "dynamic", node: unwrapped };
     }
-    const target = consts.get(name);
+    const target = consts.unmutatedObjectConsts.get(name);
     if (!target) {
       return { kind: "dynamic", node: unwrapped };
     }
     visited.add(name);
-    return resolveStaticConfigObject(target, consts, visited);
+    return resolveStaticConfigObject(target, consts, bindings, visited);
   }
   if (ts.isCallExpression(unwrapped)) {
-    const isDefineConfig = (ts.isIdentifier(unwrapped.expression) && unwrapped.expression.text === "defineConfig")
-      || (ts.isPropertyAccessExpression(unwrapped.expression) && unwrapped.expression.name.text === "defineConfig");
-    if (isDefineConfig && unwrapped.arguments.length >= 1) {
-      return resolveStaticConfigObject(unwrapped.arguments[0], consts, visited);
+    const isVerifiedDirect = ts.isIdentifier(unwrapped.expression)
+      && bindings.directNames.has(unwrapped.expression.text);
+    const isVerifiedNamespace = ts.isPropertyAccessExpression(unwrapped.expression)
+      && ts.isIdentifier(unwrapped.expression.expression)
+      && bindings.namespaceNames.has(unwrapped.expression.expression.text)
+      && unwrapped.expression.name.text === "defineConfig";
+    if ((isVerifiedDirect || isVerifiedNamespace)
+      && unwrapped.arguments.length === 1
+      && !ts.isSpreadElement(unwrapped.arguments[0])) {
+      return resolveStaticConfigObject(unwrapped.arguments[0], consts, bindings, visited);
     }
     return { kind: "executable", node: unwrapped };
   }
@@ -1043,37 +1395,27 @@ function staticPropertyName(prop: ts.ObjectLiteralElementLike): string | null {
 
 function extractStaticStringPropertyValue(
   prop: ts.ObjectLiteralElementLike,
-  consts: ReadonlyMap<string, ts.Expression | null>
+  consts: SafeTopLevelConsts
 ): string | null {
   if (ts.isPropertyAssignment(prop)) {
-    return resolveStaticStringLiteral(prop.initializer, consts, new Set<string>());
+    return resolveStaticStringLiteral(prop.initializer, consts);
   }
   if (ts.isShorthandPropertyAssignment(prop)) {
-    return resolveStaticStringLiteral(prop.name, consts, new Set<string>());
+    return resolveStaticStringLiteral(prop.name, consts);
   }
   return null;
 }
 
 function resolveStaticStringLiteral(
   expression: ts.Expression,
-  consts: ReadonlyMap<string, ts.Expression | null>,
-  visited: Set<string>
+  consts: SafeTopLevelConsts
 ): string | null {
   const unwrapped = unwrapStaticWrappers(expression);
   if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
     return unwrapped.text;
   }
   if (ts.isIdentifier(unwrapped)) {
-    const name = unwrapped.text;
-    if (visited.has(name)) {
-      return null;
-    }
-    const target = consts.get(name);
-    if (!target) {
-      return null;
-    }
-    visited.add(name);
-    return resolveStaticStringLiteral(target, consts, visited);
+    return consts.stringLiteralConsts.get(unwrapped.text) ?? null;
   }
   return null;
 }

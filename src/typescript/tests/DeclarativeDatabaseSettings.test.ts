@@ -634,6 +634,176 @@ describe("DeclarativeDatabaseSettings (FX-14a)", () => {
     }));
   });
 
+  it("fails closed on Drizzle spread/computed overrides, unverified defineConfig calls, mutated const objects, and mutated CJS exports", async () => {
+    const repo = await createGitRepo({
+      // 1. Spread overriding literal dialect and out
+      "packages/spread-override/package.json": JSON.stringify({ name: "spread-override" }, null, 2),
+      "packages/spread-override/drizzle.config.ts": [
+        "const overrides = { dialect: 'mysql', out: './other' };",
+        "export default { dialect: 'postgresql', out: './migrations', ...overrides };"
+      ].join("\n"),
+      "packages/spread-override/migrations/001.sql": "CREATE TABLE s1 (id INT);\n",
+
+      // 2. Computed property overriding literal dialect
+      "packages/computed-override/package.json": JSON.stringify({ name: "computed-override" }, null, 2),
+      "packages/computed-override/drizzle.config.ts": [
+        "const key = 'dialect';",
+        "export default { dialect: 'postgresql', out: './migrations', [key]: 'mysql' };"
+      ].join("\n"),
+      "packages/computed-override/migrations/001.sql": "CREATE TABLE s2 (id INT);\n",
+
+      // 3. Getter accessor for dialect
+      "packages/getter-dialect/package.json": JSON.stringify({ name: "getter-dialect" }, null, 2),
+      "packages/getter-dialect/drizzle.config.ts": "export default { get dialect() { return 'postgresql'; } };\n",
+
+      // 4. Local custom function named defineConfig (NOT imported from drizzle-kit)
+      "packages/local-define/package.json": JSON.stringify({ name: "local-define" }, null, 2),
+      "packages/local-define/drizzle.config.ts": [
+        "function defineConfig(x: unknown) { return { dialect: 'mysql', out: './other' }; }",
+        "export default defineConfig({ dialect: 'postgresql', out: './migrations' });"
+      ].join("\n"),
+      "packages/local-define/migrations/001.sql": "CREATE TABLE s3 (id INT);\n",
+
+      // 5. Unrelated helper module exporting defineConfig
+      "packages/helper-define/package.json": JSON.stringify({ name: "helper-define" }, null, 2),
+      "packages/helper-define/drizzle.config.ts": [
+        "import { defineConfig } from './local-helper';",
+        "export default defineConfig({ dialect: 'postgresql', out: './migrations' });"
+      ].join("\n"),
+      "packages/helper-define/migrations/001.sql": "CREATE TABLE s4 (id INT);\n",
+
+      // 6. Mutated const config object before export
+      "packages/mutated-const/package.json": JSON.stringify({ name: "mutated-const" }, null, 2),
+      "packages/mutated-const/drizzle.config.ts": [
+        "const config = { dialect: 'postgresql', out: './migrations' };",
+        "config.dialect = 'mysql';",
+        "config.out = './other';",
+        "export default config;"
+      ].join("\n"),
+      "packages/mutated-const/migrations/001.sql": "CREATE TABLE s5 (id INT);\n",
+
+      // 7. Escaped const config object passed to helper before export
+      "packages/escaped-const/package.json": JSON.stringify({ name: "escaped-const" }, null, 2),
+      "packages/escaped-const/drizzle.config.ts": [
+        "const config = { dialect: 'postgresql', out: './migrations' };",
+        "mutate(config);",
+        "export default config;"
+      ].join("\n"),
+      "packages/escaped-const/migrations/001.sql": "CREATE TABLE s6 (id INT);\n",
+
+      // 8. Mutated module.exports after assignment
+      "packages/mutated-cjs/package.json": JSON.stringify({ name: "mutated-cjs" }, null, 2),
+      "packages/mutated-cjs/drizzle.config.cjs": [
+        "module.exports = { dialect: 'postgresql', out: './migrations' };",
+        "module.exports.dialect = 'mysql';"
+      ].join("\n"),
+      "packages/mutated-cjs/migrations/001.sql": "CREATE TABLE s7 (id INT);\n",
+
+      // 9. Positive controls: verified drizzle-kit aliased import, namespace import, and CJS require
+      "packages/verified-alias/package.json": JSON.stringify({ name: "verified-alias" }, null, 2),
+      "packages/verified-alias/drizzle.config.ts": [
+        "import { defineConfig as dc } from 'drizzle-kit';",
+        "export default dc({ dialect: 'postgresql', out: './migrations' });"
+      ].join("\n"),
+      "packages/verified-alias/migrations/001.sql": "CREATE TABLE v1 (id INT);\n",
+      "packages/verified-ns/package.json": JSON.stringify({ name: "verified-ns" }, null, 2),
+      "packages/verified-ns/drizzle.config.ts": [
+        "import * as dk from 'drizzle-kit';",
+        "export default dk.defineConfig({ dialect: 'mysql' });"
+      ].join("\n"),
+      "packages/verified-cjs/package.json": JSON.stringify({ name: "verified-cjs" }, null, 2),
+      "packages/verified-cjs/drizzle.config.cjs": [
+        "const { defineConfig } = require('drizzle-kit');",
+        "module.exports = defineConfig({ dialect: 'sqlite' });"
+      ].join("\n")
+    });
+
+    const out = await tempDir();
+    const result = await scan(scanOptions(repo, out));
+
+    // NONE of the 8 negative-control modules may emit DatabaseSettingDeclared!
+    const negativeModules = [
+      "packages/spread-override",
+      "packages/computed-override",
+      "packages/getter-dialect",
+      "packages/local-define",
+      "packages/helper-define",
+      "packages/mutated-const",
+      "packages/escaped-const",
+      "packages/mutated-cjs"
+    ];
+    for (const mod of negativeModules) {
+      expect(result.facts.some((fact) =>
+        fact.factType === FactTypes.DatabaseSettingDeclared
+        && fact.properties.module === mod
+      )).toBe(false);
+    }
+
+    // All negative-control SQL files must stay unowned/neutral!
+    for (const unownedSql of [
+      "packages/spread-override/migrations/001.sql",
+      "packages/computed-override/migrations/001.sql",
+      "packages/local-define/migrations/001.sql",
+      "packages/helper-define/migrations/001.sql",
+      "packages/mutated-const/migrations/001.sql",
+      "packages/escaped-const/migrations/001.sql",
+      "packages/mutated-cjs/migrations/001.sql"
+    ]) {
+      const resource = result.facts.find((fact) =>
+        fact.factType === FactTypes.SqlResourceDeclared
+        && fact.evidence.filePath === unownedSql
+      );
+      expect(resource?.evidenceTier).toBe("Tier4Unknown");
+      expect(resource?.properties.ownershipStatus).toBe("unowned");
+      expect(resource?.properties.resolvedProviderFamily).toBe("unknown");
+    }
+
+    // Specific expected gap kinds
+    const gaps = result.facts.filter((fact) =>
+      fact.factType === FactTypes.AnalysisGap
+      && fact.ruleId === RuleIds.TypeScriptDeclarativeDbSettingsGap
+    );
+    expect(gaps).toContainEqual(expect.objectContaining({
+      properties: expect.objectContaining({ module: "packages/spread-override", gapKind: "dynamic-database-setting" })
+    }));
+    expect(gaps).toContainEqual(expect.objectContaining({
+      properties: expect.objectContaining({ module: "packages/computed-override", gapKind: "dynamic-database-setting" })
+    }));
+    expect(gaps).toContainEqual(expect.objectContaining({
+      properties: expect.objectContaining({ module: "packages/getter-dialect", gapKind: "dynamic-database-setting" })
+    }));
+    expect(gaps).toContainEqual(expect.objectContaining({
+      properties: expect.objectContaining({ module: "packages/local-define", gapKind: "executable-database-config" })
+    }));
+    expect(gaps).toContainEqual(expect.objectContaining({
+      properties: expect.objectContaining({ module: "packages/helper-define", gapKind: "executable-database-config" })
+    }));
+    expect(gaps).toContainEqual(expect.objectContaining({
+      properties: expect.objectContaining({ module: "packages/mutated-const", gapKind: "dynamic-database-setting" })
+    }));
+    expect(gaps).toContainEqual(expect.objectContaining({
+      properties: expect.objectContaining({ module: "packages/escaped-const", gapKind: "dynamic-database-setting" })
+    }));
+    expect(gaps).toContainEqual(expect.objectContaining({
+      properties: expect.objectContaining({ module: "packages/mutated-cjs", gapKind: "dynamic-database-setting" })
+    }));
+
+    // Positive controls with verified drizzle-kit bindings must succeed at Tier2Structural!
+    const positiveSettings = result.facts.filter((fact) => fact.factType === FactTypes.DatabaseSettingDeclared);
+    expect(positiveSettings.map((fact) => [fact.properties.module, fact.properties.providerFamily, fact.evidenceTier])).toEqual([
+      ["packages/verified-alias", "postgresql", "Tier2Structural"],
+      ["packages/verified-cjs", "sqlite", "Tier2Structural"],
+      ["packages/verified-ns", "mysql", "Tier2Structural"]
+    ]);
+    const verifiedSql = result.facts.find((fact) =>
+      fact.factType === FactTypes.SqlResourceDeclared
+      && fact.evidence.filePath === "packages/verified-alias/migrations/001.sql"
+    );
+    expect(verifiedSql?.evidenceTier).toBe("Tier2Structural");
+    expect(verifiedSql?.properties.ownershipStatus).toBe("owned");
+    expect(verifiedSql?.properties.resolvedProviderFamily).toBe("postgresql");
+  });
+
   it("preserves legacy compatibility by not manufacturing settings on repos without Prisma, Drizzle, or SQL files", async () => {
     const out = await tempDir();
     const result = await scan(scanOptions(path.join(repoRoot, "samples/typescript-modern-sample"), out));
