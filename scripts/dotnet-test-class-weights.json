@@ -1,401 +1,529 @@
 {
   "schemaVersion": "dotnet-test-class-weights.v1",
-  "generatorSha256": "e6d1a93240bebeda25be4539befb9d58bd0292fae2fc00351261f31e7bdbf835",
+  "generatorSha256": "1b39318040c0b0e817d9effdc2c4d56b126439c70e5cf1c17462117d8b6a1a50",
   "boundedInputKind": "privacy-projected-class-durations",
-  "boundedInputSha256": "41371eec9708cb4cd4b30e926624a0ef9e3c2414883598b0ccefe9b800e2ecec",
+  "boundedInputSha256": "722587fa47adb4175b8b82e35dbf4aa9f8c9dd2928dc5b8aaf82733185e987c0",
   "source": {
-    "commit": "5b4f4f7fa",
-    "runner": "ubuntu-latest (hosted, 4 vCPU, four shards)",
-    "started": "2026-10-20T05:05:45.7858039+00:00",
-    "finished": "2026-10-20T05:12:43.5185277+00:00",
-    "total": 4394,
-    "executed": 4392,
-    "passed": 4392,
+    "commit": "b4e74fe92",
+    "runner": "ubuntu-latest",
+    "started": "2027-01-01T04:41:22.7669776+00:00",
+    "finished": "2027-01-01T04:49:42.2587092+00:00",
+    "total": 6864,
+    "executed": 6861,
+    "passed": 6861,
     "failed": 0
   },
   "classes": {
     "TraceMap.Tests.AccessCopyCloneCandidateTests": {
-      "seconds": 0.159,
+      "seconds": 0.171,
       "tests": 9
     },
     "TraceMap.Tests.AccessDesignEvidenceCompositionTests": {
-      "seconds": 1.952,
+      "seconds": 2.192,
       "tests": 21
     },
     "TraceMap.Tests.AccessDesignEvidenceReaderTests": {
-      "seconds": 0.211,
+      "seconds": 0.262,
       "tests": 50
     },
     "TraceMap.Tests.AccessExpressionProjectorTests": {
-      "seconds": 0.014,
+      "seconds": 0.047,
       "tests": 27
     },
     "TraceMap.Tests.AccessFoundationTests": {
-      "seconds": 0.882,
+      "seconds": 3.515,
       "tests": 90
     },
     "TraceMap.Tests.AccessLocalReviewBundleTests": {
-      "seconds": 1.307,
+      "seconds": 2.033,
       "tests": 13
     },
     "TraceMap.Tests.AccessMacroReportingTests": {
-      "seconds": 1.471,
+      "seconds": 0.965,
       "tests": 11
     },
     "TraceMap.Tests.AccessParallelsSourceRunnerTests": {
-      "seconds": 0.003,
+      "seconds": 0.015,
       "tests": 7
     },
     "TraceMap.Tests.AccessScreenDataFlowTests": {
-      "seconds": 0.353,
+      "seconds": 0.48,
       "tests": 26
     },
     "TraceMap.Tests.AccessUiProjectionTests": {
-      "seconds": 0.594,
+      "seconds": 0.567,
       "tests": 43
     },
     "TraceMap.Tests.AccessVbaProjectionTests": {
-      "seconds": 0.509,
+      "seconds": 0.418,
       "tests": 25
     },
     "TraceMap.Tests.AccessVbaSourceExportTests": {
-      "seconds": 0.029,
+      "seconds": 0.017,
       "tests": 4
     },
     "TraceMap.Tests.AnalyzerCapabilityDiagnosticTests": {
-      "seconds": 4.545,
+      "seconds": 3.601,
       "tests": 10
     },
     "TraceMap.Tests.ApiDtoContractDiffTests": {
-      "seconds": 2.817,
+      "seconds": 1.578,
       "tests": 16
     },
     "TraceMap.Tests.AppCodeRegistrationMatrixTests": {
-      "seconds": 0.284,
+      "seconds": 1.012,
       "tests": 93
     },
     "TraceMap.Tests.BackendExtractionSampleTests": {
-      "seconds": 1.901,
+      "seconds": 2.454,
       "tests": 1
     },
     "TraceMap.Tests.BuildEnvironmentDiagnosticTests": {
-      "seconds": 18.287,
+      "seconds": 10.419,
       "tests": 26
     },
+    "TraceMap.Tests.CSharpComparisonTests": {
+      "seconds": 23.72,
+      "tests": 13
+    },
     "TraceMap.Tests.CSharpFullSnapshotStabilityTests": {
-      "seconds": 19.845,
+      "seconds": 27.783,
       "tests": 12
     },
     "TraceMap.Tests.CSharpGraphCorrectnessFixtureTests": {
-      "seconds": 9.151,
+      "seconds": 8.865,
       "tests": 5
     },
     "TraceMap.Tests.CSharpIdentityReceiverFixtureTests": {
-      "seconds": 3.251,
+      "seconds": 1.757,
       "tests": 2
     },
     "TraceMap.Tests.CSharpLegacyIncompleteFixtureTests": {
-      "seconds": 1.771,
+      "seconds": 2.301,
       "tests": 2
     },
+    "TraceMap.Tests.CSharpMemberIdentityTests": {
+      "seconds": 6.643,
+      "tests": 6
+    },
+    "TraceMap.Tests.CSharpMethodIdentityTests": {
+      "seconds": 4.395,
+      "tests": 11
+    },
     "TraceMap.Tests.CSharpSemanticExtractorTests": {
-      "seconds": 9.052,
+      "seconds": 12.41,
       "tests": 10
     },
     "TraceMap.Tests.CSharpSyntaxExtractorTests": {
-      "seconds": 1.579,
+      "seconds": 1.349,
       "tests": 8
     },
     "TraceMap.Tests.CentralPackageVersionTests": {
-      "seconds": 0.012,
+      "seconds": 0.026,
       "tests": 6
     },
     "TraceMap.Tests.CiWorkflowProducerEvidenceTests": {
-      "seconds": 6.708,
-      "tests": 65
+      "seconds": 7.333,
+      "tests": 157
     },
     "TraceMap.Tests.CliTests": {
-      "seconds": 8.69,
+      "seconds": 20.482,
       "tests": 14
     },
     "TraceMap.Tests.ComReferenceWorkspaceFallbackTests": {
-      "seconds": 0.794,
+      "seconds": 0.957,
       "tests": 6
     },
     "TraceMap.Tests.CombineTests": {
-      "seconds": 2.693,
+      "seconds": 4.678,
       "tests": 4
     },
     "TraceMap.Tests.CombinedChangeImpactTests": {
-      "seconds": 3.583,
+      "seconds": 4.998,
       "tests": 13
     },
     "TraceMap.Tests.CombinedDependencyDiffTests": {
-      "seconds": 9.914,
-      "tests": 17
+      "seconds": 5.961,
+      "tests": 18
     },
     "TraceMap.Tests.CombinedDependencyPathTests": {
-      "seconds": 7.297,
-      "tests": 95
+      "seconds": 12.87,
+      "tests": 102
     },
     "TraceMap.Tests.CombinedDependencyReportTests": {
-      "seconds": 4.798,
+      "seconds": 3.267,
       "tests": 22
     },
     "TraceMap.Tests.CombinedReverseQueryTests": {
-      "seconds": 2.557,
+      "seconds": 2.055,
       "tests": 16
     },
     "TraceMap.Tests.CombinedRouteFlowTests": {
-      "seconds": 16.24,
+      "seconds": 13.98,
       "tests": 87
     },
     "TraceMap.Tests.CompiledAdmissionWorkUsageTests": {
-      "seconds": 0.028,
+      "seconds": 0.082,
       "tests": 18
     },
     "TraceMap.Tests.CompiledAttachmentCombineTests": {
-      "seconds": 7.942,
-      "tests": 22
+      "seconds": 13.436,
+      "tests": 24
     },
     "TraceMap.Tests.CompiledAttachmentProducerTests": {
-      "seconds": 2.089,
+      "seconds": 3.831,
       "tests": 24
     },
     "TraceMap.Tests.CompiledBaselinePrewalkTests": {
-      "seconds": 1.237,
+      "seconds": 1.242,
       "tests": 5
     },
     "TraceMap.Tests.CompiledTwoHopCutoffTests": {
-      "seconds": 2.369,
+      "seconds": 8.062,
       "tests": 12
     },
     "TraceMap.Tests.ConstructedGenericSampleTests": {
-      "seconds": 19.818,
+      "seconds": 16.724,
       "tests": 6
     },
     "TraceMap.Tests.ConstructedGenericSignatureTests": {
-      "seconds": 0.001,
+      "seconds": 0.002,
       "tests": 10
     },
     "TraceMap.Tests.ContractDeltaImpactV2Tests": {
-      "seconds": 0.82,
+      "seconds": 1.082,
       "tests": 14
     },
+    "TraceMap.Tests.DataSetLifecycleBoundaryTests": {
+      "seconds": 0.013,
+      "tests": 12
+    },
     "TraceMap.Tests.DatabaseCommandStateTests": {
-      "seconds": 7.005,
+      "seconds": 11.431,
       "tests": 11
     },
     "TraceMap.Tests.DatabaseDesignReviewTests": {
-      "seconds": 0.794,
-      "tests": 10
+      "seconds": 1.55,
+      "tests": 11
     },
     "TraceMap.Tests.DeepProjectlessNativeWorkflowTests": {
-      "seconds": 42.947,
+      "seconds": 41.701,
       "tests": 1
     },
     "TraceMap.Tests.DepsJsonEvidenceTests": {
-      "seconds": 1.448,
+      "seconds": 8.682,
       "tests": 41
     },
     "TraceMap.Tests.DirectoryLinkFixtureTests": {
-      "seconds": 0.005,
+      "seconds": 0.001,
       "tests": 1
     },
+    "TraceMap.Tests.DnnSqlValidationTests": {
+      "seconds": 12.702,
+      "tests": 4
+    },
     "TraceMap.Tests.EndpointAlignmentTests": {
-      "seconds": 0.299,
+      "seconds": 0.368,
       "tests": 6
     },
     "TraceMap.Tests.EvidenceDocsExportTests": {
-      "seconds": 6.817,
+      "seconds": 6.412,
       "tests": 26
     },
     "TraceMap.Tests.ExactSourceScopeTests": {
-      "seconds": 6.428,
+      "seconds": 14.539,
       "tests": 9
     },
     "TraceMap.Tests.ExplicitVisualBasicContextTests": {
-      "seconds": 14.502,
+      "seconds": 14.906,
       "tests": 52
     },
     "TraceMap.Tests.FrameworkMigrationAdversarialRegressionTests": {
-      "seconds": 1.736,
+      "seconds": 1.955,
       "tests": 8
     },
     "TraceMap.Tests.FrameworkMigrationCompositionTests": {
-      "seconds": 1.103,
+      "seconds": 0.424,
       "tests": 3
     },
     "TraceMap.Tests.FrameworkMigrationConsumerAuditTests": {
-      "seconds": 2.199,
+      "seconds": 0.979,
       "tests": 5
     },
     "TraceMap.Tests.FrameworkMigrationEvidenceExtractorTests": {
-      "seconds": 4.013,
+      "seconds": 8.433,
       "tests": 31
     },
     "TraceMap.Tests.FrameworkSignatureCandidateTests": {
-      "seconds": 10.646,
+      "seconds": 12.593,
       "tests": 109
     },
     "TraceMap.Tests.GeneratedSemanticPathTests": {
-      "seconds": 5.616,
+      "seconds": 5.463,
       "tests": 7
     },
     "TraceMap.Tests.GitMetadataOutputTests": {
-      "seconds": 1.208,
+      "seconds": 1.221,
       "tests": 12
     },
     "TraceMap.Tests.GroupedCompiledPathHandoffTests": {
-      "seconds": 0.776,
-      "tests": 42
+      "seconds": 1.039,
+      "tests": 49
     },
     "TraceMap.Tests.HttpEntryBoundaryRegressionTests": {
-      "seconds": 19.976,
-      "tests": 19
+      "seconds": 23.453,
+      "tests": 22
+    },
+    "TraceMap.Tests.HttpReportProvenanceInteropTests": {
+      "seconds": 0.001,
+      "tests": 1
+    },
+    "TraceMap.Tests.HttpRequestMethodEvidenceTests": {
+      "seconds": 12.739,
+      "tests": 57
     },
     "TraceMap.Tests.IlAsmIldasmParityGateTests": {
-      "seconds": 0.013,
+      "seconds": 0.081,
       "tests": 8
     },
     "TraceMap.Tests.IlBodyEvidenceExtractorTests": {
-      "seconds": 86.092,
+      "seconds": 60.56,
       "tests": 18
     },
     "TraceMap.Tests.IlBodyEvidenceExtractorTestsArtifactsAndReaders": {
-      "seconds": 90.476,
+      "seconds": 95.948,
       "tests": 18
     },
     "TraceMap.Tests.IlBodyEvidenceExtractorTestsCollections": {
-      "seconds": 34.158,
+      "seconds": 57.017,
       "tests": 6
     },
     "TraceMap.Tests.IlBodyEvidenceExtractorTestsDecoding": {
-      "seconds": 36.122,
-      "tests": 14
+      "seconds": 43.729,
+      "tests": 15
     },
     "TraceMap.Tests.IlBodyEvidenceExtractorTestsEventWiring": {
-      "seconds": 36.459,
+      "seconds": 35.475,
       "tests": 8
     },
     "TraceMap.Tests.IlBodyEvidenceExtractorTestsLateBinding": {
-      "seconds": 22.212,
+      "seconds": 16.845,
       "tests": 10
     },
     "TraceMap.Tests.IlBodyEvidenceExtractorTestsNarrowing": {
-      "seconds": 15.215,
+      "seconds": 22.653,
       "tests": 7
     },
     "TraceMap.Tests.IlBodyEvidenceExtractorTestsOverloadAmbiguity": {
-      "seconds": 19.374,
+      "seconds": 17.988,
       "tests": 6
     },
     "TraceMap.Tests.IlBodyEvidenceExtractorTestsReceivers": {
-      "seconds": 39.466,
+      "seconds": 55.745,
       "tests": 8
     },
     "TraceMap.Tests.IlCallValueExtractorTests": {
-      "seconds": 0.074,
+      "seconds": 0.063,
       "tests": 35
     },
     "TraceMap.Tests.IlCommandBindingExtractorTests": {
-      "seconds": 17.741,
+      "seconds": 20.155,
       "tests": 70
     },
     "TraceMap.Tests.IlDasmTextParserTests": {
-      "seconds": 0.035,
+      "seconds": 0.061,
       "tests": 26
     },
+    "TraceMap.Tests.IlObjectBodyRetentionTests": {
+      "seconds": 3.664,
+      "tests": 11
+    },
     "TraceMap.Tests.IlRewriteAssemblyTopologyTests": {
-      "seconds": 24.734,
+      "seconds": 47.17,
       "tests": 6
     },
     "TraceMap.Tests.IlRewriteControlFlowEvidenceExtractorTests": {
-      "seconds": 96.417,
+      "seconds": 63.836,
       "tests": 16
     },
     "TraceMap.Tests.IlRewriteEmbeddedPdbTests": {
-      "seconds": 0.38,
+      "seconds": 0.39,
       "tests": 7
     },
     "TraceMap.Tests.IlRewriteEvidenceExtractorTests": {
-      "seconds": 55.593,
+      "seconds": 44.084,
       "tests": 16
     },
     "TraceMap.Tests.IlRewriteEvidenceExtractorTestsGaps": {
-      "seconds": 67.492,
+      "seconds": 70.927,
       "tests": 11
     },
     "TraceMap.Tests.IlRewriteEvidenceExtractorTestsLanesAndArtifacts": {
-      "seconds": 67.358,
+      "seconds": 57.179,
       "tests": 16
     },
     "TraceMap.Tests.IlRewriteMemberShapeEvidenceExtractorTests": {
-      "seconds": 39.57,
+      "seconds": 48.669,
       "tests": 15
     },
     "TraceMap.Tests.IlRewritePdbEvidenceExtractorTests": {
-      "seconds": 214.267,
+      "seconds": 133.526,
       "tests": 30
     },
     "TraceMap.Tests.IlRewritePublicIntegrationTests": {
-      "seconds": 0.414,
+      "seconds": 0.246,
       "tests": 1
     },
+    "TraceMap.Tests.IlSqlAdjacentCatalogTests": {
+      "seconds": 6.832,
+      "tests": 11
+    },
+    "TraceMap.Tests.IlSqlClosureShapeTests": {
+      "seconds": 61.232,
+      "tests": 105
+    },
+    "TraceMap.Tests.IlSqlCompiledScalarTests": {
+      "seconds": 15.904,
+      "tests": 9
+    },
+    "TraceMap.Tests.IlSqlConstructorOwnerTests": {
+      "seconds": 2.458,
+      "tests": 8
+    },
+    "TraceMap.Tests.IlSqlExternalTraceTests": {
+      "seconds": 13.055,
+      "tests": 11
+    },
+    "TraceMap.Tests.IlSqlInfoMessageTests": {
+      "seconds": 25.909,
+      "tests": 37
+    },
+    "TraceMap.Tests.IlSqlLifecycleBudgetTests": {
+      "seconds": 8.028,
+      "tests": 6
+    },
+    "TraceMap.Tests.IlSqlLifecycleEntryTests": {
+      "seconds": 27.649,
+      "tests": 10
+    },
+    "TraceMap.Tests.IlSqlLifecycleExtractorTests": {
+      "seconds": 65.461,
+      "tests": 54
+    },
+    "TraceMap.Tests.IlSqlLifecycleLegacyBaseTests": {
+      "seconds": 0.597,
+      "tests": 3
+    },
+    "TraceMap.Tests.IlSqlLifecycleLegacyCollectionTests": {
+      "seconds": 1.109,
+      "tests": 5
+    },
+    "TraceMap.Tests.IlSqlLifecycleSliceTests": {
+      "seconds": 0.012,
+      "tests": 6
+    },
+    "TraceMap.Tests.IlSqlNullFoldPinTests": {
+      "seconds": 0.916,
+      "tests": 2
+    },
+    "TraceMap.Tests.IlSqlObjectPathExtractorTests": {
+      "seconds": 3.967,
+      "tests": 16
+    },
+    "TraceMap.Tests.IlSqlOpaqueInitializerTests": {
+      "seconds": 11.963,
+      "tests": 9
+    },
+    "TraceMap.Tests.IlSqlOpaqueLookaheadTests": {
+      "seconds": 1.638,
+      "tests": 6
+    },
+    "TraceMap.Tests.IlSqlOpcodeDiagnosticTests": {
+      "seconds": 10.906,
+      "tests": 4
+    },
+    "TraceMap.Tests.IlSqlPolarityPinTests": {
+      "seconds": 0.561,
+      "tests": 1
+    },
+    "TraceMap.Tests.IlSqlShapeExtractorTests": {
+      "seconds": 2.368,
+      "tests": 14
+    },
+    "TraceMap.Tests.IlSqlStateControlNativeTests": {
+      "seconds": 7.628,
+      "tests": 2
+    },
+    "TraceMap.Tests.IlSqlStateControlTests": {
+      "seconds": 10.672,
+      "tests": 22
+    },
+    "TraceMap.Tests.IlSqlTraceArgumentTests": {
+      "seconds": 2.17,
+      "tests": 8
+    },
+    "TraceMap.Tests.IlSqlTraceStackNameTests": {
+      "seconds": 2.993,
+      "tests": 9
+    },
+    "TraceMap.Tests.IlStringArrayValueTests": {
+      "seconds": 0.035,
+      "tests": 24
+    },
     "TraceMap.Tests.IndexedGraphPayloadTests": {
-      "seconds": 0.004,
+      "seconds": 0.065,
       "tests": 5
     },
     "TraceMap.Tests.InlineReceiverMigrationTests": {
-      "seconds": 0.184,
+      "seconds": 0.161,
       "tests": 6
     },
     "TraceMap.Tests.IntegratedMigrationReportTests": {
-      "seconds": 0.315,
+      "seconds": 0.262,
       "tests": 4
     },
     "TraceMap.Tests.IntegrationExtractorTests": {
-      "seconds": 0.186,
+      "seconds": 0.26,
       "tests": 6
     },
     "TraceMap.Tests.JsonlFactWriterTests": {
-      "seconds": 0.011,
+      "seconds": 0.802,
       "tests": 1
     },
     "TraceMap.Tests.LazyConstructorLoggingTests": {
-      "seconds": 28.734,
+      "seconds": 44.35,
       "tests": 59
     },
     "TraceMap.Tests.LegacyAsmxExtractorTests": {
-      "seconds": 0.359,
+      "seconds": 0.429,
       "tests": 13
     },
     "TraceMap.Tests.LegacyAspNetExtractorTests": {
-      "seconds": 1.275,
+      "seconds": 1.202,
       "tests": 23
     },
     "TraceMap.Tests.LegacyBaselineArtifactsTests": {
-      "seconds": 0.439,
+      "seconds": 0.328,
       "tests": 28
     },
     "TraceMap.Tests.LegacyBatchDataMovementExtractorTests": {
-      "seconds": 0.653,
+      "seconds": 1.282,
       "tests": 11
     },
     "TraceMap.Tests.LegacyDataEdmxSymbolCompositionTests": {
-      "seconds": 43.814,
+      "seconds": 42.391,
       "tests": 30
     },
     "TraceMap.Tests.LegacyDataMetadataExtractorTests": {
-      "seconds": 3.301,
+      "seconds": 3.401,
       "tests": 59
     },
     "TraceMap.Tests.LegacyDataModelDescriptorProjectionTests": {
-      "seconds": 0.005,
+      "seconds": 0.021,
       "tests": 4
     },
     "TraceMap.Tests.LegacyDataModelRuleCatalogTests": {
-      "seconds": 0.087,
+      "seconds": 0.036,
       "tests": 5
     },
     "TraceMap.Tests.LegacyDataRelationshipGapClassifierTests": {
@@ -403,55 +531,59 @@
       "tests": 5
     },
     "TraceMap.Tests.LegacyEvidencePackTests": {
-      "seconds": 0.426,
+      "seconds": 0.517,
       "tests": 10
     },
     "TraceMap.Tests.LegacyFlowCompositionTests": {
-      "seconds": 2.197,
+      "seconds": 2.033,
       "tests": 25
     },
     "TraceMap.Tests.LegacyRemotingExtractorTests": {
-      "seconds": 4.493,
+      "seconds": 6.638,
       "tests": 9
     },
     "TraceMap.Tests.LegacyStoryReconciliationTests": {
-      "seconds": 0.179,
+      "seconds": 0.164,
       "tests": 3
     },
     "TraceMap.Tests.LegacyWcfExtractorTests": {
-      "seconds": 0.633,
+      "seconds": 0.811,
       "tests": 22
     },
     "TraceMap.Tests.LegacyWebFormsAdversarialFixtureTests": {
-      "seconds": 11.862,
+      "seconds": 12.268,
       "tests": 3
     },
     "TraceMap.Tests.LegacyWebFormsEventIdentityTests": {
-      "seconds": 1.233,
+      "seconds": 1.403,
       "tests": 6
     },
     "TraceMap.Tests.LegacyWebFormsExtractorTests": {
-      "seconds": 17.252,
-      "tests": 53
+      "seconds": 16.869,
+      "tests": 68
     },
     "TraceMap.Tests.LegacyWinFormsExtractorTests": {
-      "seconds": 0.644,
+      "seconds": 0.907,
       "tests": 19
     },
+    "TraceMap.Tests.LinqPipelineEvidenceTests": {
+      "seconds": 1.841,
+      "tests": 7
+    },
     "TraceMap.Tests.LocalReviewCommandTests": {
-      "seconds": 13.377,
+      "seconds": 13.647,
       "tests": 18
     },
     "TraceMap.Tests.ManagedMetadataExtractorTests": {
-      "seconds": 30.467,
+      "seconds": 18.298,
       "tests": 151
     },
     "TraceMap.Tests.MarkdownReportWriterTests": {
-      "seconds": 0.036,
+      "seconds": 0.018,
       "tests": 9
     },
     "TraceMap.Tests.MessageSurfaceTests": {
-      "seconds": 0.844,
+      "seconds": 1.54,
       "tests": 8
     },
     "TraceMap.Tests.MessyWorkspaceRegressionTests": {
@@ -459,199 +591,215 @@
       "tests": 58
     },
     "TraceMap.Tests.MigrationRegressionCorpusTests": {
-      "seconds": 0.117,
+      "seconds": 0.255,
       "tests": 2
     },
     "TraceMap.Tests.MsBuildBinlogExtractorTests": {
-      "seconds": 9.394,
+      "seconds": 4.936,
       "tests": 9
     },
-    "TraceMap.Tests.OracleAdaptationPinTests": {
-      "seconds": 0.066,
-      "tests": 4
-    },
-    "TraceMap.Tests.OracleCorpusLaneTests": {
-      "seconds": 5.942,
-      "tests": 5
-    },
-    "TraceMap.Tests.OracleGoldenLaneTests": {
-      "seconds": 1.101,
-      "tests": 6
-    },
-    "TraceMap.Tests.OracleRewriteSpikeTests": {
-      "seconds": 0.235,
-      "tests": 2
-    },
-    "TraceMap.Tests.OutboundHttpCoverageTests": {
-      "seconds": 128.221,
-      "tests": 14
-    },
-    "TraceMap.Tests.OutboundHttpLegacyCoverageTests": {
-      "seconds": 0.136,
+    "TraceMap.Tests.MsBuildRuntimeRegistrationTests": {
+      "seconds": 0.002,
       "tests": 1
     },
-    "TraceMap.Tests.OutboundHttpLegacyCoverageTestsCSharp": {
-      "seconds": 79.634,
-      "tests": 7
-    },
-    "TraceMap.Tests.OutboundHttpLegacyCoverageTestsVisualBasic": {
-      "seconds": 82.48,
-      "tests": 7
-    },
-    "TraceMap.Tests.PackageDecisionComparisonExternalClaimsTests": {
-      "seconds": 2.652,
-      "tests": 22
-    },
-    "TraceMap.Tests.PackageDecisionLockfileEvidenceTests": {
-      "seconds": 6.02,
-      "tests": 8
-    },
-    "TraceMap.Tests.PackageDecisionPythonJvmEvidenceTests": {
-      "seconds": 0.125,
-      "tests": 3
-    },
-    "TraceMap.Tests.PackageDecisionTests": {
-      "seconds": 0.922,
-      "tests": 17
-    },
-    "TraceMap.Tests.PackageProducedTests": {
-      "seconds": 0.017,
-      "tests": 9
-    },
-    "TraceMap.Tests.PackageUpgradeImpactTests": {
-      "seconds": 2.121,
-      "tests": 14
-    },
-    "TraceMap.Tests.PortablePdbExtractorTests": {
-      "seconds": 82.246,
-      "tests": 56
-    },
-    "TraceMap.Tests.PortfolioReportTests": {
-      "seconds": 1.735,
-      "tests": 24
-    },
-    "TraceMap.Tests.PostgresArchiveLinkExtractorTests": {
-      "seconds": 0.497,
-      "tests": 7
-    },
-    "TraceMap.Tests.PostgresPermissionEvidenceExtractorTests": {
-      "seconds": 0.214,
-      "tests": 13
-    },
-    "TraceMap.Tests.PostgresSchemaMigrationExtractorTests": {
-      "seconds": 0.29,
-      "tests": 24
-    },
-    "TraceMap.Tests.ProjectlessCompilationContextMatrixTests": {
-      "seconds": 0.307,
-      "tests": 36
-    },
-    "TraceMap.Tests.ProjectlessParameterCandidateTests": {
-      "seconds": 6.629,
-      "tests": 59
-    },
-    "TraceMap.Tests.ProjectlessSqlReportingTests": {
-      "seconds": 0.66,
-      "tests": 10
-    },
-    "TraceMap.Tests.ProjectlessVisualBasicHttpTests": {
-      "seconds": 0.388,
-      "tests": 13
-    },
-    "TraceMap.Tests.ProjectlessVisualBasicWebFormsDiagnosticsTests": {
-      "seconds": 0.27,
-      "tests": 2
-    },
-    "TraceMap.Tests.PromotionReviewInlineServerExpressionTests": {
-      "seconds": 0.254,
-      "tests": 9
-    },
-    "TraceMap.Tests.PromotionReviewProjectScopeTests": {
-      "seconds": 9.043,
-      "tests": 13
-    },
-    "TraceMap.Tests.PromotionReviewRegressionTests": {
-      "seconds": 4.165,
-      "tests": 2
-    },
-    "TraceMap.Tests.PromotionReviewVisualBasicExpressionCallTests": {
-      "seconds": 2.492,
-      "tests": 3
-    },
-    "TraceMap.Tests.PromotionReviewWebFormsClientTests": {
-      "seconds": 0.432,
-      "tests": 17
-    },
-    "TraceMap.Tests.PropertyChainMigrationTests": {
-      "seconds": 0.538,
-      "tests": 7
-    },
-    "TraceMap.Tests.PropertyFlowTests": {
-      "seconds": 5.983,
-      "tests": 33
-    },
-    "TraceMap.Tests.PropertyMappingTests": {
-      "seconds": 21.352,
-      "tests": 17
-    },
-    "TraceMap.Tests.PublishGenericParameterTests": {
-      "seconds": 0.013,
-      "tests": 21
-    },
-    "TraceMap.Tests.PublishMemberCandidateIndexTests": {
-      "seconds": 0.989,
-      "tests": 23
-    },
-    "TraceMap.Tests.RazorSemanticModelBindingTests": {
-      "seconds": 10.146,
-      "tests": 5
-    },
-    "TraceMap.Tests.ReducerTests": {
-      "seconds": 0.467,
-      "tests": 12
-    },
-    "TraceMap.Tests.ReleaseReviewTests": {
-      "seconds": 7.012,
-      "tests": 30
-    },
-    "TraceMap.Tests.ReverseImpactArtifactQueryTests": {
-      "seconds": 1.847,
-      "tests": 21
-    },
-    "TraceMap.Tests.ReverseImpactTraversalTests": {
-      "seconds": 1.285,
-      "tests": 41
-    },
-    "TraceMap.Tests.RuntimeInventoryBoundaryTests": {
-      "seconds": 2.614,
-      "tests": 6
-    },
-    "TraceMap.Tests.ScanEngineTests": {
-      "seconds": 11.926,
-      "tests": 45
-    },
-    "TraceMap.Tests.ScanExecutionReceiptTests": {
-      "seconds": 2.505,
-      "tests": 28
-    },
-    "TraceMap.Tests.ScanOutputTransactionTests": {
-      "seconds": 0.101,
-      "tests": 4
-    },
-    "TraceMap.Tests.ScanProgressDiagnosticsTests": {
-      "seconds": 16.162,
+    "TraceMap.Tests.NuGetDeclarationTests": {
+      "seconds": 2.549,
       "tests": 34
     },
-    "TraceMap.Tests.SelfDiagnosticsTests": {
+    "TraceMap.Tests.OpenGenericStaticDispatchTests": {
+      "seconds": 8.204,
+      "tests": 5
+    },
+    "TraceMap.Tests.OracleAdaptationPinTests": {
       "seconds": 0.062,
       "tests": 4
     },
+    "TraceMap.Tests.OracleCorpusLaneTests": {
+      "seconds": 3.378,
+      "tests": 5
+    },
+    "TraceMap.Tests.OracleGoldenLaneTests": {
+      "seconds": 1.26,
+      "tests": 6
+    },
+    "TraceMap.Tests.OracleRewriteSpikeTests": {
+      "seconds": 0.371,
+      "tests": 2
+    },
+    "TraceMap.Tests.OutboundHttpCoverageTests": {
+      "seconds": 118.152,
+      "tests": 14
+    },
+    "TraceMap.Tests.OutboundHttpLegacyCoverageTests": {
+      "seconds": 0.119,
+      "tests": 1
+    },
+    "TraceMap.Tests.OutboundHttpLegacyCoverageTestsCSharp": {
+      "seconds": 105.704,
+      "tests": 7
+    },
+    "TraceMap.Tests.OutboundHttpLegacyCoverageTestsVisualBasic": {
+      "seconds": 74.358,
+      "tests": 7
+    },
+    "TraceMap.Tests.PackageDecisionComparisonExternalClaimsTests": {
+      "seconds": 2.361,
+      "tests": 22
+    },
+    "TraceMap.Tests.PackageDecisionLockfileEvidenceTests": {
+      "seconds": 6.356,
+      "tests": 8
+    },
+    "TraceMap.Tests.PackageDecisionPythonJvmEvidenceTests": {
+      "seconds": 0.503,
+      "tests": 3
+    },
+    "TraceMap.Tests.PackageDecisionTests": {
+      "seconds": 0.522,
+      "tests": 17
+    },
+    "TraceMap.Tests.PackageProducedTests": {
+      "seconds": 1.125,
+      "tests": 60
+    },
+    "TraceMap.Tests.PackageUpgradeImpactTests": {
+      "seconds": 3.384,
+      "tests": 29
+    },
+    "TraceMap.Tests.PortablePdbExtractorTests": {
+      "seconds": 85.727,
+      "tests": 56
+    },
+    "TraceMap.Tests.PortfolioReportTests": {
+      "seconds": 3.367,
+      "tests": 24
+    },
+    "TraceMap.Tests.PostgresArchiveLinkExtractorTests": {
+      "seconds": 0.143,
+      "tests": 13
+    },
+    "TraceMap.Tests.PostgresPermissionEvidenceExtractorTests": {
+      "seconds": 0.245,
+      "tests": 14
+    },
+    "TraceMap.Tests.PostgresSchemaMigrationExtractorTests": {
+      "seconds": 0.326,
+      "tests": 47
+    },
+    "TraceMap.Tests.ProjectlessCompilationContextMatrixTests": {
+      "seconds": 0.123,
+      "tests": 36
+    },
+    "TraceMap.Tests.ProjectlessParameterCandidateTests": {
+      "seconds": 4.204,
+      "tests": 59
+    },
+    "TraceMap.Tests.ProjectlessSqlReportingTests": {
+      "seconds": 1.074,
+      "tests": 10
+    },
+    "TraceMap.Tests.ProjectlessVisualBasicHttpTests": {
+      "seconds": 0.529,
+      "tests": 13
+    },
+    "TraceMap.Tests.ProjectlessVisualBasicWebFormsDiagnosticsTests": {
+      "seconds": 0.305,
+      "tests": 2
+    },
+    "TraceMap.Tests.PromotionReviewInlineServerExpressionTests": {
+      "seconds": 0.405,
+      "tests": 9
+    },
+    "TraceMap.Tests.PromotionReviewProjectScopeTests": {
+      "seconds": 6.287,
+      "tests": 13
+    },
+    "TraceMap.Tests.PromotionReviewRegressionTests": {
+      "seconds": 8.422,
+      "tests": 2
+    },
+    "TraceMap.Tests.PromotionReviewVisualBasicExpressionCallTests": {
+      "seconds": 3.356,
+      "tests": 3
+    },
+    "TraceMap.Tests.PromotionReviewWebFormsClientTests": {
+      "seconds": 0.03,
+      "tests": 17
+    },
+    "TraceMap.Tests.PropertyChainMigrationTests": {
+      "seconds": 0.42,
+      "tests": 7
+    },
+    "TraceMap.Tests.PropertyFlowTests": {
+      "seconds": 5.52,
+      "tests": 33
+    },
+    "TraceMap.Tests.PropertyMappingTests": {
+      "seconds": 8.76,
+      "tests": 17
+    },
+    "TraceMap.Tests.PublishGenericParameterTests": {
+      "seconds": 0.018,
+      "tests": 21
+    },
+    "TraceMap.Tests.PublishMemberCandidateIndexTests": {
+      "seconds": 0.768,
+      "tests": 23
+    },
+    "TraceMap.Tests.RazorSemanticModelBindingTests": {
+      "seconds": 17.495,
+      "tests": 5
+    },
+    "TraceMap.Tests.ReducerTests": {
+      "seconds": 0.551,
+      "tests": 12
+    },
+    "TraceMap.Tests.ReleaseReviewTests": {
+      "seconds": 4.257,
+      "tests": 30
+    },
+    "TraceMap.Tests.ReverseImpactArtifactQueryTests": {
+      "seconds": 3.863,
+      "tests": 21
+    },
+    "TraceMap.Tests.ReverseImpactTraversalTests": {
+      "seconds": 1.688,
+      "tests": 41
+    },
+    "TraceMap.Tests.RuntimeInventoryBoundaryTests": {
+      "seconds": 2.479,
+      "tests": 6
+    },
+    "TraceMap.Tests.ScanDiagnosticProgressTests": {
+      "seconds": 1.533,
+      "tests": 6
+    },
+    "TraceMap.Tests.ScanEngineTests": {
+      "seconds": 9.44,
+      "tests": 45
+    },
+    "TraceMap.Tests.ScanExecutionReceiptTests": {
+      "seconds": 3.479,
+      "tests": 29
+    },
+    "TraceMap.Tests.ScanOutputTransactionTests": {
+      "seconds": 0.058,
+      "tests": 4
+    },
+    "TraceMap.Tests.ScanProgressDiagnosticsTests": {
+      "seconds": 17.171,
+      "tests": 34
+    },
+    "TraceMap.Tests.SelfDiagnosticsTests": {
+      "seconds": 0.104,
+      "tests": 4
+    },
     "TraceMap.Tests.SnapshotDiffTests": {
-      "seconds": 2.248,
+      "seconds": 5.441,
       "tests": 28
     },
     "TraceMap.Tests.SourceMetadataReconciliationTests": {
-      "seconds": 78.021,
+      "seconds": 69.163,
       "tests": 45
     },
     "TraceMap.Tests.SourceSnapshotInspectorTests": {
@@ -659,304 +807,488 @@
       "tests": 14
     },
     "TraceMap.Tests.SourceSnapshotRetentionTests": {
-      "seconds": 1.484,
+      "seconds": 1.756,
       "tests": 18
     },
+    "TraceMap.Tests.SqlBatchSeparatorSplitterTests": {
+      "seconds": 0.061,
+      "tests": 16
+    },
+    "TraceMap.Tests.SqlCreateTableCoverageTests": {
+      "seconds": 0.075,
+      "tests": 35
+    },
+    "TraceMap.Tests.SqlDataSetLineageTests": {
+      "seconds": 0.027,
+      "tests": 8
+    },
     "TraceMap.Tests.SqlDatabaseMatrixTests": {
-      "seconds": 0.092,
+      "seconds": 0.173,
       "tests": 1
     },
     "TraceMap.Tests.SqlDatabaseMatrixTestsNet100": {
-      "seconds": 64.199,
+      "seconds": 66.935,
       "tests": 2
     },
     "TraceMap.Tests.SqlDatabaseMatrixTestsNet20": {
-      "seconds": 30.617,
+      "seconds": 22.717,
       "tests": 2
     },
     "TraceMap.Tests.SqlDatabaseMatrixTestsNet35": {
-      "seconds": 19.395,
+      "seconds": 29.997,
       "tests": 2
     },
     "TraceMap.Tests.SqlDatabaseMatrixTestsNet40": {
-      "seconds": 20.54,
+      "seconds": 29.019,
       "tests": 2
     },
     "TraceMap.Tests.SqlDatabaseMatrixTestsNet45": {
-      "seconds": 35.134,
+      "seconds": 31.969,
       "tests": 2
     },
     "TraceMap.Tests.SqlDatabaseMatrixTestsNet452": {
-      "seconds": 31.889,
+      "seconds": 38.278,
       "tests": 2
     },
     "TraceMap.Tests.SqlDatabaseMatrixTestsNet472": {
-      "seconds": 83.316,
+      "seconds": 50.605,
       "tests": 2
     },
     "TraceMap.Tests.SqlDatabaseMatrixTestsNet48": {
-      "seconds": 61.498,
+      "seconds": 52.216,
       "tests": 2
     },
+    "TraceMap.Tests.SqlEngineAttributionTests": {
+      "seconds": 14.371,
+      "tests": 124
+    },
     "TraceMap.Tests.SqlExecutionContextExtractorTests": {
-      "seconds": 0.179,
+      "seconds": 0.244,
       "tests": 10
     },
     "TraceMap.Tests.SqlProjectRefactorTests": {
-      "seconds": 0.824,
+      "seconds": 0.729,
       "tests": 9
     },
+    "TraceMap.Tests.SqlProviderOverloadFixtureTests": {
+      "seconds": 0.296,
+      "tests": 2
+    },
     "TraceMap.Tests.SqlReviewRegressionTests": {
-      "seconds": 1.562,
+      "seconds": 0.385,
       "tests": 32
     },
     "TraceMap.Tests.SqlRunbookPacketTests": {
-      "seconds": 1.429,
+      "seconds": 0.32,
       "tests": 7
     },
     "TraceMap.Tests.SqlSchemaChangeImpactTests": {
-      "seconds": 0.984,
-      "tests": 12
+      "seconds": 1.469,
+      "tests": 20
     },
     "TraceMap.Tests.SqlSecretSafetyExtractorTests": {
-      "seconds": 0.171,
+      "seconds": 1.778,
       "tests": 10
     },
+    "TraceMap.Tests.SqlServerDataSetEvidenceTests": {
+      "seconds": 10.907,
+      "tests": 37
+    },
+    "TraceMap.Tests.SqlServerDataTableEvidenceTests": {
+      "seconds": 16.81,
+      "tests": 61
+    },
+    "TraceMap.Tests.SqlServerDdlEvidenceTests": {
+      "seconds": 48.813,
+      "tests": 121
+    },
+    "TraceMap.Tests.SqlServerDdlRuleCatalogTests": {
+      "seconds": 0.008,
+      "tests": 2
+    },
+    "TraceMap.Tests.SqlServerDdlTableResultEvidenceTests": {
+      "seconds": 5.454,
+      "tests": 122
+    },
+    "TraceMap.Tests.SqlServerDefinitionSelectionTests": {
+      "seconds": 1.967,
+      "tests": 38
+    },
+    "TraceMap.Tests.SqlServerFieldReadEvidenceTests": {
+      "seconds": 0.093,
+      "tests": 6
+    },
+    "TraceMap.Tests.SqlServerFieldReadExtractionTests": {
+      "seconds": 8.419,
+      "tests": 48
+    },
+    "TraceMap.Tests.SqlServerFieldReadNativeTests": {
+      "seconds": 5.203,
+      "tests": 2
+    },
+    "TraceMap.Tests.SqlServerHelperResultEvidenceTests": {
+      "seconds": 8.203,
+      "tests": 18
+    },
+    "TraceMap.Tests.SqlServerHelperResultExtractionTests": {
+      "seconds": 9.248,
+      "tests": 91
+    },
+    "TraceMap.Tests.SqlServerInternalHelperResultEvidenceTests": {
+      "seconds": 0.044,
+      "tests": 6
+    },
+    "TraceMap.Tests.SqlServerInternalHelperResultExtractionTests": {
+      "seconds": 10.563,
+      "tests": 61
+    },
+    "TraceMap.Tests.SqlServerInternalHelperResultNativeTests": {
+      "seconds": 4.341,
+      "tests": 2
+    },
+    "TraceMap.Tests.SqlServerLocalDefinitionsTests": {
+      "seconds": 49.747,
+      "tests": 34
+    },
+    "TraceMap.Tests.SqlServerOwnerResultEvidenceTests": {
+      "seconds": 0.011,
+      "tests": 3
+    },
+    "TraceMap.Tests.SqlServerParameterEvidenceTests": {
+      "seconds": 15.169,
+      "tests": 91
+    },
+    "TraceMap.Tests.SqlServerResultColumnEvidenceTests": {
+      "seconds": 54.412,
+      "tests": 165
+    },
+    "TraceMap.Tests.SqlServerSourceBindingTests": {
+      "seconds": 1.219,
+      "tests": 29
+    },
     "TraceMap.Tests.SqlShapeExtractorTests": {
-      "seconds": 0.021,
-      "tests": 4
+      "seconds": 0.019,
+      "tests": 172
+    },
+    "TraceMap.Tests.SqlSidecarOrdinalGapTests": {
+      "seconds": 0.249,
+      "tests": 11
     },
     "TraceMap.Tests.SqlValidationHarnessTests": {
-      "seconds": 0.119,
+      "seconds": 1.39,
       "tests": 18
     },
     "TraceMap.Tests.SqlValidationSummaryTests": {
-      "seconds": 0.507,
+      "seconds": 0.414,
       "tests": 19
     },
     "TraceMap.Tests.SqlWrapperRouteTests": {
-      "seconds": 1.267,
-      "tests": 5
+      "seconds": 25.936,
+      "tests": 25
     },
     "TraceMap.Tests.SqliteIndexValidatorTests": {
-      "seconds": 0.022,
+      "seconds": 0.016,
       "tests": 3
     },
     "TraceMap.Tests.SqliteIndexWriterTests": {
-      "seconds": 10.772,
+      "seconds": 9.294,
       "tests": 11
     },
     "TraceMap.Tests.StackedMigrationRegressionTests": {
-      "seconds": 1.233,
+      "seconds": 3.897,
       "tests": 1
     },
     "TraceMap.Tests.StaticHtmlEvidenceExplorerTests": {
-      "seconds": 8.468,
-      "tests": 62
+      "seconds": 3.153,
+      "tests": 63
+    },
+    "TraceMap.Tests.TempSweepPin": {
+      "seconds": 0.008,
+      "tests": 1
     },
     "TraceMap.Tests.TemporaryFixtureCleanupTests": {
-      "seconds": 0.003,
+      "seconds": 0.01,
       "tests": 4
     },
     "TraceMap.Tests.TraceMapVersionTests": {
-      "seconds": 0.543,
+      "seconds": 0.73,
       "tests": 7
     },
+    "TraceMap.Tests.TypeParameterShadowingIdentityTests": {
+      "seconds": 0.147,
+      "tests": 3
+    },
     "TraceMap.Tests.VaultExportTests": {
-      "seconds": 11.465,
+      "seconds": 35.031,
       "tests": 62
     },
     "TraceMap.Tests.VbNetFixtureTests": {
-      "seconds": 0.007,
+      "seconds": 0.038,
       "tests": 2
     },
+    "TraceMap.Tests.VersionsVerbTests": {
+      "seconds": 0.005,
+      "tests": 5
+    },
+    "TraceMap.Tests.VisualBasicAdjacentTests": {
+      "seconds": 1.07,
+      "tests": 2
+    },
+    "TraceMap.Tests.VisualBasicClosureTests": {
+      "seconds": 12.332,
+      "tests": 3
+    },
     "TraceMap.Tests.VisualBasicConfiguredImportsTests": {
-      "seconds": 0.1,
+      "seconds": 0.104,
       "tests": 36
     },
     "TraceMap.Tests.VisualBasicDataBoundaryTests": {
-      "seconds": 7.101,
+      "seconds": 9.958,
       "tests": 5
     },
     "TraceMap.Tests.VisualBasicDocumentRollbackTests": {
       "seconds": 0.003,
-      "tests": 3
+      "tests": 4
+    },
+    "TraceMap.Tests.VisualBasicEventOccurrenceTests": {
+      "seconds": 4.236,
+      "tests": 4
     },
     "TraceMap.Tests.VisualBasicExternalBoundaryTests": {
-      "seconds": 54.147,
+      "seconds": 36.402,
       "tests": 7
     },
     "TraceMap.Tests.VisualBasicExtractionTests": {
-      "seconds": 52.589,
+      "seconds": 50.607,
       "tests": 34
     },
     "TraceMap.Tests.VisualBasicFoundationTests": {
-      "seconds": 11.632,
+      "seconds": 8.297,
       "tests": 10
     },
+    "TraceMap.Tests.VisualBasicHttpOccurrenceTests": {
+      "seconds": 2.158,
+      "tests": 4
+    },
+    "TraceMap.Tests.VisualBasicMembershipTests": {
+      "seconds": 5.739,
+      "tests": 3
+    },
+    "TraceMap.Tests.VisualBasicNestedGenericIdentityTests": {
+      "seconds": 6.842,
+      "tests": 7
+    },
+    "TraceMap.Tests.VisualBasicOccurrenceTests": {
+      "seconds": 10.386,
+      "tests": 6
+    },
+    "TraceMap.Tests.VisualBasicSqlArgumentTests": {
+      "seconds": 0.078,
+      "tests": 13
+    },
     "TraceMap.Tests.VisualBasicSyntaxTypeLookupTests": {
-      "seconds": 3.676,
+      "seconds": 0.486,
       "tests": 2
     },
     "TraceMap.Tests.VisualBasicValidationMatrixTests": {
-      "seconds": 13.736,
+      "seconds": 15.05,
       "tests": 9
     },
     "TraceMap.Tests.VisualBasicWebFormsCompositionTests": {
-      "seconds": 10.602,
+      "seconds": 12.281,
       "tests": 22
     },
     "TraceMap.Tests.WebFormsAgentEvidenceHandoffTests": {
-      "seconds": 2.293,
+      "seconds": 1.146,
       "tests": 26
     },
+    "TraceMap.Tests.WebFormsAngularClickTests": {
+      "seconds": 0.746,
+      "tests": 73
+    },
+    "TraceMap.Tests.WebFormsAngularServicePostTests": {
+      "seconds": 2.177,
+      "tests": 88
+    },
+    "TraceMap.Tests.WebFormsAngularThenCallbackTests": {
+      "seconds": 0.094,
+      "tests": 20
+    },
     "TraceMap.Tests.WebFormsBoundedCoverageTests": {
-      "seconds": 42.805,
+      "seconds": 40.328,
       "tests": 16
     },
     "TraceMap.Tests.WebFormsCodePathReviewTests": {
-      "seconds": 0.568,
+      "seconds": 0.538,
       "tests": 10
     },
     "TraceMap.Tests.WebFormsConfigMigrationTests": {
-      "seconds": 0.121,
+      "seconds": 0.3,
       "tests": 11
     },
     "TraceMap.Tests.WebFormsDatabaseEvidenceAuditTests": {
-      "seconds": 1.42,
+      "seconds": 1.818,
       "tests": 6
     },
     "TraceMap.Tests.WebFormsEvidenceQueryTests": {
-      "seconds": 11.182,
+      "seconds": 18.739,
       "tests": 17
     },
     "TraceMap.Tests.WebFormsGapFamilyRegressionTests": {
-      "seconds": 0.049,
+      "seconds": 0.382,
       "tests": 23
     },
     "TraceMap.Tests.WebFormsHandlerSummaryTests": {
-      "seconds": 0.027,
+      "seconds": 0.045,
       "tests": 1
     },
+    "TraceMap.Tests.WebFormsIisMountTests": {
+      "seconds": 0.055,
+      "tests": 22
+    },
+    "TraceMap.Tests.WebFormsInlineSettingsTests": {
+      "seconds": 0.13,
+      "tests": 15
+    },
     "TraceMap.Tests.WebFormsModernizationPacketTests": {
-      "seconds": 10.359,
+      "seconds": 13.422,
       "tests": 50
     },
     "TraceMap.Tests.WebFormsNativeScaleTests": {
-      "seconds": 7.476,
+      "seconds": 5.965,
       "tests": 2
     },
     "TraceMap.Tests.WebFormsOperatorWorkflowTests": {
-      "seconds": 5.542,
+      "seconds": 7.716,
       "tests": 5
     },
     "TraceMap.Tests.WebFormsProofImportTests": {
-      "seconds": 7.479,
+      "seconds": 8.423,
       "tests": 45
     },
     "TraceMap.Tests.WebFormsPublishReceiptSetTests": {
-      "seconds": 2.668,
+      "seconds": 3.169,
       "tests": 25
     },
     "TraceMap.Tests.WebFormsPublishedRootTests": {
-      "seconds": 0.442,
+      "seconds": 0.284,
       "tests": 17
     },
     "TraceMap.Tests.WebFormsRawEvidenceAuditTests": {
-      "seconds": 0.433,
+      "seconds": 0.585,
       "tests": 16
     },
     "TraceMap.Tests.WebFormsReportMemoryTests": {
-      "seconds": 7.312,
+      "seconds": 8.581,
       "tests": 42
     },
     "TraceMap.Tests.WebFormsReviewExecutionTests": {
-      "seconds": 40.792,
-      "tests": 42
+      "seconds": 57.601,
+      "tests": 43
+    },
+    "TraceMap.Tests.WebFormsReviewExecutionTestsHandlerHttp": {
+      "seconds": 29.915,
+      "tests": 12
     },
     "TraceMap.Tests.WebFormsReviewExecutionTestsQueryEvidence": {
-      "seconds": 9.597,
+      "seconds": 16.967,
       "tests": 4
     },
     "TraceMap.Tests.WebFormsReviewExecutionTestsRelocation": {
-      "seconds": 124.385,
+      "seconds": 90.757,
       "tests": 18
     },
     "TraceMap.Tests.WebFormsReviewExecutionTestsReportsAndRecovery": {
-      "seconds": 73.352,
-      "tests": 38
+      "seconds": 109.234,
+      "tests": 39
     },
     "TraceMap.Tests.WebFormsReviewExecutionTestsStatusAndPhaseUsage": {
-      "seconds": 25.891,
+      "seconds": 32.381,
       "tests": 18
     },
     "TraceMap.Tests.WebFormsReviewExecutionTestsToolLocation": {
-      "seconds": 29.236,
+      "seconds": 66.406,
       "tests": 18
     },
     "TraceMap.Tests.WebFormsReviewInputValidationTests": {
-      "seconds": 7.936,
-      "tests": 35
+      "seconds": 10.421,
+      "tests": 37
     },
     "TraceMap.Tests.WebFormsReviewPhaseObservationTests": {
-      "seconds": 0.039,
+      "seconds": 0.004,
       "tests": 5
     },
     "TraceMap.Tests.WebFormsReviewPreflightTests": {
-      "seconds": 0.615,
-      "tests": 53
+      "seconds": 1.827,
+      "tests": 56
     },
     "TraceMap.Tests.WebFormsReviewPreparationTests": {
-      "seconds": 133.407,
+      "seconds": 101.524,
       "tests": 70
     },
+    "TraceMap.Tests.WebFormsScriptBundleTests": {
+      "seconds": 0.331,
+      "tests": 31
+    },
     "TraceMap.Tests.WebFormsStaticExplorerTests": {
-      "seconds": 8.839,
+      "seconds": 6.091,
       "tests": 6
     },
     "TraceMap.Tests.WebFormsVbImportContextTests": {
-      "seconds": 0.056,
+      "seconds": 0.071,
       "tests": 19
     },
     "TraceMap.Tests.WebFormsWizardBuildTests": {
-      "seconds": 8.436,
+      "seconds": 14.766,
       "tests": 18
     },
     "TraceMap.Tests.WebFormsWizardCommandTests": {
-      "seconds": 4.295,
+      "seconds": 5.22,
       "tests": 13
     },
     "TraceMap.Tests.WebFormsWizardExecutionTests": {
-      "seconds": 7.467,
+      "seconds": 10.365,
       "tests": 5
     },
     "TraceMap.Tests.WebFormsWizardFormsTests": {
-      "seconds": 0.019,
+      "seconds": 0.072,
       "tests": 16
     },
     "TraceMap.Tests.WebFormsWizardNativeTests": {
-      "seconds": 7.038,
+      "seconds": 10.611,
       "tests": 13
     },
     "TraceMap.Tests.WebFormsWizardPublicationTests": {
-      "seconds": 2.388,
+      "seconds": 2.016,
       "tests": 14
     },
     "TraceMap.Tests.WebFormsWizardRepairTests": {
-      "seconds": 0.092,
+      "seconds": 0.294,
       "tests": 5
     },
     "TraceMap.Tests.WebFormsWizardSelectionTests": {
-      "seconds": 0.178,
+      "seconds": 0.322,
       "tests": 7
     },
     "TraceMap.Tests.WebFormsWizardStoreTests": {
-      "seconds": 0.218,
+      "seconds": 0.498,
       "tests": 15
     },
     "TraceMap.Tests.WebFormsWizardTargetTests": {
-      "seconds": 0.029,
+      "seconds": 0.02,
       "tests": 8
+    },
+    "TraceMap.Tests.WorkspaceCommandTests": {
+      "seconds": 0.729,
+      "tests": 14
+    },
+    "TraceMap.Tests.WorkspaceCompiledTests": {
+      "seconds": 45.164,
+      "tests": 19
+    },
+    "TraceMap.Tests.WorkspaceSqlTests": {
+      "seconds": 1.608,
+      "tests": 11
     }
   }
 }
