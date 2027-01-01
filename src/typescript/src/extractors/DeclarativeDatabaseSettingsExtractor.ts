@@ -1596,15 +1596,24 @@ async function parseOwnershipFile(
     ? item.relativePath.slice(0, -".tracemap-sql-ownership.json".length)
     : null;
 
-  const markSidecarTargetInvalid = () => {
-    if (sidecarTargetSql && sqlPathsSet.has(sidecarTargetSql)) {
-      markInvalidExplicit(sidecarTargetSql);
+  const markRootInvalidScope = () => {
+    if (sidecarTargetSql) {
+      if (sqlPathsSet.has(sidecarTargetSql)) {
+        markInvalidExplicit(sidecarTargetSql);
+      }
+      return;
+    }
+    const prefix = baseDir === "." ? "" : `${baseDir}/`;
+    for (const sqlItem of sqlItems) {
+      if (!prefix || sqlItem.relativePath.startsWith(prefix)) {
+        markInvalidExplicit(sqlItem.relativePath);
+      }
     }
   };
 
-  const failInvalid = (markSidecar = false) => {
-    if (markSidecar) {
-      markSidecarTargetInvalid();
+  const failInvalid = (markRoot = false) => {
+    if (markRoot) {
+      markRootInvalidScope();
     }
     facts.push(createDbGap(manifest, {
       filePath: item.relativePath,
@@ -1618,7 +1627,7 @@ async function parseOwnershipFile(
   };
 
   if (item.skipped) {
-    failInvalid(isSidecar);
+    failInvalid(true);
     return;
   }
 
@@ -1626,12 +1635,12 @@ async function parseOwnershipFile(
   try {
     text = await fs.readFile(item.absolutePath, "utf8");
   } catch {
-    failInvalid(isSidecar);
+    failInvalid(true);
     return;
   }
 
   if (hasDuplicateJsonKeys(text)) {
-    failInvalid(isSidecar);
+    failInvalid(true);
     return;
   }
 
@@ -1639,12 +1648,12 @@ async function parseOwnershipFile(
   try {
     parsed = JSON.parse(text) as unknown;
   } catch {
-    failInvalid(isSidecar);
+    failInvalid(true);
     return;
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    failInvalid(isSidecar);
+    failInvalid(true);
     return;
   }
 
@@ -1682,7 +1691,7 @@ async function parseOwnershipFile(
   if (!keysWithin(root, MANIFEST_ROOT_KEYS)
     || root.schemaVersion !== OWNERSHIP_SCHEMA_VERSION
     || !Array.isArray(root.mappings)) {
-    failInvalid(false);
+    failInvalid(true);
     return;
   }
 

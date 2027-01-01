@@ -967,6 +967,18 @@ describe("DeclarativeDatabaseSettings (FX-14a)", () => {
         ]
       }, null, 2),
 
+      // 3b. Wholly invalid root-schema manifest alongside valid Drizzle out fails closed across its directory scope
+      "packages/corrupt-manifest/package.json": JSON.stringify({ name: "corrupt-manifest" }, null, 2),
+      "packages/corrupt-manifest/drizzle.config.ts": [
+        "import { defineConfig } from 'drizzle-kit';",
+        "export default defineConfig({ dialect: 'postgresql', out: './drizzle' });"
+      ].join("\n"),
+      "packages/corrupt-manifest/drizzle/001.sql": "CREATE TABLE c2 (id INT);\n",
+      "packages/corrupt-manifest/tracemap-sql-ownership.json": JSON.stringify({
+        schemaVersion: "sql-ownership/v999",
+        mappings: []
+      }, null, 2),
+
       // 4. Conflicting Prisma datasources (postgresql + mysql) with explicit postgresql intent
       "packages/conflict-ds-intent/package.json": JSON.stringify({ name: "conflict-ds-intent" }, null, 2),
       "packages/conflict-ds-intent/prisma/schema.prisma": [
@@ -1028,11 +1040,12 @@ describe("DeclarativeDatabaseSettings (FX-14a)", () => {
       && fact.ruleId === RuleIds.TypeScriptDeclarativeDbSettingsGap
     );
 
-    // 1, 2, 3: Invalid explicit declarations MUST NOT fall through to Drizzle PostgreSQL!
+    // 1, 2, 3, 3b: Invalid explicit declarations MUST NOT fall through to Drizzle PostgreSQL!
     for (const invalidSqlPath of [
       "packages/invalid-sidecar/drizzle/001.sql",
       "packages/malformed-sidecar/drizzle/001.sql",
-      "packages/invalid-manifest/drizzle/001.sql"
+      "packages/invalid-manifest/drizzle/001.sql",
+      "packages/corrupt-manifest/drizzle/001.sql"
     ]) {
       const resource = sqlResources.find((fact) => fact.evidence.filePath === invalidSqlPath);
       expect(resource).toBeDefined();
