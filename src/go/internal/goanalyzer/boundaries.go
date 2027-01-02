@@ -22,6 +22,7 @@ func emitCallAndBoundaryFacts(
 	call *ast.CallExpr,
 	callerDisplay, callerSymID string,
 	paramNames map[string]string,
+	varPkgTypes map[string]string,
 	callRule, tier, extID, extVer string,
 	fileSemantic bool,
 	res *AnalysisResult,
@@ -72,6 +73,30 @@ func emitCallAndBoundaryFacts(
 	}
 
 	resolved := resolveCallTarget(u, pf, call, fileSemantic)
+	if resolved.isTypeConversion {
+		return
+	}
+
+	if resolved.isDynamicFuncValue {
+		res.KnownGaps = append(res.KnownGaps, fmt.Sprintf("DynamicFunctionValueDispatch: %s at %s:%d", resolved.shortName, pf.item.RelativePath, start))
+		res.Facts = append(res.Facts, model.NewFact(
+			manifest,
+			model.FactAnalysisGap,
+			model.RuleAnalysisGap,
+			model.Tier4Unknown,
+			model.NewEvidence(pf.item.RelativePath, start, end, extID, extVer),
+			projPtr,
+			model.StrPtr(callerDisplay),
+			model.StrPtr(resolved.shortName),
+			nil,
+			safety.SanitizeProperties(map[string]string{
+				"gapKind":    "dynamic-function-value-dispatch",
+				"calleeExpr": resolved.shortName,
+				"reason":     "function-value-target-not-statically-proven",
+			}),
+		))
+		return
+	}
 
 	// Emit CallEdge
 	if resolved.display != "" {
@@ -88,6 +113,9 @@ func emitCallAndBoundaryFacts(
 			"targetSymbolLanguage":    "go",
 			"targetSymbolKind":        resolved.symKind,
 			"targetSymbolDisplayName": resolved.display,
+		}
+		if resolved.selectionReceiver != "" {
+			callProps["selectionReceiver"] = resolved.selectionReceiver
 		}
 		if resolved.isInterfaceCall {
 			callProps["dispatchKind"] = "interface"
@@ -138,26 +166,37 @@ func emitCallAndBoundaryFacts(
 	checkSQLBoundaries(manifest, fset, u, pf, call, callerDisplay, callerSymID, resolved, res)
 	checkGRPCBoundaries(manifest, fset, u, pf, call, callerDisplay, callerSymID, resolved, res)
 	checkConfigBoundaries(manifest, fset, u, pf, call, callerDisplay, callerSymID, resolved, res)
-	checkMessageBoundaries(manifest, fset, u, pf, call, callerDisplay, callerSymID, resolved, res)
+	checkMessageBoundaries(manifest, fset, u, pf, call, callerDisplay, callerSymID, varPkgTypes, resolved, fileSemantic, res)
 }
 
 type callResolution struct {
-	pkgPath         string
-	containingType  string
-	shortName       string
-	display         string
-	symID           string
-	symKind         string
-	callKind        string
-	isInterfaceCall bool
-	sig             *types.Signature
+	pkgPath            string
+	containingType     string
+	shortName          string
+	display            string
+	symID              string
+	symKind            string
+	callKind           string
+	selectionReceiver  string
+	isInterfaceCall    bool
+	isTypeConversion   bool
+	isDynamicFuncValue bool
+	sig                *types.Signature
 }
 
 func resolveCallTarget(u *packageUnit, pf *parsedGoFile, call *ast.CallExpr, fileSemantic bool) callResolution {
 	if fileSemantic && u.info != nil {
+		// Type conversions (e.g., ID("x"), []byte(s), (*T)(p)) are not function calls.
+		if tv, ok := u.info.Types[call.Fun]; ok && tv.IsType() {
+			return callResolution{isTypeConversion: true}
+		}
+
 		switch fun := call.Fun.(type) {
 		case *ast.Ident:
 			if obj, ok := u.info.Uses[fun]; ok && obj != nil {
+				if _, isBuiltin := obj.(*types.Builtin); isBuiltin {
+					return callResolution{}
+				}
 				if fn, ok := obj.(*types.Func); ok {
 					pkgPath := u.importPath
 					if fn.Pkg() != nil {
@@ -176,23 +215,34 @@ func resolveCallTarget(u *packageUnit, pf *parsedGoFile, call *ast.CallExpr, fil
 					}
 				}
 			}
+			// Function parameter or variable invocation — never fabricate a package-level function target!
+			return callResolution{
+				isDynamicFuncValue: true,
+				shortName:          fun.Name,
+			}
+
 		case *ast.SelectorExpr:
 			if sel, ok := u.info.Selections[fun]; ok && sel != nil {
 				if fn, ok := sel.Obj().(*types.Func); ok {
 					sig, _ := fn.Type().(*types.Signature)
-					recvType := sel.Recv()
-					isIface := types.IsInterface(recvType)
+					selRecv := sel.Recv()
+					// Target identity MUST come from the declaring function's package and signature receiver,
+					// NOT sel.Recv() (which differs for pointer-to-value-receiver calls and promoted embedded methods).
+					declRecvType := selRecv
+					if sig != nil && sig.Recv() != nil && sig.Recv().Type() != nil {
+						declRecvType = sig.Recv().Type()
+					}
+					isIface := types.IsInterface(selRecv) || types.IsInterface(declRecvType)
 					recvPkg := u.importPath
-					recvName := recvType.String()
-					if named := unwrapNamed(recvType); named != nil && named.Obj() != nil {
-						if named.Obj().Pkg() != nil {
-							recvPkg = named.Obj().Pkg().Path()
-						}
-						prefix := ""
-						if _, isPtr := recvType.(*types.Pointer); isPtr {
-							prefix = "*"
-						}
-						recvName = prefix + named.Obj().Name()
+					if fn.Pkg() != nil {
+						recvPkg = fn.Pkg().Path()
+					}
+					recvName := formatDeclaredReceiver(declRecvType, &recvPkg)
+					selRecvPkg := u.importPath
+					selRecvName := formatDeclaredReceiver(selRecv, &selRecvPkg)
+					selRecvLabel := ""
+					if selRecvName != recvName || selRecvPkg != recvPkg {
+						selRecvLabel = selRecvPkg + "." + selRecvName
 					}
 					containing := recvPkg + "." + strings.TrimPrefix(recvName, "*")
 					display := fmt.Sprintf("%s.(%s).%s", recvPkg, recvName, fn.Name())
@@ -201,16 +251,22 @@ func resolveCallTarget(u *packageUnit, pf *parsedGoFile, call *ast.CallExpr, fil
 						callKind = "interface-method"
 					}
 					return callResolution{
-						pkgPath:         recvPkg,
-						containingType:  containing,
-						shortName:       fn.Name(),
-						display:         display,
-						symID:           methodSymbolID(recvPkg, recvName, fn.Name()),
-						symKind:         "method",
-						callKind:        callKind,
-						isInterfaceCall: isIface,
-						sig:             sig,
+						pkgPath:           recvPkg,
+						containingType:    containing,
+						shortName:         fn.Name(),
+						display:           display,
+						symID:             methodSymbolID(recvPkg, recvName, fn.Name()),
+						symKind:           "method",
+						callKind:          callKind,
+						selectionReceiver: selRecvLabel,
+						isInterfaceCall:   isIface,
+						sig:               sig,
 					}
+				}
+				// Field selection of a function-typed value (e.g., s.callback()).
+				return callResolution{
+					isDynamicFuncValue: true,
+					shortName:          exprDisplay(fun),
 				}
 			}
 			// Package-qualified function call: pkg.Func(...)
@@ -233,10 +289,22 @@ func resolveCallTarget(u *packageUnit, pf *parsedGoFile, call *ast.CallExpr, fil
 					}
 				}
 			}
+			// Package-level function variable (e.g., pkg.HandlerVar()).
+			return callResolution{
+				isDynamicFuncValue: true,
+				shortName:          exprDisplay(fun),
+			}
+
+		default:
+			// Closure literal, indexed function value, or call-returned function value.
+			return callResolution{
+				isDynamicFuncValue: true,
+				shortName:          exprDisplay(call.Fun),
+			}
 		}
 	}
 
-	// Syntax fallback resolution (never claims Tier1!)
+	// Syntax fallback resolution (only when fileSemantic is false — never claims Tier1!)
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
 		if isGoBuiltin(fun.Name) {
@@ -820,6 +888,23 @@ func checkConfigBoundaries(
 	))
 }
 
+func formatDeclaredReceiver(recvType types.Type, pkgPathOut *string) string {
+	if recvType == nil {
+		return "unknown"
+	}
+	if named := unwrapNamed(recvType); named != nil && named.Obj() != nil {
+		if named.Obj().Pkg() != nil {
+			*pkgPathOut = named.Obj().Pkg().Path()
+		}
+		prefix := ""
+		if _, isPtr := recvType.(*types.Pointer); isPtr {
+			prefix = "*"
+		}
+		return prefix + named.Obj().Name()
+	}
+	return recvType.String()
+}
+
 func checkMessageBoundaries(
 	manifest model.ScanManifest,
 	fset *token.FileSet,
@@ -827,90 +912,59 @@ func checkMessageBoundaries(
 	pf *parsedGoFile,
 	call *ast.CallExpr,
 	callerDisplay, callerSymID string,
+	varPkgTypes map[string]string,
 	resolved callResolution,
+	fileSemantic bool,
 	res *AnalysisResult,
 ) {
-	var family, feature, direction, opKind, surfaceKind string
-	var destArgIdx = -1
-
-	// Detect recognized Go broker client imports in this file or resolved package path.
-	hasImport := func(sub string) bool {
-		if strings.Contains(resolved.pkgPath, sub) {
-			return true
-		}
-		for _, imp := range pf.importAliases {
-			if strings.Contains(imp, sub) {
-				return true
+	// Resolve broker provenance strictly from the call's own callee/receiver, never from unrelated file imports.
+	brokerPkg := ""
+	unprovenSyntaxReceiver := false
+	if fileSemantic {
+		brokerPkg = resolved.pkgPath
+	} else if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+		if id, isIdent := sel.X.(*ast.Ident); isIdent {
+			if imp, isImp := pf.importAliases[id.Name]; isImp {
+				brokerPkg = imp
+			} else if knownPkg, hasProvenance := varPkgTypes[id.Name]; hasProvenance {
+				brokerPkg = knownPkg
+			} else {
+				unprovenSyntaxReceiver = true
 			}
-		}
-		return false
-	}
-
-	switch {
-	case hasImport("nats-io/nats.go"):
-		family = "nats"
-		feature = "nats.go"
-		switch resolved.shortName {
-		case "Publish", "PublishMsg", "PublishRequest":
-			direction, opKind, surfaceKind, destArgIdx = "publish", "publish", "message-topic", 0
-		case "Subscribe", "QueueSubscribe", "SubscribeSync":
-			direction, opKind, surfaceKind, destArgIdx = "consume", "subscribe", "message-subscription", 0
-		}
-	case hasImport("rabbitmq/amqp091-go") || hasImport("streadway/amqp"):
-		family = "amqp"
-		feature = "amqp091-go"
-		switch resolved.shortName {
-		case "Publish", "PublishWithContext":
-			direction, opKind, surfaceKind = "publish", "publish", "message-exchange"
-			destArgIdx = 0
-			if resolved.shortName == "PublishWithContext" {
-				destArgIdx = 1
-			}
-		case "Consume", "ConsumeWithContext":
-			direction, opKind, surfaceKind = "consume", "consume", "message-queue"
-			destArgIdx = 0
-			if resolved.shortName == "ConsumeWithContext" {
-				destArgIdx = 1
-			}
-		case "QueueDeclare":
-			direction, opKind, surfaceKind, destArgIdx = "declare", "declare", "message-queue", 0
-		}
-	case hasImport("IBM/sarama") || hasImport("Shopify/sarama") || hasImport("segmentio/kafka-go"):
-		family = "kafka"
-		feature = "kafka-go"
-		switch resolved.shortName {
-		case "SendMessage", "WriteMessages":
-			direction, opKind, surfaceKind, destArgIdx = "publish", "produce", "message-topic", -1
-		case "ConsumePartition", "ReadMessage":
-			direction, opKind, surfaceKind, destArgIdx = "consume", "consume", "message-topic", 0
-		}
-	case hasImport("cloud.google.com/go/pubsub"):
-		family = "gcp-pubsub"
-		feature = "cloud.google.com/go/pubsub"
-		switch resolved.shortName {
-		case "Topic":
-			direction, opKind, surfaceKind, destArgIdx = "bind", "bind-topic", "message-topic", 0
-		case "Subscription":
-			direction, opKind, surfaceKind, destArgIdx = "bind", "bind-subscription", "message-subscription", 0
-		}
-	case hasImport("aws-sdk-go-v2/service/sqs"):
-		family = "aws-sqs"
-		feature = "aws-sdk-go-v2/service/sqs"
-		switch resolved.shortName {
-		case "SendMessage":
-			direction, opKind, surfaceKind, destArgIdx = "publish", "send", "message-queue", -1
-		case "ReceiveMessage":
-			direction, opKind, surfaceKind, destArgIdx = "consume", "receive", "message-queue", -1
+		} else {
+			unprovenSyntaxReceiver = true
 		}
 	}
 
-	if family == "" || direction == "" {
-		return
-	}
-
+	family, feature, direction, opKind, surfaceKind, destArgIdx := matchBrokerOperation(brokerPkg, resolved.shortName)
 	start, end := nodeLines(fset, call)
 	projPtr := model.StrPtr(u.modFileRel)
 	ev := model.NewEvidence(pf.item.RelativePath, start, end, "GoMessageBoundaryExtractor", model.ExtractorVersionBoundary)
+
+	if family == "" || direction == "" {
+		// If syntax fallback saw a broker-named method on an unproven receiver in a file that imports a broker SDK,
+		// emit an explicit Tier4Unknown provenance gap instead of guessing a broker family.
+		if unprovenSyntaxReceiver && isBrokerMethodName(resolved.shortName) && fileImportsAnyBroker(pf.importAliases) {
+			metaHash := model.SHA256Hex(strings.Join([]string{"unknown", "unknown", "unknown", resolved.shortName, "message-unknown"}, "|"), 64)
+			res.KnownGaps = append(res.KnownGaps, fmt.Sprintf("GoMessageSurfaceUnprovenReceiver: %s:%d (%s)", pf.item.RelativePath, start, resolved.shortName))
+			res.Facts = append(res.Facts, model.NewFact(
+				manifest, model.FactAnalysisGap, model.RuleAnalysisGap, model.Tier4Unknown, ev,
+				projPtr, model.StrPtr(callerDisplay), model.StrPtr(resolved.shortName), nil,
+				safety.SanitizeProperties(map[string]string{
+					"gapKind":                   "message-surface",
+					"gapReason":                 "unproven-receiver-provenance",
+					"frameworkFamily":           "unknown",
+					"frameworkFeature":          "unknown",
+					"operationDirection":        "unknown",
+					"operationKind":             resolved.shortName,
+					"surfaceKind":               "message-unknown",
+					"destinationIdentityStatus": "unknown",
+					"safeMetadataHash":          metaHash,
+				}),
+			))
+		}
+		return
+	}
 
 	metaHash := model.SHA256Hex(strings.Join([]string{family, feature, direction, opKind, surfaceKind}, "|"), 64)
 	status := "dynamic"
@@ -1035,6 +1089,90 @@ func staticStringExpr(expr ast.Expr, info *types.Info) (string, bool) {
 		return staticStringExpr(e.X, info)
 	}
 	return "", false
+}
+
+func matchBrokerOperation(pkgPath, methodName string) (family, feature, direction, opKind, surfaceKind string, destArgIdx int) {
+	destArgIdx = -1
+	switch {
+	case strings.Contains(pkgPath, "nats-io/nats.go"):
+		family, feature = "nats", "nats.go"
+		switch methodName {
+		case "Publish", "PublishMsg", "PublishRequest":
+			direction, opKind, surfaceKind, destArgIdx = "publish", "publish", "message-topic", 0
+		case "Subscribe", "QueueSubscribe", "SubscribeSync":
+			direction, opKind, surfaceKind, destArgIdx = "consume", "subscribe", "message-subscription", 0
+		}
+	case strings.Contains(pkgPath, "rabbitmq/amqp091-go") || strings.Contains(pkgPath, "streadway/amqp"):
+		family, feature = "amqp", "amqp091-go"
+		switch methodName {
+		case "Publish", "PublishWithContext":
+			direction, opKind, surfaceKind = "publish", "publish", "message-exchange"
+			destArgIdx = 0
+			if methodName == "PublishWithContext" {
+				destArgIdx = 1
+			}
+		case "Consume", "ConsumeWithContext":
+			direction, opKind, surfaceKind = "consume", "consume", "message-queue"
+			destArgIdx = 0
+			if methodName == "ConsumeWithContext" {
+				destArgIdx = 1
+			}
+		case "QueueDeclare":
+			direction, opKind, surfaceKind, destArgIdx = "declare", "declare", "message-queue", 0
+		}
+	case strings.Contains(pkgPath, "IBM/sarama") || strings.Contains(pkgPath, "Shopify/sarama") || strings.Contains(pkgPath, "segmentio/kafka-go"):
+		family, feature = "kafka", "kafka-go"
+		switch methodName {
+		case "SendMessage", "WriteMessages":
+			direction, opKind, surfaceKind, destArgIdx = "publish", "produce", "message-topic", -1
+		case "ConsumePartition", "ReadMessage":
+			direction, opKind, surfaceKind, destArgIdx = "consume", "consume", "message-topic", 0
+		}
+	case strings.Contains(pkgPath, "cloud.google.com/go/pubsub"):
+		family, feature = "gcp-pubsub", "cloud.google.com/go/pubsub"
+		switch methodName {
+		case "Topic":
+			direction, opKind, surfaceKind, destArgIdx = "bind", "bind-topic", "message-topic", 0
+		case "Subscription":
+			direction, opKind, surfaceKind, destArgIdx = "bind", "bind-subscription", "message-subscription", 0
+		}
+	case strings.Contains(pkgPath, "aws-sdk-go-v2/service/sqs"):
+		family, feature = "aws-sqs", "aws-sdk-go-v2/service/sqs"
+		switch methodName {
+		case "SendMessage":
+			direction, opKind, surfaceKind, destArgIdx = "publish", "send", "message-queue", -1
+		case "ReceiveMessage":
+			direction, opKind, surfaceKind, destArgIdx = "consume", "receive", "message-queue", -1
+		}
+	}
+	return
+}
+
+func isBrokerMethodName(name string) bool {
+	switch name {
+	case "Publish", "PublishMsg", "PublishRequest", "PublishWithContext",
+		"Subscribe", "QueueSubscribe", "SubscribeSync",
+		"Consume", "ConsumeWithContext", "QueueDeclare",
+		"SendMessage", "WriteMessages", "ConsumePartition", "ReadMessage", "ReceiveMessage":
+		return true
+	}
+	return false
+}
+
+func fileImportsAnyBroker(importAliases map[string]string) bool {
+	for _, imp := range importAliases {
+		if strings.Contains(imp, "nats-io/nats.go") ||
+			strings.Contains(imp, "rabbitmq/amqp091-go") ||
+			strings.Contains(imp, "streadway/amqp") ||
+			strings.Contains(imp, "IBM/sarama") ||
+			strings.Contains(imp, "Shopify/sarama") ||
+			strings.Contains(imp, "segmentio/kafka-go") ||
+			strings.Contains(imp, "cloud.google.com/go/pubsub") ||
+			strings.Contains(imp, "aws-sdk-go-v2/service/sqs") {
+			return true
+		}
+	}
+	return false
 }
 
 func isGoBuiltin(name string) bool {

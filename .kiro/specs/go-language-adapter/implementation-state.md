@@ -22,3 +22,8 @@
 - `dotnet build src/dotnet/TraceMap.sln -c Debug -warnaserror`: 0 warnings, 0 errors.
 - `dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj -c Debug --no-build --filter "FullyQualifiedName~RuleCatalogTests|FullyQualifiedName~CombinedDependency"`: 149 passed, 0 failed, 0 skipped.
 - Live `tracemap combine` + `tracemap report` (.NET `samples/modern-sample` + Go `samples/go-modern-sample`): 2 sources (`csharp` + `go`), 211 combined facts, 122 symbols, 1 relationship, 36 call edges, `dependency-report.json` emitted.
+- Codex review remediation (`PR #1073`):
+  - Method targets in `resolveCallTarget` now use declared signature receiver (`sig.Recv().Type()`) and `fn.Pkg()` while keeping `sel.Recv()` separately for dispatch analysis (`TestDeclaredReceiverMethodIdentityAndPromotedCalls`).
+  - Semantic call & composite-literal extraction no longer falls through to syntax fallback; type conversions omit call edges, and function-value/parameter/field/closure calls emit explicit `Tier4Unknown` `dynamic-function-value-dispatch` gaps (`TestSemanticCallsNeverFallThroughToSyntaxTargets`).
+  - Broker recognition in `checkMessageBoundaries` binds strictly to call receiver/callee provenance (including bounded AST receiver/var type provenance in syntax fallback and proper Go `.go`/`-go`/`/vN` default import alias normalization) and emits explicit `unproven-receiver-provenance` gaps instead of scanning unrelated file imports (`TestMultiBrokerReceiverProvenanceIsolation`).
+  - Re-validated: `go vet ./...`, `go test -v -race ./...` (15 tests, 0 failures), `scripts/validate-adapter-artifacts.py`, `./scripts/check-private-paths.sh`, and `git diff --check`.

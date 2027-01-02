@@ -284,7 +284,7 @@ func parseOneGoFile(fset *token.FileSet, item model.FileInventoryItem) *parsedGo
 			if impPath == "reflect" {
 				pf.importsReflect = true
 			}
-			alias := path.Base(impPath)
+			alias := defaultImportAlias(impPath)
 			if spec.Name != nil && spec.Name.Name != "" && spec.Name.Name != "_" && spec.Name.Name != "." {
 				alias = spec.Name.Name
 			}
@@ -292,6 +292,22 @@ func parseOneGoFile(fset *token.FileSet, item model.FileInventoryItem) *parsedGo
 		}
 	}
 	return pf
+}
+
+var majorVersionSegRe = regexp.MustCompile(`^v[0-9]+$`)
+
+func defaultImportAlias(impPath string) string {
+	cleaned := strings.TrimSuffix(impPath, "/")
+	base := path.Base(cleaned)
+	if majorVersionSegRe.MatchString(base) {
+		parent := path.Dir(cleaned)
+		if parent != "." && parent != "/" && parent != "" {
+			base = path.Base(parent)
+		}
+	}
+	base = strings.TrimSuffix(base, ".go")
+	base = strings.TrimSuffix(base, "-go")
+	return base
 }
 
 func inspectFileDirectives(data []byte) (isGenerated bool, constraints []string, excluded bool) {
@@ -1073,22 +1089,39 @@ func emitFuncDecl(
 		return
 	}
 
-	// Track declared parameters in this function for parameter-forwarding / alias attribution.
+	// Track declared parameters and bounded AST type provenance for locals/params/receiver
+	// so syntax-fallback boundary extractors bind to receiver provenance instead of file-wide imports.
 	paramNames := make(map[string]string) // paramName -> paramType
-	if fn.Type != nil && fn.Type.Params != nil {
-		for _, field := range fn.Type.Params.List {
-			pt := exprTypeString(field.Type, u.info, fileSemantic)
+	varPkgTypes := make(map[string]string) // identName -> imported package path (or u.importPath for local types)
+	if fn.Recv != nil {
+		for _, field := range fn.Recv.List {
+			pkgPath := astTypePackage(field.Type, pf.importAliases, u.importPath)
 			for _, ident := range field.Names {
-				paramNames[ident.Name] = pt
+				if pkgPath != "" {
+					varPkgTypes[ident.Name] = pkgPath
+				}
 			}
 		}
 	}
+	if fn.Type != nil && fn.Type.Params != nil {
+		for _, field := range fn.Type.Params.List {
+			pt := exprTypeString(field.Type, u.info, fileSemantic)
+			pkgPath := astTypePackage(field.Type, pf.importAliases, u.importPath)
+			for _, ident := range field.Names {
+				paramNames[ident.Name] = pt
+				if pkgPath != "" {
+					varPkgTypes[ident.Name] = pkgPath
+				}
+			}
+		}
+	}
+	collectLocalVarPkgTypes(fn.Body, pf.importAliases, u.importPath, varPkgTypes)
 
 	// Walk function body for calls, object creations, argument flows, local/field aliases, and enterprise boundaries.
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.CallExpr:
-			emitCallAndBoundaryFacts(manifest, fset, u, pf, node, fnDisplay, fnSymID, paramNames, callRule, tier, extID, extVer, fileSemantic, res)
+			emitCallAndBoundaryFacts(manifest, fset, u, pf, node, fnDisplay, fnSymID, paramNames, varPkgTypes, callRule, tier, extID, extVer, fileSemantic, res)
 		case *ast.CompositeLit:
 			emitCompositeCreation(manifest, fset, u, pf, node, fnDisplay, fnSymID, callRule, tier, extID, extVer, fileSemantic, res)
 		case *ast.AssignStmt:
@@ -1096,6 +1129,100 @@ func emitFuncDecl(
 		}
 		return true
 	})
+}
+
+func astTypePackage(expr ast.Expr, importAliases map[string]string, localImportPath string) string {
+	switch t := expr.(type) {
+	case *ast.StarExpr:
+		return astTypePackage(t.X, importAliases, localImportPath)
+	case *ast.IndexExpr:
+		return astTypePackage(t.X, importAliases, localImportPath)
+	case *ast.IndexListExpr:
+		return astTypePackage(t.X, importAliases, localImportPath)
+	case *ast.SelectorExpr:
+		if id, ok := t.X.(*ast.Ident); ok {
+			if imp, found := importAliases[id.Name]; found {
+				return imp
+			}
+		}
+	case *ast.Ident:
+		if !isGoPredeclaredType(t.Name) {
+			return localImportPath
+		}
+	}
+	return ""
+}
+
+func isGoPredeclaredType(name string) bool {
+	switch name {
+	case "any", "bool", "byte", "comparable", "complex64", "complex128", "error",
+		"float32", "float64", "int", "int8", "int16", "int32", "int64",
+		"rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr":
+		return true
+	}
+	return false
+}
+
+func collectLocalVarPkgTypes(body *ast.BlockStmt, importAliases map[string]string, localImportPath string, out map[string]string) {
+	if body == nil {
+		return
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch stmt := n.(type) {
+		case *ast.ValueSpec:
+			if stmt.Type != nil {
+				pkg := astTypePackage(stmt.Type, importAliases, localImportPath)
+				if pkg != "" {
+					for _, name := range stmt.Names {
+						if name.Name != "_" {
+							out[name.Name] = pkg
+						}
+					}
+				}
+			}
+			for i, name := range stmt.Names {
+				if name.Name == "_" || i >= len(stmt.Values) {
+					continue
+				}
+				if pkg := rhsExprPackage(stmt.Values[i], importAliases, localImportPath); pkg != "" {
+					out[name.Name] = pkg
+				}
+			}
+		case *ast.AssignStmt:
+			if len(stmt.Lhs) == len(stmt.Rhs) {
+				for i := range stmt.Lhs {
+					id, ok := stmt.Lhs[i].(*ast.Ident)
+					if !ok || id.Name == "_" {
+						continue
+					}
+					if pkg := rhsExprPackage(stmt.Rhs[i], importAliases, localImportPath); pkg != "" {
+						out[id.Name] = pkg
+					}
+				}
+			}
+		}
+		return true
+	})
+}
+
+func rhsExprPackage(expr ast.Expr, importAliases map[string]string, localImportPath string) string {
+	switch e := expr.(type) {
+	case *ast.UnaryExpr:
+		if e.Op == token.AND {
+			return rhsExprPackage(e.X, importAliases, localImportPath)
+		}
+	case *ast.CompositeLit:
+		return astTypePackage(e.Type, importAliases, localImportPath)
+	case *ast.CallExpr:
+		if sel, ok := e.Fun.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok {
+				if imp, found := importAliases[id.Name]; found {
+					return imp
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func emitCompositeCreation(
@@ -1123,8 +1250,11 @@ func emitCompositeCreation(
 				createdSymID = typeSymbolID(pkgPath, named.Obj().Name())
 			}
 		}
-	}
-	if createdDisplay == "" {
+		// Never fall through to syntax fallback in a cleanly type-checked file (e.g. slice/map/anonymous struct literals).
+		if createdDisplay == "" {
+			return
+		}
+	} else {
 		// Syntax fallback: only emit for named struct/selector types (skip raw slice/map literals).
 		switch t := lit.Type.(type) {
 		case *ast.Ident:

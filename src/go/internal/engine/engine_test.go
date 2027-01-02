@@ -481,3 +481,172 @@ func TestScanModernSampleFixture(t *testing.T) {
 		t.Fatalf("unexpected scannerVersion: %v", parsed["scannerVersion"])
 	}
 }
+
+func TestDeclaredReceiverMethodIdentityAndPromotedCalls(t *testing.T) {
+	repo := initGitRepo(t, map[string]string{
+		"go.mod": "module example.com/recvs\n\ngo 1.26.0\n",
+		"pkg/types.go": `package pkg
+
+type Base struct{}
+
+func (b *Base) PromotedPtr() string { return "ptr" }
+func (b Base) PromotedVal() string  { return "val" }
+
+type Derived struct {
+	Base
+}
+
+func (d Derived) ValMethod() string  { return "dv" }
+func (d *Derived) PtrMethod() string { return "dp" }
+
+func InvokeAll() {
+	ptr := &Derived{}
+	val := Derived{}
+	_ = ptr.ValMethod()   // pointer calling value-receiver method -> #(Derived).ValMethod
+	_ = val.PtrMethod()   // addressable value calling pointer-receiver method -> #(*Derived).PtrMethod
+	_ = ptr.PromotedPtr() // promoted method -> #(*Base).PromotedPtr
+	_ = ptr.PromotedVal() // promoted value method via pointer -> #(Base).PromotedVal
+}
+`,
+	})
+	outDir := filepath.Join(t.TempDir(), "out")
+	_, facts, err := engine.Scan(model.ScanOptions{RepoPath: repo, OutputPath: outDir, MaxFileByteSize: inventory.DefaultMaxFileByteSize}, nil)
+	if err != nil {
+		t.Fatalf("scan failed: %v", err)
+	}
+	declaredMethods := map[string]bool{}
+	callTargets := map[string]bool{}
+	for _, f := range facts {
+		if f.FactType == model.FactMethodDeclared && f.TargetSymbol != nil {
+			declaredMethods[*f.TargetSymbol] = true
+		}
+		if f.FactType == model.FactCallEdge && f.TargetSymbol != nil {
+			callTargets[*f.TargetSymbol] = true
+		}
+	}
+	for _, want := range []string{
+		"example.com/recvs/pkg.(Derived).ValMethod",
+		"example.com/recvs/pkg.(*Derived).PtrMethod",
+		"example.com/recvs/pkg.(*Base).PromotedPtr",
+		"example.com/recvs/pkg.(Base).PromotedVal",
+	} {
+		if !declaredMethods[want] {
+			t.Fatalf("missing declared method %q", want)
+		}
+		if !callTargets[want] {
+			t.Fatalf("call target %q did not match declared method identity; got callTargets=%v", want, callTargets)
+		}
+	}
+	for _, forbidden := range []string{
+		"example.com/recvs/pkg.(*Derived).ValMethod",
+		"example.com/recvs/pkg.(Derived).PtrMethod",
+		"example.com/recvs/pkg.(*Derived).PromotedPtr",
+		"example.com/recvs/pkg.(*Derived).PromotedVal",
+	} {
+		if callTargets[forbidden] {
+			t.Fatalf("call target %q wrongly used selection receiver instead of declared receiver", forbidden)
+		}
+	}
+}
+
+func TestSemanticCallsNeverFallThroughToSyntaxTargets(t *testing.T) {
+	repo := initGitRepo(t, map[string]string{
+		"go.mod": "module example.com/nofallthrough\n\ngo 1.26.0\n",
+		"pkg/calls.go": `package pkg
+
+type OrderID string
+
+type Runner struct {
+	Callback func(string)
+}
+
+func Execute(fn func(string), r Runner, raw string) OrderID {
+	id := OrderID(raw)       // type conversion, NOT a function call
+	bs := []byte(raw)        // slice conversion, NOT a function call
+	_ = bs
+	fn(string(id))           // function parameter invocation -> dynamic-function-value-dispatch gap
+	r.Callback(raw)          // struct field func invocation -> dynamic-function-value-dispatch gap
+	func(x string) { _ = x }(raw) // closure invocation -> dynamic-function-value-dispatch gap
+	return id
+}
+`,
+	})
+	outDir := filepath.Join(t.TempDir(), "out")
+	_, facts, err := engine.Scan(model.ScanOptions{RepoPath: repo, OutputPath: outDir, MaxFileByteSize: inventory.DefaultMaxFileByteSize}, nil)
+	if err != nil {
+		t.Fatalf("scan failed: %v", err)
+	}
+	dynGapCount := 0
+	for _, f := range facts {
+		if f.FactType == model.FactCallEdge || f.FactType == model.FactArgumentPassed {
+			t.Fatalf("unexpected fabricated semantic edge %s -> %v (rule=%s tier=%s)", f.FactType, f.TargetSymbol, f.RuleID, f.EvidenceTier)
+		}
+		if f.FactType == model.FactAnalysisGap && f.Properties["gapKind"] == "dynamic-function-value-dispatch" {
+			dynGapCount++
+		}
+	}
+	if dynGapCount != 3 {
+		t.Fatalf("expected 3 dynamic-function-value-dispatch gaps (param, field, closure), got %d", dynGapCount)
+	}
+}
+
+func TestMultiBrokerReceiverProvenanceIsolation(t *testing.T) {
+	repo := initGitRepo(t, map[string]string{
+		"go.mod": "module example.com/brokers\n\ngo 1.26.0\n",
+		"svc/pub.go": `package svc
+
+import (
+	"github.com/nats-io/nats.go"
+	amqp "github.com/rabbitmq/amqp091-go"
+)
+
+type LocalPublisher struct{}
+
+func (l *LocalPublisher) Publish(name string, payload []byte) {}
+
+func Dispatch(nc *nats.Conn, ch *amqp.Channel, lp *LocalPublisher, mystery any) {
+	_ = nc.Publish("orders.nats", []byte("a"))
+	_ = ch.Publish("billing.amqp", "key", false, false, amqp.Publishing{})
+	_, _ = ch.QueueDeclare("billing.queue", true, false, false, false, nil)
+	lp.Publish("local.not.broker", []byte("b"))
+	_ = mystery.(interface{ Publish(string) }).Publish("unproven.target")
+}
+`,
+	})
+	outDir := filepath.Join(t.TempDir(), "out")
+	_, facts, err := engine.Scan(model.ScanOptions{RepoPath: repo, OutputPath: outDir, MaxFileByteSize: inventory.DefaultMaxFileByteSize}, nil)
+	if err != nil {
+		t.Fatalf("scan failed: %v", err)
+	}
+	seenNats := false
+	seenAmqpPub := false
+	seenAmqpQueue := false
+	seenUnprovenGap := false
+	for _, f := range facts {
+		if f.FactType == model.FactMessagePublisherSurface {
+			dest := f.Properties["normalizedDestinationKey"]
+			fam := f.Properties["frameworkFamily"]
+			if dest == "local.not.broker" {
+				t.Fatalf("local publisher was wrongly classified as broker %s", fam)
+			}
+			if dest == "orders.nats" && fam == "nats" {
+				seenNats = true
+			}
+			if dest == "billing.amqp" && fam == "amqp" {
+				seenAmqpPub = true
+			}
+			if dest == "billing.amqp" && fam != "amqp" {
+				t.Fatalf("AMQP Publish was misclassified as %s", fam)
+			}
+		}
+		if f.FactType == model.FactMessageBindingDeclared && f.Properties["frameworkFamily"] == "amqp" && f.Properties["normalizedDestinationKey"] == "billing.queue" {
+			seenAmqpQueue = true
+		}
+		if f.FactType == model.FactAnalysisGap && f.Properties["gapKind"] == "message-surface" && f.Properties["gapReason"] == "unproven-receiver-provenance" {
+			seenUnprovenGap = true
+		}
+	}
+	if !seenNats || !seenAmqpPub || !seenAmqpQueue || !seenUnprovenGap {
+		t.Fatalf("expected nats=%v amqpPub=%v amqpQueue=%v unprovenGap=%v", seenNats, seenAmqpPub, seenAmqpQueue, seenUnprovenGap)
+	}
+}
