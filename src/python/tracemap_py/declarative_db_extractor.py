@@ -110,6 +110,8 @@ _SAFE_ALIAS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
 _SAFE_MIGRATION_SET_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _SAFE_PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _DATABASES_WORD_RE = re.compile(r"\bDATABASES\b")
+_DATABASES_CODE_FALLBACK_RE = re.compile(r"\bDATABASES\b\s*(?:\[|\.|[|]?=|:)")
+_TYPE_ALIAS_NODE = getattr(ast, "TypeAlias", None)
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 _MANIFEST_ROOT_KEYS = frozenset({"schemaVersion", "mappings"})
@@ -243,7 +245,14 @@ def is_django_database_settings_text(relative_path: str, text: str) -> bool:
     try:
         tree = ast.parse(text, filename=relative_path)
     except SyntaxError:
-        return is_settings_file or bool(_DATABASES_WORD_RE.search(text))
+        if is_settings_file:
+            return True
+        # Avoid classifying broken non-settings files that merely mention DATABASES in a comment.
+        for raw_line in text.splitlines():
+            code_part = raw_line.split("#", 1)[0]
+            if _DATABASES_CODE_FALLBACK_RE.search(code_part):
+                return True
+        return False
     return _ast_touches_databases(tree, is_settings_file=is_settings_file)
 
 
@@ -444,25 +453,59 @@ def _iter_exprs_in_same_scope(node: ast.AST):
         yield from _iter_exprs_in_same_scope(child)
 
 
+def _iter_function_parameter_annotations(args: ast.arguments):
+    """Yield every non-None parameter annotation expression across all parameter kinds."""
+    for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+        if arg.annotation is not None:
+            yield arg.annotation
+    if args.vararg is not None and args.vararg.annotation is not None:
+        yield args.vararg.annotation
+    if args.kwarg is not None and args.kwarg.annotation is not None:
+        yield args.kwarg.annotation
+
+
+def _iter_type_param_exprs(node: ast.AST):
+    """Yield PEP 695 type-parameter bound/default expressions evaluated in the enclosing scope."""
+    for tp in getattr(node, "type_params", ()):
+        bound = getattr(tp, "bound", None)
+        if bound is not None:
+            yield bound
+        default_value = getattr(tp, "default_value", None)
+        if default_value is not None:
+            yield default_value
+
+
 def _iter_module_scope_nodes(stmts: list[ast.stmt]):
     """Yield all expressions/patterns/handlers executing directly in module scope."""
     for stmt in _iter_module_scope_stmts(stmts):
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in stmt.decorator_list:
                 yield from _iter_exprs_in_same_scope(dec)
+            for tp_expr in _iter_type_param_exprs(stmt):
+                yield from _iter_exprs_in_same_scope(tp_expr)
             for default in stmt.args.defaults:
                 yield from _iter_exprs_in_same_scope(default)
             for default in stmt.args.kw_defaults:
                 if default is not None:
                     yield from _iter_exprs_in_same_scope(default)
+            for ann in _iter_function_parameter_annotations(stmt.args):
+                yield from _iter_exprs_in_same_scope(ann)
+            if stmt.returns is not None:
+                yield from _iter_exprs_in_same_scope(stmt.returns)
             continue
         if isinstance(stmt, ast.ClassDef):
             for dec in stmt.decorator_list:
                 yield from _iter_exprs_in_same_scope(dec)
+            for tp_expr in _iter_type_param_exprs(stmt):
+                yield from _iter_exprs_in_same_scope(tp_expr)
             for base in stmt.bases:
                 yield from _iter_exprs_in_same_scope(base)
             for kw in stmt.keywords:
                 yield from _iter_exprs_in_same_scope(kw.value)
+            continue
+        if _TYPE_ALIAS_NODE is not None and isinstance(stmt, _TYPE_ALIAS_NODE):
+            for tp_expr in _iter_type_param_exprs(stmt):
+                yield from _iter_exprs_in_same_scope(tp_expr)
             continue
         if isinstance(stmt, ast.If):
             yield from _iter_exprs_in_same_scope(stmt.test)
@@ -512,11 +555,15 @@ def _target_root_names(node: ast.AST) -> set[str]:
     return set()
 
 
-def _function_declares_global_databases(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    for stmt in _iter_module_scope_stmts(func.body):
+def _block_declares_global_databases(stmts: list[ast.stmt]) -> bool:
+    for stmt in _iter_module_scope_stmts(stmts):
         if isinstance(stmt, ast.Global) and "DATABASES" in stmt.names:
             return True
     return False
+
+
+def _function_declares_global_databases(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return _block_declares_global_databases(func.body)
 
 
 def _function_binds_local_databases(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -536,6 +583,9 @@ def _function_binds_local_databases(func: ast.FunctionDef | ast.AsyncFunctionDef
     for stmt in _iter_module_scope_stmts(func.body):
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.name == "DATABASES":
             return True
+        if _TYPE_ALIAS_NODE is not None and isinstance(stmt, _TYPE_ALIAS_NODE):
+            if isinstance(stmt.name, ast.Name) and stmt.name.id == "DATABASES":
+                return True
         if isinstance(stmt, (ast.For, ast.AsyncFor)) and "DATABASES" in _direct_bound_names(stmt.target):
             return True
         if isinstance(stmt, (ast.With, ast.AsyncWith)):
@@ -612,7 +662,7 @@ def _collect_unshadowed_databases_lines(
     """Collect lines of all unshadowed references/mutations to module-level DATABASES (LEGB-accurate)."""
     lines: list[int] = []
 
-    def visit_expr(expr: ast.AST | None, is_shadowed: bool) -> None:
+    def visit_expr(expr: ast.AST | None, is_shadowed: bool, enclosing_func_shadowed: bool) -> None:
         if expr is None:
             return
         if isinstance(expr, ast.Name):
@@ -623,178 +673,243 @@ def _collect_unshadowed_databases_lines(
             # In Python 3, walrus (:=) inside comprehensions binds in the enclosing scope.
             if isinstance(expr.target, ast.Name) and expr.target.id == "DATABASES" and not is_shadowed:
                 lines.append(getattr(expr.target, "lineno", getattr(expr, "lineno", 1)))
-            visit_expr(expr.value, is_shadowed)
+            visit_expr(expr.value, is_shadowed, enclosing_func_shadowed)
             return
         if isinstance(expr, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             if expr.generators:
-                # Outermost iterable evaluates in the enclosing scope!
-                visit_expr(expr.generators[0].iter, is_shadowed)
+                # Outermost iterable evaluates in the enclosing scope (including class scope).
+                visit_expr(expr.generators[0].iter, is_shadowed, enclosing_func_shadowed)
                 comp_targets = _collect_comprehension_targets(expr.generators)
-                inner_shadowed = is_shadowed or ("DATABASES" in comp_targets)
+                # Inner comprehension clauses skip enclosing class scope per Python 3 LEGB (including PEP 709).
+                inner_shadowed = enclosing_func_shadowed or ("DATABASES" in comp_targets)
                 # Inspect walrus targets in the enclosing scope even if comprehension target shadows the name.
                 for sub in ast.walk(expr):
                     if isinstance(sub, ast.NamedExpr) and isinstance(sub.target, ast.Name) and sub.target.id == "DATABASES":
                         if not is_shadowed:
                             lines.append(getattr(sub.target, "lineno", getattr(sub, "lineno", 1)))
                 for if_expr in expr.generators[0].ifs:
-                    visit_expr(if_expr, inner_shadowed)
+                    visit_expr(if_expr, inner_shadowed, inner_shadowed)
                 for gen in expr.generators[1:]:
-                    visit_expr(gen.iter, inner_shadowed)
+                    visit_expr(gen.iter, inner_shadowed, inner_shadowed)
                     for if_expr in gen.ifs:
-                        visit_expr(if_expr, inner_shadowed)
+                        visit_expr(if_expr, inner_shadowed, inner_shadowed)
                 if isinstance(expr, ast.DictComp):
-                    visit_expr(expr.key, inner_shadowed)
-                    visit_expr(expr.value, inner_shadowed)
+                    visit_expr(expr.key, inner_shadowed, inner_shadowed)
+                    visit_expr(expr.value, inner_shadowed, inner_shadowed)
                 else:
-                    visit_expr(expr.elt, inner_shadowed)
+                    visit_expr(expr.elt, inner_shadowed, inner_shadowed)
             return
         if isinstance(expr, ast.Lambda):
             for default in expr.args.defaults:
-                visit_expr(default, is_shadowed)
+                visit_expr(default, is_shadowed, enclosing_func_shadowed)
             for default in expr.args.kw_defaults:
-                visit_expr(default, is_shadowed)
-            body_shadowed = is_shadowed or ("DATABASES" in _collect_lambda_params(expr.args))
-            visit_expr(expr.body, body_shadowed)
+                visit_expr(default, is_shadowed, enclosing_func_shadowed)
+            # Lambda bodies skip enclosing class scope per Python 3 LEGB.
+            body_shadowed = enclosing_func_shadowed or ("DATABASES" in _collect_lambda_params(expr.args))
+            visit_expr(expr.body, body_shadowed, body_shadowed)
             return
         for child in ast.iter_child_nodes(expr):
-            visit_expr(child, is_shadowed)
+            visit_expr(child, is_shadowed, enclosing_func_shadowed)
 
     def visit_stmts(stmts: list[ast.stmt], is_shadowed: bool, enclosing_func_shadowed: bool) -> None:
         for stmt in stmts:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for dec in stmt.decorator_list:
-                    visit_expr(dec, is_shadowed)
+                    visit_expr(dec, is_shadowed, enclosing_func_shadowed)
+                for tp_expr in _iter_type_param_exprs(stmt):
+                    visit_expr(tp_expr, enclosing_func_shadowed, enclosing_func_shadowed)
                 for default in stmt.args.defaults:
-                    visit_expr(default, is_shadowed)
+                    visit_expr(default, is_shadowed, enclosing_func_shadowed)
                 for default in stmt.args.kw_defaults:
-                    visit_expr(default, is_shadowed)
-                visit_expr(stmt.returns, is_shadowed)
+                    visit_expr(default, is_shadowed, enclosing_func_shadowed)
+                for ann in _iter_function_parameter_annotations(stmt.args):
+                    visit_expr(ann, is_shadowed, enclosing_func_shadowed)
+                visit_expr(stmt.returns, is_shadowed, enclosing_func_shadowed)
                 if _function_declares_global_databases(stmt):
                     next_shadowed = False
+                    lines.extend(_find_module_databases_non_name_binding_lines(stmt.body, include_wildcard=False))
                 else:
                     next_shadowed = enclosing_func_shadowed or _function_binds_local_databases(stmt)
                 visit_stmts(stmt.body, next_shadowed, next_shadowed)
                 continue
             if isinstance(stmt, ast.ClassDef):
                 for dec in stmt.decorator_list:
-                    visit_expr(dec, is_shadowed)
+                    visit_expr(dec, is_shadowed, enclosing_func_shadowed)
+                for tp_expr in _iter_type_param_exprs(stmt):
+                    visit_expr(tp_expr, enclosing_func_shadowed, enclosing_func_shadowed)
                 for base in stmt.bases:
-                    visit_expr(base, is_shadowed)
+                    visit_expr(base, is_shadowed, enclosing_func_shadowed)
                 for kw in stmt.keywords:
-                    visit_expr(kw.value, is_shadowed)
-                # Python class bodies execute dynamically with LOAD_NAME (no static local hoisting):
-                # reads/escapes before an unconditional class-local binding (including `DATABASES = DATABASES`),
-                # after `del DATABASES`, or after conditional bindings resolve to the enclosing/global scope.
-                # Nested methods inside the class skip the class scope per Python LEGB.
-                visit_class_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
+                    visit_expr(kw.value, is_shadowed, enclosing_func_shadowed)
+                # Python class bodies execute dynamically with LOAD_NAME (no static local hoisting)
+                # and nested class bodies skip any enclosing class namespace per Python LEGB:
+                # only bases/decorators/keywords see the enclosing class scope; the class body
+                # itself starts from enclosing_func_shadowed (unless it declares `global DATABASES`).
+                class_has_global = _block_declares_global_databases(stmt.body)
+                visit_class_stmts(
+                    stmt.body,
+                    False if class_has_global else enclosing_func_shadowed,
+                    enclosing_func_shadowed,
+                    class_has_global_databases=class_has_global,
+                )
+                continue
+            if _TYPE_ALIAS_NODE is not None and isinstance(stmt, _TYPE_ALIAS_NODE):
+                for tp_expr in _iter_type_param_exprs(stmt):
+                    visit_expr(tp_expr, enclosing_func_shadowed, enclosing_func_shadowed)
+                visit_expr(stmt.value, enclosing_func_shadowed, enclosing_func_shadowed)
                 continue
             if isinstance(stmt, ast.If):
-                visit_expr(stmt.test, is_shadowed)
+                visit_expr(stmt.test, is_shadowed, enclosing_func_shadowed)
                 visit_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
                 visit_stmts(stmt.orelse, is_shadowed, enclosing_func_shadowed)
                 continue
             if isinstance(stmt, (ast.For, ast.AsyncFor)):
-                visit_expr(stmt.target, is_shadowed)
-                visit_expr(stmt.iter, is_shadowed)
+                visit_expr(stmt.target, is_shadowed, enclosing_func_shadowed)
+                visit_expr(stmt.iter, is_shadowed, enclosing_func_shadowed)
                 visit_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
                 visit_stmts(stmt.orelse, is_shadowed, enclosing_func_shadowed)
                 continue
             if isinstance(stmt, ast.While):
-                visit_expr(stmt.test, is_shadowed)
+                visit_expr(stmt.test, is_shadowed, enclosing_func_shadowed)
                 visit_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
                 visit_stmts(stmt.orelse, is_shadowed, enclosing_func_shadowed)
                 continue
             if isinstance(stmt, (ast.With, ast.AsyncWith)):
                 for item in stmt.items:
-                    visit_expr(item.context_expr, is_shadowed)
-                    visit_expr(item.optional_vars, is_shadowed)
+                    visit_expr(item.context_expr, is_shadowed, enclosing_func_shadowed)
+                    visit_expr(item.optional_vars, is_shadowed, enclosing_func_shadowed)
                 visit_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
                 continue
             if isinstance(stmt, (ast.Try, ast.TryStar)):
                 visit_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
                 for handler in stmt.handlers:
-                    visit_expr(handler.type, is_shadowed)
+                    visit_expr(handler.type, is_shadowed, enclosing_func_shadowed)
                     visit_stmts(handler.body, is_shadowed, enclosing_func_shadowed)
                 visit_stmts(stmt.orelse, is_shadowed, enclosing_func_shadowed)
                 visit_stmts(stmt.finalbody, is_shadowed, enclosing_func_shadowed)
                 continue
             if isinstance(stmt, ast.Match):
-                visit_expr(stmt.subject, is_shadowed)
+                visit_expr(stmt.subject, is_shadowed, enclosing_func_shadowed)
                 for case in stmt.cases:
-                    visit_expr(case.pattern, is_shadowed)
-                    visit_expr(case.guard, is_shadowed)
+                    visit_expr(case.pattern, is_shadowed, enclosing_func_shadowed)
+                    visit_expr(case.guard, is_shadowed, enclosing_func_shadowed)
                     visit_stmts(case.body, is_shadowed, enclosing_func_shadowed)
                 continue
-            visit_expr(stmt, is_shadowed)
+            visit_expr(stmt, is_shadowed, enclosing_func_shadowed)
 
-    def visit_class_stmts(stmts: list[ast.stmt], base_shadowed: bool, enclosing_func_shadowed: bool) -> None:
-        class_shadowed = base_shadowed
+    def visit_class_stmts(
+        stmts: list[ast.stmt],
+        base_shadowed: bool,
+        enclosing_func_shadowed: bool,
+        *,
+        class_has_global_databases: bool = False,
+    ) -> None:
+        if class_has_global_databases:
+            lines.extend(_find_module_databases_non_name_binding_lines(stmts, include_wildcard=False))
+        class_shadowed = False if class_has_global_databases else base_shadowed
         for stmt in stmts:
             if isinstance(stmt, ast.Assign):
                 # Evaluate RHS BEFORE creating any class-local binding (e.g. `DATABASES = DATABASES`).
-                visit_expr(stmt.value, class_shadowed)
+                visit_expr(stmt.value, class_shadowed, enclosing_func_shadowed)
                 binds_direct = False
                 for target in stmt.targets:
                     if isinstance(target, ast.Name) and target.id == "DATABASES":
-                        binds_direct = True
+                        if class_has_global_databases:
+                            lines.append(getattr(target, "lineno", getattr(stmt, "lineno", 1)))
+                        else:
+                            binds_direct = True
                     elif isinstance(target, (ast.Tuple, ast.List, ast.Starred)):
                         # Visit any subscript/attribute parts inside unpacking targets before binding.
                         for sub in ast.walk(target):
                             if isinstance(sub, (ast.Subscript, ast.Attribute)):
-                                visit_expr(sub, class_shadowed)
+                                visit_expr(sub, class_shadowed, enclosing_func_shadowed)
                         if "DATABASES" in _direct_bound_names(target):
-                            binds_direct = True
+                            if class_has_global_databases:
+                                lines.append(getattr(target, "lineno", getattr(stmt, "lineno", 1)))
+                            else:
+                                binds_direct = True
                     else:
-                        visit_expr(target, class_shadowed)
+                        visit_expr(target, class_shadowed, enclosing_func_shadowed)
                 if binds_direct:
                     class_shadowed = True
                 continue
             if isinstance(stmt, ast.AnnAssign):
-                visit_expr(stmt.annotation, class_shadowed)
+                visit_expr(stmt.annotation, class_shadowed, enclosing_func_shadowed)
                 if stmt.value is not None:
-                    visit_expr(stmt.value, class_shadowed)
+                    visit_expr(stmt.value, class_shadowed, enclosing_func_shadowed)
                 if isinstance(stmt.target, ast.Name) and stmt.target.id == "DATABASES":
                     if stmt.value is not None:
-                        class_shadowed = True
+                        if class_has_global_databases:
+                            lines.append(getattr(stmt.target, "lineno", getattr(stmt, "lineno", 1)))
+                        else:
+                            class_shadowed = True
                 else:
-                    visit_expr(stmt.target, class_shadowed)
+                    visit_expr(stmt.target, class_shadowed, enclosing_func_shadowed)
                 continue
             if isinstance(stmt, ast.AugAssign):
                 # `DATABASES |= ...` reads before rebinding.
-                visit_expr(stmt.target, class_shadowed)
-                visit_expr(stmt.value, class_shadowed)
+                visit_expr(stmt.target, class_shadowed, enclosing_func_shadowed)
+                visit_expr(stmt.value, class_shadowed, enclosing_func_shadowed)
                 if isinstance(stmt.target, ast.Name) and stmt.target.id == "DATABASES":
-                    class_shadowed = True
+                    if class_has_global_databases:
+                        lines.append(getattr(stmt.target, "lineno", getattr(stmt, "lineno", 1)))
+                    else:
+                        class_shadowed = True
                 continue
             if isinstance(stmt, ast.Delete):
                 unbounds_direct = False
                 for target in stmt.targets:
                     if isinstance(target, ast.Name) and target.id == "DATABASES":
-                        unbounds_direct = True
+                        if class_has_global_databases:
+                            lines.append(getattr(target, "lineno", getattr(stmt, "lineno", 1)))
+                        else:
+                            unbounds_direct = True
                     else:
-                        visit_expr(target, class_shadowed)
+                        visit_expr(target, class_shadowed, enclosing_func_shadowed)
                 if unbounds_direct:
                     class_shadowed = base_shadowed
                 continue
             if isinstance(stmt, ast.Import):
                 for alias in stmt.names:
                     if (alias.asname or alias.name.split(".")[0]) == "DATABASES":
-                        class_shadowed = True
+                        if class_has_global_databases:
+                            lines.append(getattr(stmt, "lineno", 1))
+                        else:
+                            class_shadowed = True
                 continue
             if isinstance(stmt, ast.ImportFrom):
                 for alias in stmt.names:
                     if alias.name != "*" and (alias.asname or alias.name) == "DATABASES":
+                        if class_has_global_databases:
+                            lines.append(getattr(stmt, "lineno", 1))
+                        else:
+                            class_shadowed = True
+                continue
+            if _TYPE_ALIAS_NODE is not None and isinstance(stmt, _TYPE_ALIAS_NODE):
+                for tp_expr in _iter_type_param_exprs(stmt):
+                    visit_expr(tp_expr, enclosing_func_shadowed, enclosing_func_shadowed)
+                visit_expr(stmt.value, enclosing_func_shadowed, enclosing_func_shadowed)
+                if isinstance(stmt.name, ast.Name) and stmt.name.id == "DATABASES":
+                    if class_has_global_databases:
+                        lines.append(getattr(stmt, "lineno", 1))
+                    else:
                         class_shadowed = True
                 continue
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 visit_stmts([stmt], class_shadowed, enclosing_func_shadowed)
                 if stmt.name == "DATABASES":
-                    class_shadowed = True
+                    if class_has_global_databases:
+                        lines.append(getattr(stmt, "lineno", 1))
+                    else:
+                        class_shadowed = True
                 continue
             if isinstance(stmt, ast.ClassDef):
                 visit_stmts([stmt], class_shadowed, enclosing_func_shadowed)
                 if stmt.name == "DATABASES":
-                    class_shadowed = True
+                    if class_has_global_databases:
+                        lines.append(getattr(stmt, "lineno", 1))
+                    else:
+                        class_shadowed = True
                 continue
             # Conditional/loop/try/with/match statements may not execute; do not treat bindings inside
             # them as shadowing subsequent statements in the class body.
@@ -803,7 +918,7 @@ def _collect_unshadowed_databases_lines(
     if isinstance(node, ast.Module):
         visit_stmts(node.body, shadowed, shadowed)
     else:
-        visit_expr(node, shadowed)
+        visit_expr(node, shadowed, shadowed)
     return lines
 
 
@@ -826,6 +941,9 @@ def _find_module_databases_non_name_binding_lines(
                     lines.append(getattr(stmt, "lineno", 1))
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.name == "DATABASES":
             lines.append(getattr(stmt, "lineno", 1))
+        elif _TYPE_ALIAS_NODE is not None and isinstance(stmt, _TYPE_ALIAS_NODE):
+            if isinstance(stmt.name, ast.Name) and stmt.name.id == "DATABASES":
+                lines.append(getattr(stmt, "lineno", 1))
     for node in _iter_module_scope_nodes(stmts):
         if isinstance(node, ast.ExceptHandler) and node.name == "DATABASES":
             lines.append(getattr(node, "lineno", 1))
@@ -836,27 +954,57 @@ def _find_module_databases_non_name_binding_lines(
     return lines
 
 
-def _is_namespace_dict_call(node: ast.AST) -> bool:
+def _is_namespace_dict_call(node: ast.AST, *, include_locals: bool = True) -> bool:
+    allowed = {"globals", "locals", "vars"} if include_locals else {"globals"}
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id in {"globals", "locals", "vars"}
+        and node.func.id in allowed
         and len(node.args) == 0
         and len(node.keywords) == 0
     )
 
 
-def _find_dynamic_namespace_mutation_lines(stmts: list[ast.stmt]) -> list[int]:
-    """Detect module-scope dynamic namespace mutations (exec, globals()/locals()/vars() writes, sys.modules setattr)."""
+def _is_sys_modules_attr_target(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "DATABASES"
+        and isinstance(node.value, ast.Subscript)
+        and isinstance(node.value.value, ast.Attribute)
+        and node.value.value.attr == "modules"
+    )
+
+
+def _iter_class_body_eager_nodes(stmts: list[ast.stmt]):
+    """Yield nodes executed eagerly inside class bodies (excluding deferred function/lambda/comp bodies)."""
+    for stmt in _iter_module_scope_stmts(stmts):
+        if isinstance(stmt, ast.ClassDef):
+            yield from _iter_module_scope_nodes(stmt.body)
+            yield from _iter_class_body_eager_nodes(stmt.body)
+
+
+def _collect_dynamic_ns_lines_from_nodes(nodes, *, include_locals: bool) -> list[int]:
     lines: list[int] = []
-    for node in _iter_module_scope_nodes(stmts):
+    for node in nodes:
         if isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Subscript) and _is_namespace_dict_call(target.value):
+                if (
+                    (isinstance(target, ast.Subscript) and _is_namespace_dict_call(target.value, include_locals=include_locals))
+                    or _is_sys_modules_attr_target(target)
+                ):
                     lines.append(getattr(node, "lineno", 1))
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            if (
+                (isinstance(node.target, ast.Subscript) and _is_namespace_dict_call(node.target.value, include_locals=include_locals))
+                or _is_sys_modules_attr_target(node.target)
+            ):
+                lines.append(getattr(node, "lineno", 1))
         elif isinstance(node, ast.Delete):
             for target in node.targets:
-                if isinstance(target, ast.Subscript) and _is_namespace_dict_call(target.value):
+                if (
+                    (isinstance(target, ast.Subscript) and _is_namespace_dict_call(target.value, include_locals=include_locals))
+                    or _is_sys_modules_attr_target(target)
+                ):
                     lines.append(getattr(node, "lineno", 1))
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id == "exec":
@@ -873,9 +1021,18 @@ def _find_dynamic_namespace_mutation_lines(stmts: list[ast.stmt]) -> list[int]:
             elif (
                 isinstance(node.func, ast.Attribute)
                 and node.func.attr in {"update", "setdefault", "pop", "popitem", "clear"}
-                and _is_namespace_dict_call(node.func.value)
+                and _is_namespace_dict_call(node.func.value, include_locals=include_locals)
             ):
                 lines.append(getattr(node, "lineno", 1))
+    return lines
+
+
+def _find_dynamic_namespace_mutation_lines(stmts: list[ast.stmt]) -> list[int]:
+    """Detect module-scope and eager class-body dynamic namespace mutations."""
+    lines = _collect_dynamic_ns_lines_from_nodes(_iter_module_scope_nodes(stmts), include_locals=True)
+    # Class bodies execute eagerly at import time; globals()/exec/sys.modules mutate module globals
+    # (locals()/vars() in class bodies target the class namespace, not module globals).
+    lines.extend(_collect_dynamic_ns_lines_from_nodes(_iter_class_body_eager_nodes(stmts), include_locals=False))
     return lines
 
 

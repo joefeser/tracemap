@@ -59,13 +59,40 @@ public class VersionsVerbTests
     }
 
     [Fact]
-    public void Generator_provenance_is_self_consistent()
+    public void Generator_provenance_hashes_the_actual_generator_binary_independently_of_setSha256()
     {
         var (_, doc) = Run();
         var generator = doc.RootElement.GetProperty("generator").GetString();
         Assert.Equal("tracemap-versions-manifest/1", generator);
-        var expected = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(generator!))).ToLowerInvariant();
-        Assert.Equal(expected, doc.RootElement.GetProperty("generatorSha256").GetString());
+
+        var cliPath = typeof(Program).Assembly.Location;
+        var corePath = typeof(ScannerVersions).Assembly.Location;
+        Assert.False(string.IsNullOrWhiteSpace(cliPath));
+        Assert.False(string.IsNullOrWhiteSpace(corePath));
+        Assert.True(File.Exists(cliPath));
+        Assert.True(File.Exists(corePath));
+
+        var cliBytes = File.ReadAllBytes(cliPath);
+        var coreBytes = File.ReadAllBytes(corePath);
+        var cliSha = Convert.ToHexString(SHA256.HashData(cliBytes)).ToLowerInvariant();
+        var coreSha = Convert.ToHexString(SHA256.HashData(coreBytes)).ToLowerInvariant();
+        var expectedBinaryHash = cliBytes.AsSpan().SequenceEqual(coreBytes)
+            ? cliSha
+            : Convert.ToHexString(SHA256.HashData(
+                Encoding.UTF8.GetBytes($"tracemap-versions-generator/v1\nTraceMap.Cli={cliSha}\nTraceMap.Core={coreSha}\n"))).ToLowerInvariant();
+        var literalLabelHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(generator!))).ToLowerInvariant();
+
+        var actualGeneratorSha256 = doc.RootElement.GetProperty("generatorSha256").GetString();
+        var actualSetSha256 = doc.RootElement.GetProperty("setSha256").GetString();
+
+        Assert.Equal(expectedBinaryHash, actualGeneratorSha256);
+        Assert.Equal(Program.ComputeVersionsGeneratorSha256(), actualGeneratorSha256);
+        Assert.NotEqual(cliSha, actualGeneratorSha256); // binds both TraceMap.Cli and TraceMap.Core in multi-DLL layouts
+        Assert.NotEqual(literalLabelHash, actualGeneratorSha256);
+        Assert.NotEqual(actualSetSha256, actualGeneratorSha256);
+
+        // Generic dotnet muxer host must never substitute for unavailable assembly bytes.
+        Assert.Throws<InvalidOperationException>(() => GeneratorBinaryIdentity.ReadBytes("", "", "/usr/share/dotnet/dotnet"));
     }
 
     [Fact] // review: a misspelled option must FAIL, never silently print the manifest (automation cannot detect typos)

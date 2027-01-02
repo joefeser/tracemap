@@ -463,6 +463,142 @@ public sealed class OpenGenericStaticDispatchTests
         Assert.Equal(constructedId, closedMid.Path[0].TargetSymbolId);
     }
 
+    [Fact]
+    public void Global_namespace_type_arguments_in_di_registrations_reject_mismatches_and_allow_matching_and_unbound_params()
+    {
+        var openInterfaceTypeId = $"csharp type {Uri.EscapeDataString("Sample@1.0.0.0")} {Uri.EscapeDataString("Demo.IHandler<T>")}";
+        var openImplTypeId = $"csharp type {Uri.EscapeDataString("Sample@1.0.0.0")} {Uri.EscapeDataString("Demo.GenericHandler<T>")}";
+        var openExtraImplTypeId = $"csharp type {Uri.EscapeDataString("Sample@1.0.0.0")} {Uri.EscapeDataString("Demo.ExtraHandler<T, U>")}";
+        var orderInterfaceTypeId = $"csharp type {Uri.EscapeDataString("Sample@1.0.0.0")} {Uri.EscapeDataString("Demo.IHandler`1<Sample@1.0.0.0:Order>")}";
+        var openImplInterfaceTypeId = $"csharp type {Uri.EscapeDataString("Sample@1.0.0.0")} {Uri.EscapeDataString("Demo.IHandler`1<typeParameter:type:0:T>")}";
+        var paramSig = Uri.EscapeDataString("None:typeParameter:type:0:T");
+        var openDeclMethodId = $"csharp method v3 {Uri.EscapeDataString(openInterfaceTypeId)} Handle`0({paramSig})->void";
+        var orderCallMethodId = $"csharp method v3 {Uri.EscapeDataString(orderInterfaceTypeId)} Handle`0({paramSig})->void";
+        var openImplTargetMethodId = $"csharp method v3 {Uri.EscapeDataString(openImplInterfaceTypeId)} Handle`0({paramSig})->void";
+        var implMethodId = $"csharp method v3 {Uri.EscapeDataString(openImplTypeId)} Handle`0({paramSig})->void";
+        var extraImplMethodId = $"csharp method v3 {Uri.EscapeDataString(openExtraImplTypeId)} Handle`0({paramSig})->void";
+
+        var nodes = new Dictionary<string, StaticDispatchCandidateNode>(StringComparer.Ordinal)
+        {
+            ["node:iface-open"] = new("node:iface-open", "Method", "Demo.IHandler<T>.Handle(T value)", "src:1", "app", "abc1234", "Sample.cs", 3, 3),
+            ["node:iface-order"] = new("node:iface-order", "Method", "Demo.IHandler<Order>.Handle(Order value)", "src:1", "app", "abc1234", "Sample.cs", 20, 20),
+            ["node:impl-open"] = new("node:impl-open", "Method", "Demo.GenericHandler<T>.Handle(T value)", "src:1", "app", "abc1234", "Sample.cs", 8, 8),
+            ["node:impl-extra"] = new("node:impl-extra", "Method", "Demo.ExtraHandler<T, U>.Handle(T value)", "src:1", "app", "abc1234", "Sample.cs", 12, 12)
+        };
+
+        var relationships = new[]
+        {
+            new StaticDispatchRelationshipEdge(
+                "edge:impl", "implements", "ImplementsInterfaceMember", "node:impl-open", "node:iface-open",
+                EvidenceTiers.Tier1Semantic, ["fact:impl"], ["edge:impl"], "Sample.cs", 8, 8,
+                openImplTypeId, openInterfaceTypeId, implMethodId, openImplTargetMethodId, "csharp-semantic/0.25.0",
+                SourceDeclarationSymbolId: null, TargetDeclarationSymbolId: openDeclMethodId),
+            new StaticDispatchRelationshipEdge(
+                "edge:impl-extra", "implements", "ImplementsInterfaceMember", "node:impl-extra", "node:iface-open",
+                EvidenceTiers.Tier1Semantic, ["fact:impl-extra"], ["edge:impl-extra"], "Sample.cs", 12, 12,
+                openExtraImplTypeId, openInterfaceTypeId, extraImplMethodId, openImplTargetMethodId, "csharp-semantic/0.25.0",
+                SourceDeclarationSymbolId: null, TargetDeclarationSymbolId: openDeclMethodId)
+        };
+
+        var calls = new[]
+        {
+            new StaticDispatchCallTarget(
+                "fact:call-order", "src:1", "app", "node:iface-order", "Demo.IHandler<Order>.Handle(Order value)",
+                orderCallMethodId, openInterfaceTypeId, EvidenceTiers.Tier1Semantic, "Sample.cs", 20, 20, "abc1234", "csharp-semantic/0.25.0",
+                TargetDeclarationSymbolId: openDeclMethodId)
+        };
+
+        // Mismatched global-namespace type arguments: Order != Invoice must NOT promote to Candidate.
+        var mismatchedReg = new StaticDispatchRegistrationFact(
+            "fact:reg-order-invoice", "src:1", "app", "Demo.IHandler<Order>", "Demo.GenericHandler<Invoice>",
+            openInterfaceTypeId, openImplTypeId, "Scoped", StaticDispatchRegistrationShapes.ClosedTypePair,
+            EvidenceTiers.Tier1Semantic, RuleIds.CSharpSemanticRuntimeEvidence, "Startup.cs", 10, 10, "abc1234", "csharp-semantic/0.25.0");
+        var mismatchedResult = StaticDispatchCandidateBuilder.Build(nodes, relationships, registrations: [mismatchedReg], callTargets: calls);
+        var mismatchedCandidate = Assert.Single(mismatchedResult.Edges, e => e.AbstractionSymbolId == "node:iface-order" && e.CandidateSymbolId == "node:impl-open");
+        Assert.Equal(StaticDispatchRegistrationContexts.None, mismatchedCandidate.RegistrationContext);
+        Assert.Contains(mismatchedResult.Gaps, g => g.GapKind == "RegistrationCompatibilityUnproven" && g.SupportingFactIds.Contains("fact:reg-order-invoice"));
+
+        // Matching global-namespace type arguments (Order == Order) + extra unbound U (Invoice) DO promote.
+        var matchingReg = mismatchedReg with { FactId = "fact:reg-order-order", ImplementationType = "Demo.GenericHandler<Order>" };
+        var extraUnboundReg = mismatchedReg with
+        {
+            FactId = "fact:reg-extra-unbound",
+            ImplementationType = "Demo.ExtraHandler<Order, Invoice>",
+            ImplementationTypeSymbolId = openExtraImplTypeId
+        };
+        var matchingResult = StaticDispatchCandidateBuilder.Build(nodes, relationships, registrations: [matchingReg, extraUnboundReg], callTargets: calls);
+        var matchedGeneric = Assert.Single(matchingResult.Edges, e => e.AbstractionSymbolId == "node:iface-order" && e.CandidateSymbolId == "node:impl-open");
+        var matchedExtra = Assert.Single(matchingResult.Edges, e => e.AbstractionSymbolId == "node:iface-order" && e.CandidateSymbolId == "node:impl-extra");
+        Assert.Equal(StaticDispatchRegistrationContexts.Candidate, matchedGeneric.RegistrationContext);
+        Assert.Equal(StaticDispatchRegistrationContexts.Candidate, matchedExtra.RegistrationContext);
+        Assert.DoesNotContain(matchingResult.Gaps, g => g.GapKind == "RegistrationCompatibilityUnproven");
+    }
+
+    [Fact]
+    public async Task Nested_generic_override_continuation_preserves_cumulative_type_parameter_ordinals()
+    {
+        const string source = """
+            namespace Demo;
+
+            public abstract class BaseWorker<TA, TB>
+            {
+                public abstract void Run();
+            }
+
+            public class Outer<TOuter>
+            {
+                public class Middle<TMiddle> : BaseWorker<TOuter, TMiddle>
+                {
+                    public override void Run() { }
+                }
+            }
+
+            public sealed class Leaf : Outer<int>.Middle<string>
+            {
+                public override void Run() { }
+            }
+
+            public sealed class Caller
+            {
+                public void Execute(BaseWorker<int, string> worker) => worker.Run();
+            }
+            """;
+
+        using var temp = new TempDirectory();
+        var repo = Directory.CreateDirectory(Path.Combine(temp.Path, "repo")).FullName;
+        File.WriteAllText(
+            Path.Combine(repo, "Sample.csproj"),
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+              </PropertyGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(repo, "Sample.cs"), source);
+        InitGitRepo(repo);
+
+        var scan = ScanEngine.Scan(new ScanOptions(repo, Path.Combine(temp.Path, "scan"), Restore: true));
+        var indexPath = Path.Combine(temp.Path, "single.sqlite");
+        var combinedPath = Path.Combine(temp.Path, "combined.sqlite");
+        SqliteIndexWriter.Write(indexPath, scan.Manifest, scan.Facts);
+        await CombinedIndexBuilder.CombineAsync(new CombineOptions([indexPath], combinedPath, ["app"]));
+
+        var inventory = await CombinedDependencyPathReporter.BuildGraphInventoryAsync(combinedPath);
+        var nodesById = inventory.Nodes.ToDictionary(n => n.NodeId, StringComparer.Ordinal);
+        var dispatchEdges = inventory.Edges
+            .Where(e => e.RuleId == StaticDispatchCandidateBuilder.CandidateRuleId)
+            .ToArray();
+
+        var baseWorkerNode = inventory.Nodes.Single(n => n.DisplayName.Contains("BaseWorker<int, string>.Run()", StringComparison.Ordinal));
+        var baseWorkerCandidates = dispatchEdges.Where(e => e.FromNodeId == baseWorkerNode.NodeId).ToArray();
+
+        Assert.Contains(baseWorkerCandidates, e => nodesById[e.ToNodeId].DisplayName.Contains("Leaf.Run()", StringComparison.Ordinal));
+        Assert.DoesNotContain(inventory.Gaps, g =>
+            g.GapKind == "GenericCandidateNeedsReview"
+            && g.Reason == "open-generic-override-continuation-unverified");
+    }
+
     private static void InitGitRepo(string repoPath)
     {
         RunGit(repoPath, "init -q");

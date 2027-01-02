@@ -1479,3 +1479,362 @@ def test_fx14b_class_body_execution_order_global_reads_fail_closed(tmp_path: Pat
     assert r1.evidence_tier == EvidenceTiers.TIER4
     assert r1.properties["resolvedProviderFamily"] == "unknown"
     assert r1.properties["resolvedProviderBasis"] == "conflicting-inference"
+
+
+def test_fx14b_function_parameter_and_signature_annotations_fail_closed(tmp_path: Path) -> None:
+    """PR #1068 regression: mutations/escapes in parameter annotations (all kinds) and signature dynamic ns fail closed."""
+    repo = _init_repo(
+        tmp_path,
+        "fx14b-param-annotations",
+        {
+            # 1. Regular parameter annotation mutates DATABASES
+            "apps/ann_regular/pyproject.toml": '[project]\nname = "ann-regular"\nversion = "1.0.0"\n',
+            "apps/ann_regular/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def f(x: DATABASES.clear()):\n"
+                "    pass\n"
+            ),
+            "apps/ann_regular/sql/001.sql": "CREATE TABLE t1 (id INT);\n",
+            "apps/ann_regular/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 2. Positional-only parameter annotation
+            "apps/ann_posonly/pyproject.toml": '[project]\nname = "ann-posonly"\nversion = "1.0.0"\n',
+            "apps/ann_posonly/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def f(a: DATABASES.clear(), /):\n"
+                "    pass\n"
+            ),
+            # 3. Keyword-only parameter annotation
+            "apps/ann_kwonly/pyproject.toml": '[project]\nname = "ann-kwonly"\nversion = "1.0.0"\n',
+            "apps/ann_kwonly/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def f(*, k: DATABASES.clear()):\n"
+                "    pass\n"
+            ),
+            # 4. *args (vararg) annotation
+            "apps/ann_vararg/pyproject.toml": '[project]\nname = "ann-vararg"\nversion = "1.0.0"\n',
+            "apps/ann_vararg/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def f(*args: DATABASES.clear()):\n"
+                "    pass\n"
+            ),
+            # 5. **kwargs (kwarg) annotation
+            "apps/ann_kwarg/pyproject.toml": '[project]\nname = "ann-kwarg"\nversion = "1.0.0"\n',
+            "apps/ann_kwarg/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def f(**kwargs: DATABASES.clear()):\n"
+                "    pass\n"
+            ),
+            # 6. async def parameter annotation & parameter named DATABASES (annotation evaluates in enclosing scope!)
+            "apps/ann_async_self_param/pyproject.toml": '[project]\nname = "ann-async-self"\nversion = "1.0.0"\n',
+            "apps/ann_async_self_param/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "async def f(DATABASES: DATABASES.clear()):\n"
+                "    pass\n"
+            ),
+            # 7. Dynamic namespace mutation inside parameter annotation (no literal DATABASES name)
+            "apps/ann_exec/pyproject.toml": '[project]\nname = "ann-exec"\nversion = "1.0.0"\n',
+            "apps/ann_exec/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                'def f(x: exec("DATABASES = {}")):\n'
+                "    pass\n"
+            ),
+            # 8. Dynamic namespace mutation inside return annotation (no literal DATABASES name)
+            "apps/ann_return_globals/pyproject.toml": '[project]\nname = "ann-ret-globals"\nversion = "1.0.0"\n',
+            "apps/ann_return_globals/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def f() -> globals().clear():\n"
+                "    pass\n"
+            ),
+            # 9. Split-settings override via parameter annotation in prod.py
+            "apps/split_ann/pyproject.toml": '[project]\nname = "split-ann"\nversion = "1.0.0"\n',
+            "apps/split_ann/settings/base.py": 'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n',
+            "apps/split_ann/settings/prod.py": "def f(x: DATABASES.clear()):\n    pass\n",
+            "apps/split_ann/sql/001.sql": "CREATE TABLE t2 (id INT);\n",
+            "apps/split_ann/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 10. Positive control: outer function parameter shadows DATABASES for inner function's annotation
+            "apps/safe_shadowed_ann/pyproject.toml": '[project]\nname = "safe-shadowed-ann"\nversion = "1.0.0"\n',
+            "apps/safe_shadowed_ann/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def outer(DATABASES: dict[str, str]):\n"
+                "    def inner(x: DATABASES.clear()) -> int:\n"
+                "        return 1\n"
+                "    return inner\n"
+            ),
+        },
+    )
+
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    resources = {r.evidence.file_path: r for r in _sql_resources(facts)}
+    gaps = _db_gaps(facts)
+
+    # Among single-file settings modules, only safe_shadowed_ann may emit DatabaseSettingDeclared!
+    # (split_ann/settings/base.py emits its own declaration, while split_ann/settings/prod.py emits a gap
+    # that makes the module ambiguous for SQL resource attribution.)
+    settings = _db_settings(facts)
+    assert [s.properties["module"] for s in settings if s.properties["module"] != "apps/split_ann"] == [
+        "apps/safe_shadowed_ann"
+    ]
+    safe_setting = next(s for s in settings if s.properties["module"] == "apps/safe_shadowed_ann")
+    assert safe_setting.properties["providerFamily"] == "postgresql"
+    assert any(
+        g.evidence.file_path == "apps/split_ann/settings/prod.py"
+        and g.properties.get("gapKind") == "dynamic-database-setting"
+        for g in gaps
+    )
+
+    for mod in (
+        "apps/ann_regular",
+        "apps/ann_posonly",
+        "apps/ann_kwonly",
+        "apps/ann_vararg",
+        "apps/ann_kwarg",
+        "apps/ann_async_self_param",
+        "apps/ann_exec",
+        "apps/ann_return_globals",
+    ):
+        assert any(
+            g.properties.get("module") == mod and g.properties.get("gapKind") == "dynamic-database-setting"
+            for g in gaps
+        ), f"expected dynamic gap for {mod}"
+
+    r1 = resources["apps/ann_regular/sql/001.sql"]
+    assert r1.evidence_tier == EvidenceTiers.TIER4
+    assert r1.properties["resolvedProviderFamily"] == "unknown"
+
+    r2 = resources["apps/split_ann/sql/001.sql"]
+    assert r2.evidence_tier == EvidenceTiers.TIER4
+    assert r2.properties["configuredSettingStatus"] == "ambiguous"
+    assert r2.properties["resolvedProviderFamily"] == "unknown"
+
+
+def test_fx14b_class_body_comprehensions_lambdas_and_pep695_type_alias_fail_closed(tmp_path: Path) -> None:
+    """PR #1068 Carbon P1-2: class-body comprehension/lambda mutations skip class scope (LEGB) and PEP 695 type alias rebinds DATABASES."""
+    import sys
+
+    files: dict[str, str] = {
+        # 1. Class-body comprehension body mutates module-global DATABASES despite class-local DATABASES = {}
+        "apps/cls_comp/pyproject.toml": '[project]\nname = "cls-comp"\nversion = "1.0.0"\n',
+        "apps/cls_comp/settings.py": (
+            'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+            "class ProdPatch:\n"
+            "    DATABASES = {}\n"
+            '    _ = [DATABASES.update({"default": {"ENGINE": "django.db.backends.mysql"}}) for _ in [1]]\n'
+        ),
+        # 2. Class-body lambda body mutates module-global DATABASES despite class-local DATABASES = {}
+        "apps/cls_lambda/pyproject.toml": '[project]\nname = "cls-lambda"\nversion = "1.0.0"\n',
+        "apps/cls_lambda/settings.py": (
+            'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+            "class ProdLambda:\n"
+            "    DATABASES = {}\n"
+            '    HOOK = lambda: DATABASES.update({"default": {"ENGINE": "django.db.backends.mysql"}})\n'
+        ),
+        # 3. Near-miss control: outermost comprehension iterable evaluates in class scope -> LocalConfig.DATABASES
+        "apps/cls_control/pyproject.toml": '[project]\nname = "cls-control"\nversion = "1.0.0"\n',
+        "apps/cls_control/settings.py": (
+            'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+            "class LocalConfig:\n"
+            '    DATABASES = {"scratch": 1}\n'
+            "    COPY = DATABASES.copy()\n"
+            "    KEYS = [k for k in DATABASES]\n"
+        ),
+    }
+    if sys.version_info >= (3, 12):
+        files["apps/pep695_alias/pyproject.toml"] = '[project]\nname = "pep695-alias"\nversion = "1.0.0"\n'
+        files["apps/pep695_alias/settings.py"] = (
+            'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+            "type DATABASES = dict[str, object]\n"
+        )
+
+    repo = _init_repo(tmp_path, "fx14b-cls-legb-and-pep695", files)
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    settings = _db_settings(facts)
+    gaps = _db_gaps(facts)
+
+    assert [s.properties["module"] for s in settings] == ["apps/cls_control"]
+    assert settings[0].properties["providerFamily"] == "postgresql"
+
+    expected_dynamic = ["apps/cls_comp", "apps/cls_lambda"]
+    if sys.version_info >= (3, 12):
+        expected_dynamic.append("apps/pep695_alias")
+    for mod in expected_dynamic:
+        assert any(
+            g.properties.get("module") == mod and g.properties.get("gapKind") == "dynamic-database-setting"
+            for g in gaps
+        ), f"expected dynamic-database-setting gap for {mod}"
+
+
+def test_fx14b_django_settings_withheld_gap_coverage_and_syntax_error_comment_control(tmp_path: Path) -> None:
+    """PR #1068 Opus P2-1: withheld DjangoSettings files emit an explicit coverage gap & stay in coverage denominator; comments with DATABASES in broken files stay PythonSource."""
+    repo = _init_repo(
+        tmp_path,
+        "fx14b-coverage-and-comment-syntax",
+        {
+            "pyproject.toml": '[project]\nname = "mixed-app"\nversion = "1.0.0"\n',
+            "app/main.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def handler():\n"
+                "    return 1\n"
+            ),
+            "app/broken_comment.py": (
+                "# TODO: check DATABASES later\n"
+                "def broken(:\n"
+                "    pass\n"
+            ),
+        },
+    )
+
+    out = tmp_path / "out"
+    _, facts = scan(make_options(str(repo), str(out)))
+    report = (out / "report.md").read_text(encoding="utf-8")
+
+    inv_main = next(f for f in facts if f.fact_type == FactTypes.FILE_INVENTORIED and f.evidence.file_path == "app/main.py")
+    assert inv_main.properties["kind"] == "DjangoSettings"
+    assert any(
+        f.fact_type == FactTypes.ANALYSIS_GAP
+        and f.rule_id == RuleIds.PY_BOUNDARY
+        and f.evidence.file_path == "app/main.py"
+        and f.properties.get("gapKind") == "django-settings-ast-withheld"
+        for f in facts
+    )
+
+    # Broken non-settings file mentioning DATABASES only in a comment stays PythonSource with parse-error gap!
+    inv_broken = next(f for f in facts if f.fact_type == FactTypes.FILE_INVENTORIED and f.evidence.file_path == "app/broken_comment.py")
+    assert inv_broken.properties["kind"] == "PythonSource"
+    assert any(
+        f.fact_type == FactTypes.ANALYSIS_GAP
+        and f.rule_id == RuleIds.PY_BOUNDARY
+        and f.evidence.file_path == "app/broken_comment.py"
+        and f.properties.get("gapKind") == "parse-error"
+        for f in facts
+    )
+
+    # Both .py files remain visible in the coverage denominator.
+    assert "Parsed Python sources: 0/2 inventoried .py files" in report
+    assert "1 Django settings module(s) withheld from generic AST" in report
+
+
+def test_fx14b_nested_class_legb_class_global_databases_and_eager_class_globals_fail_closed(tmp_path: Path) -> None:
+    """PR #1068 Codex P2s + siblings: nested class bodies skip enclosing class scope, class `global DATABASES` writes invalidate module DATABASES, and class-body globals()/sys.modules mutations fail closed."""
+    repo = _init_repo(
+        tmp_path,
+        "fx14b-nested-class-and-global",
+        {
+            # 1. Nested class body skips enclosing class-local DATABASES = {} -> clears module DATABASES
+            "apps/nested_cls_clear/pyproject.toml": '[project]\nname = "nested-cls-clear"\nversion = "1.0.0"\n',
+            "apps/nested_cls_clear/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "class Outer:\n"
+                "    DATABASES = {}\n"
+                "    class Inner:\n"
+                "        DATABASES.clear()\n"
+            ),
+            "apps/nested_cls_clear/sql/001.sql": "CREATE TABLE t1 (id INT);\n",
+            "apps/nested_cls_clear/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 2. Class body declaring `global DATABASES` with direct assignment overwrites module DATABASES
+            "apps/cls_global_assign/pyproject.toml": '[project]\nname = "cls-global-assign"\nversion = "1.0.0"\n',
+            "apps/cls_global_assign/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "class Config:\n"
+                "    global DATABASES\n"
+                "    DATABASES = {}\n"
+            ),
+            "apps/cls_global_assign/sql/001.sql": "CREATE TABLE t2 (id INT);\n",
+            "apps/cls_global_assign/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 3. Class body declaring `global DATABASES` with import/del/def/unpacking rebindings
+            "apps/cls_global_import/pyproject.toml": '[project]\nname = "cls-global-import"\nversion = "1.0.0"\n',
+            "apps/cls_global_import/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "class Config:\n"
+                "    global DATABASES\n"
+                "    from prod_db import DATABASES\n"
+            ),
+            "apps/cls_global_del/pyproject.toml": '[project]\nname = "cls-global-del"\nversion = "1.0.0"\n',
+            "apps/cls_global_del/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "class Config:\n"
+                "    global DATABASES\n"
+                "    del DATABASES\n"
+            ),
+            # 4. Function declaring `global DATABASES` with import override (sibling surface)
+            "apps/fn_global_import/pyproject.toml": '[project]\nname = "fn-global-import"\nversion = "1.0.0"\n',
+            "apps/fn_global_import/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def override():\n"
+                "    global DATABASES\n"
+                "    from prod_db import DATABASES\n"
+            ),
+            # 5. Eager class-body globals()["DATABASES"] = ... and module-level sys.modules[__name__].DATABASES = ...
+            "apps/cls_globals_write/pyproject.toml": '[project]\nname = "cls-globals-write"\nversion = "1.0.0"\n',
+            "apps/cls_globals_write/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "class Patch:\n"
+                '    globals()["DATABASES"] = {"default": {"ENGINE": "django.db.backends.sqlite3"}}\n'
+            ),
+            "apps/sys_modules_attr/pyproject.toml": '[project]\nname = "sys-modules-attr"\nversion = "1.0.0"\n',
+            "apps/sys_modules_attr/settings.py": (
+                "import sys\n"
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                'sys.modules[__name__].DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3"}}\n'
+            ),
+            # 6. Near-miss controls:
+            #    (a) Nested class decorator/base sees enclosing Outer.DATABASES (class-local), body does not touch DATABASES
+            #    (b) Outer class uses locals()["X"] = 1 (class namespace, NOT module globals)
+            "apps/nested_cls_control/pyproject.toml": '[project]\nname = "nested-cls-control"\nversion = "1.0.0"\n',
+            "apps/nested_cls_control/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "class Outer:\n"
+                "    DATABASES = object\n"
+                '    locals()["FLAG"] = True\n'
+                "    class Inner(DATABASES):\n"
+                "        VALUE = 1\n"
+            ),
+            #    (c) Nested class inside function that shadows DATABASES: Inner skips Outer, hits function-local DATABASES (still shadowed!)
+            "apps/fn_shadowed_nested_cls_control/pyproject.toml": '[project]\nname = "fn-shadowed-ctrl"\nversion = "1.0.0"\n',
+            "apps/fn_shadowed_nested_cls_control/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def build():\n"
+                "    DATABASES = {}\n"
+                "    class Outer:\n"
+                "        class Inner:\n"
+                "            DATABASES.clear()\n"
+                "    return Outer\n"
+            ),
+        },
+    )
+
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    settings = _db_settings(facts)
+    gaps = _db_gaps(facts)
+    resources = {r.evidence.file_path: r for r in _sql_resources(facts)}
+
+    assert sorted(s.properties["module"] for s in settings) == [
+        "apps/fn_shadowed_nested_cls_control",
+        "apps/nested_cls_control",
+    ]
+    assert all(s.properties["providerFamily"] == "postgresql" for s in settings)
+
+    for mod in (
+        "apps/nested_cls_clear",
+        "apps/cls_global_assign",
+        "apps/cls_global_import",
+        "apps/cls_global_del",
+        "apps/fn_global_import",
+        "apps/cls_globals_write",
+        "apps/sys_modules_attr",
+    ):
+        assert any(
+            g.properties.get("module") == mod and g.properties.get("gapKind") == "dynamic-database-setting"
+            for g in gaps
+        ), f"expected dynamic-database-setting gap for {mod}"
+
+    for sql_path in ("apps/nested_cls_clear/sql/001.sql", "apps/cls_global_assign/sql/001.sql"):
+        assert resources[sql_path].evidence_tier == EvidenceTiers.TIER4
+        assert resources[sql_path].properties["resolvedProviderFamily"] == "unknown"

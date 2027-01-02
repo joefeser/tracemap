@@ -366,8 +366,8 @@ internal static class DeclarativeDatabaseSettingsContract
         }
 
         var evidence = fact.Evidence;
-        if (string.IsNullOrWhiteSpace(evidence.FilePath)
-            || ContainsSecretMaterial(evidence.FilePath)
+        if (!IsSafeRelativeFilePath(evidence.FilePath)
+            || (!string.IsNullOrEmpty(fact.ProjectPath) && !IsSafeRelativeFilePath(fact.ProjectPath))
             || evidence.StartLine <= 0
             || evidence.EndLine < evidence.StartLine
             || !string.IsNullOrEmpty(evidence.SnippetHash)
@@ -652,13 +652,9 @@ internal static class DeclarativeDatabaseSettingsContract
     public static SqlRunbookEvidence CreateSanitizedRejectedEvidence(CodeFact fact, string commitSha)
     {
         var rawPath = fact.Evidence?.FilePath;
-        var safePath = string.IsNullOrWhiteSpace(rawPath) || ContainsSecretMaterial(rawPath)
-            ? string.Empty
-            : CombinedReportHelpers.SafePath(rawPath);
-        if (safePath == "n/a" || ContainsSecretMaterial(safePath))
-        {
-            safePath = string.Empty;
-        }
+        var safePath = IsSafeRelativeFilePath(rawPath)
+            ? rawPath!.Trim().Replace('\\', '/')
+            : string.Empty;
 
         var startLine = fact.Evidence?.StartLine ?? 0;
         var endLine = fact.Evidence?.EndLine ?? 0;
@@ -755,6 +751,28 @@ internal static class DeclarativeDatabaseSettingsContract
         && value.Length is >= 7 and <= 64
         && value.All(Uri.IsHexDigit)
         && value.Trim('0').Length > 0;
+
+    private static bool IsSafeRelativeFilePath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        // Reject leading/trailing whitespace so whitespace-padded absolute/UNC paths fail closed.
+        if (value.Length != value.Trim().Length)
+        {
+            return false;
+        }
+
+        if (!IsSafeRelativeModulePath(value))
+        {
+            return false;
+        }
+
+        var normalized = value.Replace('\\', '/');
+        return normalized != ".";
+    }
 
     private static bool IsSafeRelativeModulePath(string? value)
     {
