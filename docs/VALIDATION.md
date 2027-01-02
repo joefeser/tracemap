@@ -5388,6 +5388,20 @@ types, hashed names, dynamic/named argument unknowns and report references.
 These independent construction candidates do not establish command attachment
 or wrapper argument propagation. They are not procedure parameter contracts.
 
+For the 4-mode SQL parameter syntax-by-analysis-mode matrix (#865), see
+[SQL_PARAMETER_COVERAGE_MATRIX.md](validation/SQL_PARAMETER_COVERAGE_MATRIX.md)
+and run `SqlParameterCoverageMatrixTests` against `samples/sql-parameter-matrix/`
+(Projectless VB `App_Code`, Semantic VB, Semantic C#, Admitted IL + separate
+`ParameterWrapperLibrary.dll`). The suite pins every `supported`, `partial`,
+and `unsupported` cell across all four modes, negative and large-file
+scale/cache/timing controls, native projectless CLI artifact parity
+(`facts.ndjson`, `index.sqlite`, `report.md`), hash-only default privacy,
+repeated-scan determinism, and matrix-document status-count consistency without
+publishing a single overall SQL support percentage. `vb-syntax/0.6.1` fixes
+multi-import and relative `SqlClient.SqlParameter` constructor resolution while
+keeping competing provider imports and local shadows rejected. Windows CI runs
+`SqlParameterCoverageMatrixTests` in `.github/workflows/sql-database-compatibility.yml`.
+
 The separate compiled-caller/wrapper acceptance suite is `SqlWrapperRouteTests`.
 Run `python3 scripts/validation/test_sql_wrapper_report.py` for local report
 failure/bounds/provenance guards. The helper consumes an existing closed index

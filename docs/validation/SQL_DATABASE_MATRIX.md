@@ -129,10 +129,27 @@ raw-binary SHA-256, IL generator/bounded-input SHA-256 and bound/unbound provena
 Signatures above 8,192 characters are unavailable with explicit truncation; the
 API candidate and supporting fact references remain. Source state witnesses are
 bounded to 256 statements / 1,024 operations per statement / 4,096 operations total;
-work exhaustion explicitly leaves state unavailable. Parameter metadata is a
-bounded local witness summary (including safe public enum type names), not a full
-per-parameter/result contract or argument-value propagation. Connection constructor
-and assignment controls retain evidence without database identities or credentials.
+work exhaustion explicitly leaves state unavailable. Parameter metadata is a bounded local witness summary (including safe public enum
+type names), not a full per-parameter/result contract or argument-value propagation.
+Connection constructor and assignment controls retain evidence without database
+identities or credentials.
+
+## Parameter Syntax Coverage Across Modes (#865)
+
+Passing the framework operation overload matrix above (`SqlDatabaseMatrixTests`,
+`DatabaseCommandStateTests`) **does not** establish SQL parameter extraction parity
+across Projectless VB `App_Code`, Semantic VB, Semantic C#, and Admitted IL.
+Semantic `Parameters.Add` witnesses cannot be mistaken for projectless syntax or
+compiled IL parameter-flow acceptance.
+
+See the dedicated per-cell matrix in
+[SQL_PARAMETER_COVERAGE_MATRIX.md](SQL_PARAMETER_COVERAGE_MATRIX.md)
+(`samples/sql-parameter-matrix/` and `SqlParameterCoverageMatrixTests`), which
+tracks 40 named parameter/control cells plus native projectless CLI artifact
+verification across all four modes, separates extraction facts from command
+attachment, wrapper argument propagation, database schema contracts, and human
+verification, and explicitly publishes every `partial` and `unsupported` cell
+without combining them into a single overall SQL support percentage.
 
 ## PR regression boundaries
 

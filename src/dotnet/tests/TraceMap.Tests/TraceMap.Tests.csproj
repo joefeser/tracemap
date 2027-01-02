@@ -133,5 +133,8 @@
     <ProjectReference Include="../../../../samples/sqlserver-internal-helper-result-evidence/vb/InternalHelpers.vbproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../../../samples/sqlserver-field-read-evidence/csharp/FieldReads.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../../../samples/sqlserver-field-read-evidence/vb/FieldReads.vbproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../../../samples/sql-parameter-matrix/wrapper-library/ParameterWrapperLibrary.vbproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />
+    <ProjectReference Include="../../../../samples/sql-parameter-matrix/semantic-vb/SqlParamMatrix.Vb.vbproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />
+    <ProjectReference Include="../../../../samples/sql-parameter-matrix/semantic-csharp/SqlParamMatrix.CSharp.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
 </Project>

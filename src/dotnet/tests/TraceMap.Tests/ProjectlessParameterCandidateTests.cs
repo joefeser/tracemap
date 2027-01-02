@@ -241,10 +241,15 @@ public sealed class ProjectlessParameterCandidateTests
     [InlineData("", "Global.System.Data.SqlClient.SqlParameter", true)]
     [InlineData("", "global.system.data.sqlclient.sqlparameter", true)]
     [InlineData("Imports System.Data.SqlClient", "SqlParameter", true)]
+    [InlineData("Imports System.Data\nImports System.Data.SqlClient", "SqlParameter", true)]
+    [InlineData("Imports System.Data", "SqlClient.SqlParameter", true)]
+    [InlineData("Imports N = Microsoft.Data.SqlClient", "N.SqlParameter", true)]
     [InlineData("Imports P = System.Data.SqlClient.SqlParameter", "P", true)]
     [InlineData("Imports P = Fake.SqlParameter", "P", false)]
     [InlineData("", "Fake.SqlParameter", false)]
+    [InlineData("Imports System.Data.SqlClient\nImports Microsoft.Data.SqlClient", "SqlParameter", false)]
     [InlineData("Imports System.Data.SqlClient\nPublic Class SqlParameter\nEnd Class", "SqlParameter", false)]
+    [InlineData("Imports System.Data\nPublic Class SqlClient\nEnd Class", "SqlClient.SqlParameter", false)]
     public void Constructor_candidates_are_bounded_hashed_and_not_command_bindings(string imports, string type, bool expected)
     {
         using var temp = new TempDirectory();
