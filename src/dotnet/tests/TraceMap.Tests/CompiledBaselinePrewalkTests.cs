@@ -118,6 +118,92 @@ public sealed class CompiledBaselinePrewalkTests
             $"TraversalWorkUnits {report.Report.Summary.TraversalWorkUnits} escaped the declared bound");
     }
 
+    [Fact]
+    public async Task Compiled_only_prewalk_never_exceeds_traversal_work_budget_during_simplicity_scan()
+    {
+        // Sweep every tight work budget so the prewalk hits NodeAlreadyOnWitnessChain
+        // right when the edge charge consumes the final work unit (work == maxWork).
+        for (var budget = 1; budget <= 30; budget++)
+        {
+            var report = await CompiledReport(maxDepth: 1, terminalOnIlChain: true, "database-api", "DbDataAdapter.Fill",
+                maxTraversalWork: budget);
+            Assert.True(report.Report.Summary.TraversalWorkUnits!.Value <= budget,
+                $"budget={budget}: TraversalWorkUnits={report.Report.Summary.TraversalWorkUnits} exceeded MaxTraversalWork");
+        }
+    }
+
+    [Fact]
+    public async Task Compiled_only_prewalk_spends_last_work_unit_before_reporting_exhaustion()
+    {
+        // A compiled-only graph whose depth-frontier node only loops back to root has
+        // an exact finite work cost. Giving it that exact budget must finish the final
+        // predecessor comparison cleanly rather than failing with WorkExhausted while
+        // one unit remains.
+        var baseline = await CompiledCycleReport(maxDepth: 1, maxTraversalWork: 100);
+        Assert.DoesNotContain(baseline.Report.Gaps, gap => gap.Reason == "work");
+        var exactBudget = baseline.Report.Summary.TraversalWorkUnits!.Value;
+
+        var exact = await CompiledCycleReport(maxDepth: 1, maxTraversalWork: exactBudget);
+        Assert.Equal(exactBudget, exact.Report.Summary.TraversalWorkUnits);
+        Assert.DoesNotContain(exact.Report.Gaps, gap => gap.Reason == "work");
+    }
+
+    [Fact]
+    public async Task Compiled_only_with_distinct_terminal_inventory_stays_explicitly_rejected()
+    {
+        using var temp = new TempDirectory();
+        var options = new CombinedDependencyPathOptions(
+            Path.Combine(temp.Path, "combined.sqlite"),
+            temp.Path,
+            ToSurface: "database-api",
+            SurfaceName: "DbDataAdapter.Fill",
+            IncludeLegacyRoots: true,
+            MaxDepth: 1)
+        {
+            CompiledOnly = true,
+            InventoryDistinctTerminals = true
+        };
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            CombinedDependencyPathReporter.BuildReportAsync(options));
+        Assert.Contains("terminal inventory", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<ReviewReport> CompiledCycleReport(int maxDepth, int maxTraversalWork)
+    {
+        using var temp = new TempDirectory();
+        var manifest = Manifest("server", "compiled-prewalk-cycle") with { CommitSha = new string('b', 40) };
+        var index = Path.Combine(temp.Path, "index.sqlite");
+        var combined = Path.Combine(temp.Path, "combined.sqlite");
+        const string raw = "0123456789abcdef0123456789abcdef";
+        var handler = MethodFact(manifest, "Chain.Handler()", raw);
+        var m1 = MethodFact(manifest, "Chain.M1()", raw);
+        var unreachable = MethodFact(manifest, "Chain.Other()", raw);
+        var handlerBody = BodyFact(manifest, handler, raw);
+        var m1Body = BodyFact(manifest, m1, raw);
+        var unreachableBody = BodyFact(manifest, unreachable, raw);
+        var facts = new List<CodeFact>
+        {
+            handler, m1, unreachable,
+            handlerBody, m1Body, unreachableBody,
+            IlCallFact(manifest, handlerBody, m1.TargetSymbol!, raw, "methoddef", "call"),
+            IlCallFact(manifest, m1Body, handler.TargetSymbol!, raw, "methoddef", "call"),
+            // Keep a terminal in the index so the query resolves terminal nodes and runs the prewalk.
+            IlCallFact(manifest, unreachableBody, FillMemberRef, raw, "memberref", "callvirt")
+        };
+
+        SqliteIndexWriter.Write(index, manifest, facts);
+        await CombinedIndexBuilder.CombineAsync(new CombineOptions([index], combined, ["server"]));
+        var inventory = await CombinedDependencyPathReporter.BuildGraphInventoryAsync(combined);
+        var source = Assert.Single(inventory.Sources);
+        var root = new CombinedPathSymbolRoot(source.SourceIndexId, source.ScanId, source.CommitSha, "Chain.Handler()");
+        var options = new CombinedDependencyPathOptions(combined, temp.Path, ToSurface: "database-api",
+            SurfaceName: "DbDataAdapter.Fill", IncludeLegacyRoots: true, MaxDepth: maxDepth)
+        { CompiledOnly = true, ExactFromSymbol = true, MaxTraversalWork = maxTraversalWork };
+        var report = await CombinedDependencyPathReporter.BuildSelectedSymbolsAsync(options, [root], combinedIndex: true);
+        return new ReviewReport(report, inventory.Edges.GroupBy(e => e.EdgeKind).Select(g => $"{g.Key}:{g.Count()}").ToArray());
+    }
+
     private static async Task<ReviewReport> CompiledReport(int maxDepth, bool terminalOnIlChain,
         string toSurface, string? surfaceName, bool compiledOnly = true, int sourceFanOut = 0,
         int maxTraversalWork = 10_000)

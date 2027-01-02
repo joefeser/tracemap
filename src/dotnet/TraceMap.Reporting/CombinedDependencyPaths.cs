@@ -5041,11 +5041,12 @@ public static partial class CombinedDependencyPathReporter
         var cursor = current;
         while (true)
         {
-            if (++work >= maxWork)
+            if (work >= maxWork)
             {
                 exhausted = true;
                 return false;
             }
+            work++;
             if (string.Equals(cursor.NodeId, nodeId, StringComparison.Ordinal)) return true;
             var predecessor = predecessors[cursor];
             if (predecessor is null) return false;
