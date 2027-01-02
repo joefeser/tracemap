@@ -37,10 +37,23 @@ try
         foreach (var line in WebFormsRawEvidenceAudit.Run(args[1], args[2], inspectionPath: args[3], inspectAllHandlers: true, includeEveryResolvedHandler: true)) Console.WriteLine(line);
         return 0;
     }
-    if (args.Length is 4 or 5 && args[0] == "--vb-receiver-bridge-audit")
+    if (args.Length is >= 4 and <= 6 && args[0] == "--vb-receiver-bridge-audit")
     {
-        if (args.Length == 5 && args[4] != "--include-private-identities") throw new InvalidDataException("ReceiverBridgeAuditPrivateOptionInvalid");
-        foreach (var line in WebFormsVisualBasicReceiverBridgeAudit.Run(args[1], args[2], args[3], args.Length == 5)) Console.WriteLine(line);
+        var optionSet = new HashSet<string>(args.Skip(4), StringComparer.Ordinal);
+        if (optionSet.Count != args.Length - 4
+            || optionSet.Any(option => option is not ("--include-private-identities" or "--include-whole-index-diagnostics")))
+        {
+            throw new InvalidDataException("ReceiverBridgeAuditPrivateOptionInvalid");
+        }
+        foreach (var line in WebFormsVisualBasicReceiverBridgeAudit.Run(
+            args[1],
+            args[2],
+            args[3],
+            includePrivateIdentities: optionSet.Contains("--include-private-identities"),
+            includeWholeIndexDiagnostics: optionSet.Contains("--include-whole-index-diagnostics")))
+        {
+            Console.WriteLine(line);
+        }
         return 0;
     }
     if (args.Length == 6 && args[0] == "--vb-constructor-hop-audit")

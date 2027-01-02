@@ -209,8 +209,11 @@ For a merged review, inspect the already-retained combined traversal diagnostics
 ```
 
 The summary reports traversed edge kinds and rules, leaf and frontier shapes,
-source availability, and deterministic truncation reasons without disclosing
-private paths or symbols.
+source availability, and deterministic truncation reasons scoped to the selected
+page surface without disclosing private paths or symbols. Unrelated whole-index
+VB receiver-bridge gap totals (`receiverBridgeWholeIndexGraphGap.*`) are omitted
+from page-scoped output by default and included only when
+`-IncludeWholeIndexReceiverDiagnostics` is explicitly passed.
 
 For a local-only mixed projectless/compiled VB receiver investigation, add
 `-IncludePrivateReceiverIdentities`. This explicitly opted-in output includes

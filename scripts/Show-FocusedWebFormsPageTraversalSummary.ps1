@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$ReviewRoot,
     [Parameter(Mandatory = $true)][ValidatePattern('^page-[0-9]{3,4}$')][string]$PriorPageId,
     [string]$StandaloneReviewRoot = '',
-    [switch]$IncludePrivateReceiverIdentities
+    [switch]$IncludePrivateReceiverIdentities,
+    [switch]$IncludeWholeIndexReceiverDiagnostics
 )
 
 Set-StrictMode -Version Latest
@@ -94,9 +95,85 @@ $observations = @($chains | ForEach-Object { Property-Value $_ 'traversalObserva
 $inputLimits = @($packet.gaps | Where-Object {
     [string](Property-Value $_ 'classification') -eq 'WebFormsModernizationInputLimitReached'
 } | ForEach-Object { Property-Value $_ 'scopeId' })
-$receiverBridgeGaps = @($packet.gaps | Where-Object {
-    [string](Property-Value $_ 'classification') -match '^ProjectlessVisualBasicReceiver[A-Za-z]+$'
-} | ForEach-Object { Property-Value $_ 'classification' })
+$selectedPageIdentity = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+if ($surfaceId) { [void]$selectedPageIdentity.Add($surfaceId) }
+foreach ($chain in $chains) {
+    foreach ($prop in @('chainId', 'bindingFactId', 'handlerId', 'handlerFactId', 'legacyPathId')) {
+        $val = [string](Property-Value $chain $prop)
+        if ($val) { [void]$selectedPageIdentity.Add($val) }
+    }
+    foreach ($arrProp in @('supportingFactIds', 'supportingEdgeIds')) {
+        foreach ($val in @(Property-Value $chain $arrProp)) {
+            if ($null -ne $val -and [string]$val) { [void]$selectedPageIdentity.Add([string]$val) }
+        }
+    }
+    foreach ($callItem in @(Property-Value $chain 'callEvidence')) {
+        $cid = [string](Property-Value $callItem 'callEvidenceId')
+        if ($cid) { [void]$selectedPageIdentity.Add($cid) }
+    }
+}
+foreach ($boundary in $boundaries) {
+    foreach ($prop in @('boundaryId', 'chainId', 'handlerId', 'terminalEvidenceId')) {
+        $val = [string](Property-Value $boundary $prop)
+        if ($val) { [void]$selectedPageIdentity.Add($val) }
+    }
+    foreach ($arrProp in @('supportingFactIds', 'supportingEdgeIds')) {
+        foreach ($val in @(Property-Value $boundary $arrProp)) {
+            if ($null -ne $val -and [string]$val) { [void]$selectedPageIdentity.Add([string]$val) }
+        }
+    }
+}
+$singlePageFallbackAllowed = @($currentApplication.pages).Count -le 1
+$receiverBridgeGapList = [Collections.Generic.List[string]]::new()
+$truncatedReceiverBridgeGapList = [Collections.Generic.List[string]]::new()
+foreach ($gap in @($packet.gaps)) {
+    $classification = [string](Property-Value $gap 'classification')
+    if ($classification -notmatch '^ProjectlessVisualBasic(Implicit)?Receiver[A-Za-z]+$') { continue }
+    $gapMeta = Property-Value $gap 'safeMetadata'
+    $gapSurfaceIds = if ($null -ne $gapMeta) { [string](Property-Value $gapMeta 'surfaceIds') } else { '' }
+    $surfaceIdsTruncated = $null -ne $gapMeta -and ([string](Property-Value $gapMeta 'surfaceIdsTruncated')) -eq 'true'
+    $gapChainIds = if ($null -ne $gapMeta) { [string](Property-Value $gapMeta 'chainIds') } else { '' }
+    $chainIdsTruncated = $null -ne $gapMeta -and ([string](Property-Value $gapMeta 'chainIdsTruncated')) -eq 'true'
+
+    if ($gapSurfaceIds -and @($gapSurfaceIds -split ';' | Where-Object { $_ -and $selectedPageIdentity.Contains([string]$_) }).Count -gt 0) {
+        $receiverBridgeGapList.Add($classification)
+        continue
+    }
+    if ($gapChainIds -and @($gapChainIds -split ';' | Where-Object { $_ -and $selectedPageIdentity.Contains([string]$_) }).Count -gt 0) {
+        $receiverBridgeGapList.Add($classification)
+        continue
+    }
+    if (($gapSurfaceIds -and !$surfaceIdsTruncated) -or ($gapChainIds -and !$chainIdsTruncated)) {
+        continue
+    }
+
+    $scopeId = [string](Property-Value $gap 'scopeId')
+    if ($scopeId -and $selectedPageIdentity.Contains($scopeId)) {
+        $receiverBridgeGapList.Add($classification)
+        continue
+    }
+    $supportIds = @(Property-Value $gap 'supportingFactIds' | Where-Object { $null -ne $_ -and [string]$_ })
+    $matchedSupport = $false
+    foreach ($rawId in $supportIds) {
+        $idText = [string]$rawId
+        if ($selectedPageIdentity.Contains($idText)) { $matchedSupport = $true; break }
+        $colon = $idText.IndexOf(':')
+        if ($colon -ge 0 -and $selectedPageIdentity.Contains($idText.Substring($colon + 1))) { $matchedSupport = $true; break }
+    }
+    if ($matchedSupport) {
+        $receiverBridgeGapList.Add($classification)
+        continue
+    }
+    if ($surfaceIdsTruncated -or $chainIdsTruncated) {
+        $truncatedReceiverBridgeGapList.Add($classification)
+        continue
+    }
+    if ($supportIds.Count -eq 0 -and $singlePageFallbackAllowed) {
+        $receiverBridgeGapList.Add($classification)
+    }
+}
+$receiverBridgeGaps = @($receiverBridgeGapList)
+$truncatedReceiverBridgeGaps = @($truncatedReceiverBridgeGapList)
 
 Write-Output 'pageTraversalSummary=valid'
 Write-Output "priorPageId=$PriorPageId"
@@ -114,6 +191,10 @@ Write-Output "terminalPaths=$(Sum-Property $observations 'terminalPathCount')"
 Write-Output "truncatedObservations=$(@($observations | Where-Object { [bool](Property-Value $_ 'truncated') }).Count)"
 Write-Groups 'inputLimit' $inputLimits
 Write-Groups 'receiverBridgeGap' $receiverBridgeGaps
+if ($truncatedReceiverBridgeGaps.Count -gt 0) {
+    Write-Output 'receiverBridgeAssociationTruncated=true'
+    Write-Groups 'receiverBridgeTruncatedAssociationGap' $truncatedReceiverBridgeGaps
+}
 Write-Groups 'terminalKind' @($chains | ForEach-Object { Property-Value $_ 'terminalKind' })
 Write-Groups 'stopState' @($observations | ForEach-Object { Property-Value $_ 'stopState' })
 Write-Groups 'callEvidenceState' @($observations | ForEach-Object { Property-Value $_ 'callEvidenceState' })
@@ -139,6 +220,7 @@ if (Test-Path -LiteralPath $combinedIndex -PathType Leaf) {
     $dll = Join-Path $PSScriptRoot 'diagnostics/RawWebFormsEvidence/bin/Release/net10.0/RawWebFormsEvidence.dll'
     $auditArguments = @('--vb-receiver-bridge-audit', $combinedIndex, $snapshotPath, $surfaceId)
     if ($IncludePrivateReceiverIdentities) { $auditArguments += '--include-private-identities' }
+    if ($IncludeWholeIndexReceiverDiagnostics) { $auditArguments += '--include-whole-index-diagnostics' }
     dotnet $dll @auditArguments
     if ($LASTEXITCODE -ne 0) { throw 'WEBFORMS_PAGE_TRAVERSAL_RECEIVER_AUDIT_FAILED' }
 }

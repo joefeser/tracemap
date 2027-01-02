@@ -94,6 +94,97 @@ try {
     if (@($output | Where-Object { $_ -match 'Fixture|surface-fixture' }).Count -gt 0) {
         throw 'Traversal summary disclosed private fixture identities.'
     }
+
+    # Multi-page isolation: receiverBridgeGap must count only the selected surface's gaps, not other pages' gaps.
+    $multiPrior = Join-Path $temp 'multi-review'
+    $multiCurrent = Join-Path $multiPrior 'webforms-standalone-review-20260914-000001-multi'
+    $multiAppPriorPath = Join-Path $multiPrior 'workbench/application-handoff.json'
+    Write-Json $multiAppPriorPath ([ordered]@{
+        schemaVersion = 'webforms-application-handoff.v1'
+        provenance = [ordered]@{ inputSha256 = 'multi-prior' }
+        pages = @(
+            [ordered]@{ pageId = 'page-001'; surfaceId = 'surface-one'; filePath = 'Pages/One.aspx' },
+            [ordered]@{ pageId = 'page-002'; surfaceId = 'surface-two'; filePath = 'Pages/Two.aspx' }
+        )
+    })
+    $multiPriorFile = Get-Item -LiteralPath $multiAppPriorPath
+    $multiPriorHash = (Get-FileHash -LiteralPath $multiAppPriorPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Json (Join-Path $multiPrior 'run-receipt.json') ([ordered]@{
+        schemaVersion = 'focused-webforms-review-run-receipt.v1'
+        run = [ordered]@{ state = 'completed' }
+        stages = [ordered]@{ workbench = [ordered]@{
+            state = 'completed'
+            artifacts = @([ordered]@{ path = 'workbench/application-handoff.json'; bytes = $multiPriorFile.Length; sha256 = $multiPriorHash })
+        } }
+    })
+    $multiPacketPath = Join-Path $multiCurrent 'workbench/webforms-modernization.snapshot.json'
+    $seventyChainIds = (@(1..69 | ForEach-Object { ('chain-other-{0:D3}' -f $_) }) + @('chain-one')) -join ';'
+    Write-Json $multiPacketPath ([ordered]@{
+        schemaVersion = 'webforms-modernization-packet.v1'
+        summary = [ordered]@{ truncated = $false }
+        eventChains = @(
+            [ordered]@{ chainId = 'chain-one'; surfaceId = 'surface-one'; supportingFactIds = @('fact-call-one') },
+            [ordered]@{ chainId = 'chain-two'; surfaceId = 'surface-two'; supportingFactIds = @('fact-call-two') }
+        )
+        downstreamBoundaries = @()
+        gaps = @(
+            [ordered]@{
+                classification = 'ProjectlessVisualBasicReceiverTargetUnavailable'
+                scopeId = 'node-shared-70'
+                supportingFactIds = @('web:fact-shared-downstream')
+                safeMetadata = [ordered]@{ chainIds = $seventyChainIds }
+            },
+            [ordered]@{
+                classification = 'ProjectlessVisualBasicReceiverCreationUnavailable'
+                scopeId = 'node-two'
+                supportingFactIds = @('web:fact-call-two')
+                safeMetadata = [ordered]@{ chainIds = 'chain-two'; surfaceIds = 'surface-two' }
+            },
+            [ordered]@{
+                classification = 'ProjectlessVisualBasicReceiverCreationUnavailable'
+                scopeId = 'node-unlinked'
+                supportingFactIds = @('web:fact-unrelated')
+            },
+            [ordered]@{
+                classification = 'ProjectlessVisualBasicReceiverTargetAmbiguous'
+                scopeId = 'node-truncated-membership'
+                supportingFactIds = @('web:fact-truncated-shared')
+                safeMetadata = [ordered]@{ chainIds = 'chain-other-001;chain-other-002'; chainIdsTruncated = 'true'; associatedChainCount = '4097' }
+            }
+        )
+    })
+    $multiPacketHash = (Get-FileHash -LiteralPath $multiPacketPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $multiAppCurrentPath = Join-Path $multiCurrent 'workbench/application-handoff.json'
+    Write-Json $multiAppCurrentPath ([ordered]@{
+        schemaVersion = 'webforms-application-handoff.v1'
+        provenance = [ordered]@{ inputSha256 = $multiPacketHash }
+        pages = @(
+            [ordered]@{ pageId = 'page-001'; surfaceId = 'surface-one'; filePath = 'Pages/One.aspx' },
+            [ordered]@{ pageId = 'page-002'; surfaceId = 'surface-two'; filePath = 'Pages/Two.aspx' }
+        )
+    })
+    $multiCurrentFile = Get-Item -LiteralPath $multiAppCurrentPath
+    $multiCurrentHash = (Get-FileHash -LiteralPath $multiAppCurrentPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Json (Join-Path $multiCurrent 'run-receipt.json') ([ordered]@{
+        schemaVersion = 'focused-webforms-review-run-receipt.v1'
+        run = [ordered]@{ state = 'completed' }
+        stages = [ordered]@{ workbench = [ordered]@{
+            state = 'completed'
+            artifacts = @([ordered]@{ path = 'workbench/application-handoff.json'; bytes = $multiCurrentFile.Length; sha256 = $multiCurrentHash })
+        } }
+    })
+    $multiOutput = @(& $subject -ReviewRoot $multiPrior -PriorPageId page-001 -StandaloneReviewRoot $multiCurrent)
+    if ('receiverBridgeGap.ProjectlessVisualBasicReceiverTargetUnavailable=1' -notin $multiOutput) {
+        throw 'Multi-page summary omitted selected page receiver gap past 64 chain associations.'
+    }
+    if (@($multiOutput | Where-Object { $_ -like 'receiverBridgeGap.ProjectlessVisualBasicReceiverCreationUnavailable=*' }).Count -gt 0) {
+        throw 'Multi-page summary leaked unrelated page receiver gap counts into selected page output.'
+    }
+    if ('receiverBridgeAssociationTruncated=true' -notin $multiOutput -or
+        'receiverBridgeTruncatedAssociationGap.ProjectlessVisualBasicReceiverTargetAmbiguous=1' -notin $multiOutput) {
+        throw 'Multi-page summary silently excluded a receiver gap whose chainIds metadata was marked truncated.'
+    }
+
     Write-Host 'PASS focused Web Forms page traversal summary'
 }
 finally {
