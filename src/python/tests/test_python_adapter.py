@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from tracemap_py.ast_extractor import _normalize_include_prefixes, extract_python_files
-from tracemap_py.engine import make_options, scan
+from tracemap_py.engine import _dedupe_facts, make_options, scan
 from tracemap_py.fact_factory import create_fact
 from tracemap_py.config_extractor import extract_config_files
 from tracemap_py.git_metadata import read_git_metadata
@@ -572,6 +572,25 @@ def test_route_method_without_framework_evidence_is_not_http_route(tmp_path: Pat
     assert not any(fact.fact_type == "HttpRouteBinding" for fact in facts)
 
 
+def test_adjacent_projection_sites(tmp_path: Path) -> None:
+    repo = tmp_path / "adjacent"
+    repo.mkdir()
+    ops = ("Widget()", "x.value", "one(x)")
+    (repo / "main.py").write_text("def run(x):\n" + "".join(
+        f"    {op}; {op}\n    {op}\n    {op}\n" for op in ops
+    ), encoding="utf-8")
+    _git(repo, "init")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=TraceMap", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture")
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    for family in ("ObjectCreated", "MemberAccessName", "ArgumentPassed"):
+        rows = [f for f in facts if f.fact_type == family]
+        assert len(rows) == len({f.properties["occurrenceId"] for f in rows}) == 4
+    assert {f.properties["parentOccurrenceId"] for f in facts if f.fact_type == "ArgumentPassed"} == {
+        f.properties["occurrenceId"] for f in facts if f.fact_type == "InvocationName" and f.target_symbol == "one"
+    }
+
+
 def test_sqlite_symbol_rows_follow_role_properties(tmp_path: Path) -> None:
     index = tmp_path / "index.sqlite"
     manifest = _manifest("sqlite-symbols")
@@ -625,3 +644,110 @@ def _fact_counts(index: Path) -> dict[str, int]:
 
 def _scalar(con: sqlite3.Connection, sql: str) -> int:
     return int(con.execute(sql).fetchone()[0])
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_call_occurrences_use_utf8_byte_columns(tmp_path: Path, newline: str) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    source = newline.join([
+        "from absent import one", "def check():", "    one(); one()", "    one()", "    one()",
+        "    one(1); one(2)", "    one(one())", "    one().next()", "    one(", "        1)",
+        '    label = "é😀";\tone()', "    callback = lambda: one()",
+    ])
+    (repo / "calls.py").write_bytes(source.encode())
+    (repo / "invalid.py").write_text("one()\nx = )", encoding="utf-8")
+    _git(repo, "init")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=TraceMap", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+    out = tmp_path / "out"
+    _, facts = scan(make_options(str(repo), str(out)))
+    assert any(f.fact_type == "AnalysisGap" and f.evidence.file_path == "invalid.py" for f in facts)
+    expected = ["one()"] * 8 + ["one(1)", "one(2)", "one(one())", "one().next()", "one(\n        1)"]
+    lines = source.encode().splitlines()
+    ids = set()
+    for family in ("InvocationName", "CallEdge"):
+        rows = [f for f in facts if f.fact_type == family]
+        assert len(rows) == len(expected)
+        actual = []
+        for row in rows:
+            assert row.evidence_tier == "Tier3SyntaxOrTextual"
+            ids.add(row.properties["occurrenceId"])
+            part = lines[row.evidence.start_line - 1:row.evidence.end_line]
+            part[-1] = part[-1][:int(row.properties["endByteColumn"])]
+            part[0] = part[0][int(row.properties["startByteColumn"]):]
+            actual.append(b"\n".join(part).decode())
+        assert sorted(actual) == sorted(expected)
+    assert len(ids) == len(expected)
+    assert facts == scan(make_options(str(repo), str(tmp_path / "repeat")))[1]
+    with sqlite3.connect(out / "index.sqlite") as db:
+        assert {r[0] for r in db.execute("select fact_id from call_edges")} == {
+            f.fact_id for f in facts if f.fact_type == "CallEdge"
+        }
+    assert [json.loads(line) for line in (out / "facts.ndjson").read_text().splitlines()] == [f.to_json() for f in facts]
+
+
+def test_repeated_sql_and_http_sites(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    lines = ["import requests", "def check(db):"]
+    for call in ('db.execute("SELECT id FROM demo")', 'requests.get("https://example.invalid/test")'):
+        lines.extend([f"    {call}; {call}", f"    {call}", f"    {call}"])
+    (repo / "calls.py").write_text("\n".join(lines), encoding="utf-8")
+    _git(repo, "init")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=TraceMap", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    for family in ("SqlTextUsed", "QueryPatternDetected", "HttpCallDetected"):
+        rows = [f for f in facts if f.fact_type == family]
+        http = family == "HttpCallDetected"
+        sites = {f.properties["occurrenceId"] for f in facts
+                 if f.fact_type == "CallEdge" and (f.evidence.start_line >= 6) == http}
+        assert len(rows) == len(sites) == 4
+        assert _dedupe_facts(rows + rows) == rows
+        assert {f.properties["occurrenceId"] for f in rows} == sites
+        assert len({f.properties["urlHash" if http else "textHash"] for f in rows}) == 1
+        assert "SELECT id FROM demo" not in str(rows)
+        assert "example.invalid" not in str(rows)
+
+
+@pytest.mark.parametrize("project", [False, True])
+def test_import_resolution_is_outside_coverage(tmp_path: Path, project: bool) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    if project:
+        (repo / "pyproject.toml").write_text('[project]\nname="demo"\nversion="0.1"\ndependencies=["unavailable-demo"]\n')
+    (repo / "valid.py").write_text(
+        "import sys, unavailable_demo; import sys\nfrom . import local\n"
+        "from unavailable_demo import (\n    work,\n)\nwork()\n"
+    )
+    (repo / "broken.py").write_text("import never_seen\ninvalid (")
+    (repo / "stub.pyi").write_text("import stub_only")
+    (repo / "other.PYI").write_text("import upper_stub_only")
+    (repo / "large.py").write_text("import hidden\n" * 100)
+    _git(repo, "init")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=TraceMap", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+    out = tmp_path / "out"
+    manifest, facts = scan(make_options(str(repo), str(out), max_file_byte_size=512))
+    assert manifest.build_status == "FailedOrPartial"
+    assert any(f.fact_type == "CallEdge" and f.evidence.file_path == "valid.py" for f in facts)
+    assert any(f.properties.get("gapKind") == "parse-error" for f in facts)
+    imports = [f for f in facts if f.rule_id == "python.ast.import-resolution.v1"]
+    assert len(imports) == 4
+    assert sorted((f.evidence.start_line, f.evidence.end_line) for f in imports) == [(1, 1), (1, 1), (2, 2), (3, 5)]
+    for f in imports:
+        assert f.fact_type == "AnalysisGap" and f.evidence_tier == "Tier4Unknown"
+        assert f.evidence.file_path == "valid.py"
+        assert f.properties["resolutionState"] == "not-attempted"
+        assert f.properties["gapKind"] == "PythonImportResolutionNotAttempted"
+        assert "unavailable_demo" not in str(f.properties)
+    report = (out / "report.md").read_text()
+    assert "Parsed Python sources: 1/3" in report
+    assert "Import resolution not attempted for 4 static import statements" in report
+    assert "Compile-set membership is outside adapter scope" in report
+    assert "PythonImportResolutionNotAttempted" in manifest.known_gaps
+    with sqlite3.connect(out / "index.sqlite") as db:
+        assert {r[0] for r in db.execute("select fact_id from facts where rule_id = ?", (imports[0].rule_id,))} == {
+            f.fact_id for f in imports
+        }

@@ -44,7 +44,7 @@ def read_lockfiles(
         rel = _rel(path, repo)
         try:
             raw = path.read_bytes()
-            text = raw.decode("utf-8")
+            text = raw.decode("utf-8-sig")
             data = tomllib.loads(text)
             lockfile_hash = sha256_bytes(raw, 32)
             header_lines = _package_header_lines(text)
@@ -334,7 +334,7 @@ def _declared_pyproject_names(pyproject_files: list[Path]) -> tuple[set[str], bo
     declaration_surface_present = False
     for path in sorted(pyproject_files):
         try:
-            data = tomllib.loads(path.read_text(encoding="utf-8"))
+            data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
         except Exception:
             return declared, False
         if not isinstance(data, dict):
@@ -610,7 +610,7 @@ def _uv_workspace_source_paths(lockfile: Path, pyproject_files: list[Path]) -> s
     if root_manifest not in available:
         return result
     try:
-        data = tomllib.loads(root_manifest.read_text(encoding="utf-8"))
+        data = tomllib.loads(root_manifest.read_text(encoding="utf-8-sig"))
     except Exception:
         return result
     tool = data.get("tool") if isinstance(data, dict) else None

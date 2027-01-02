@@ -10,10 +10,11 @@ from typing import Callable
 from .ast_extractor import extract_python_files
 from .config_extractor import extract_config_files
 from .constants import EvidenceTiers, FactTypes, RuleIds, ScannerVersions
+from .declarative_db_extractor import extract_declarative_database_settings_facts
 from .fact_factory import create_fact, evidence
 from .git_metadata import read_git_metadata
 from .hashes import sha256_hex
-from .inventory import create_scan_id, discover_inventory, package_roots, source_snapshot_digest
+from .inventory import PackageRootGap, create_scan_id, discover_inventory, resolve_package_roots, source_snapshot_digest
 from .lockfiles import read_lockfiles
 from .metadata import read_package_metadata
 from .models import CodeFact, FileInventoryItem, ScanManifest, ScanOptions
@@ -47,7 +48,8 @@ def scan(
         ScannerVersions.TRACE_MAP_PY,
         sha256_hex,
     )
-    roots = package_roots(repo, inventory)
+    root_resolution = resolve_package_roots(repo, inventory, read_metadata=not options.no_metadata)
+    roots = root_resolution.roots
     base_manifest = ScanManifest(
         scan_id,
         git.repo_name,
@@ -71,6 +73,7 @@ def scan(
     facts: list[CodeFact] = []
     facts.extend(_repo_facts(base_manifest))
     facts.extend(_inventory_facts(base_manifest, inventory, gaps))
+    facts.extend(_package_root_gap_facts(base_manifest, root_resolution.gaps, gaps))
     usable = [Path(item.absolute_path) for item in inventory if not item.skipped]
     metadata_files = [path for path in usable if _kind(path, inventory) == "PythonMetadata"]
     lockfile_files = [path for path in usable if _kind(path, inventory) == "PythonLockfile"]
@@ -80,16 +83,42 @@ def scan(
     py_files = [path for path in usable if _kind(path, inventory) in {"PythonSource", "PythonStub"}]
     deps: dict[str, str] = {}
     if not options.no_metadata:
-        deps, metadata_facts = read_package_metadata(repo, base_manifest, metadata_files, gaps)
+        admitted_includes = {
+            Path(item.absolute_path).resolve()
+            for item in inventory
+            if not item.skipped and item.kind in {"PythonMetadata", "PythonRequirementsInclude"}
+        }
+        skipped_includes = {
+            Path(item.absolute_path).resolve()
+            for item in inventory
+            if item.skipped and item.kind in {"PythonMetadata", "PythonRequirementsInclude"}
+        }
+        deps, metadata_facts = read_package_metadata(
+            repo,
+            base_manifest,
+            metadata_files,
+            gaps,
+            admitted_include_paths=admitted_includes,
+            skipped_include_paths=skipped_includes,
+        )
         facts.extend(metadata_facts)
         facts.extend(read_lockfiles(repo, base_manifest, lockfile_files, pyproject_files, gaps))
     facts.extend(extract_config_files(repo, base_manifest, config_files, gaps))
     facts.extend(extract_sql_files(repo, base_manifest, sql_files, gaps))
     facts.extend(extract_python_files(repo, base_manifest, py_files, roots, deps, gaps))
+    facts.extend(_django_settings_ast_withheld_gaps(base_manifest, inventory))
+    db_facts, db_known_gaps = extract_declarative_database_settings_facts(repo, base_manifest, inventory, facts)
+    facts.extend(db_facts)
     facts.extend(_gap_facts(base_manifest, gaps))
+    # Rule-backed declarative DB gaps already emit python.database.declarative-settings.gap.v1 facts.
+    gaps.extend(db_known_gaps)
+    # Import gaps already have source-local facts. Summarize once in the manifest.
+    if any(f.rule_id == RuleIds.PY_IMPORT_RESOLUTION for f in facts):
+        gaps.append("PythonImportResolutionNotAttempted")
     facts = _dedupe_facts(facts)
-    analysis_level = "Level3SyntaxAnalysis" if not py_files else "Level1SemanticAnalysisReduced"
-    build_status = "NotRun" if not py_files else "FailedOrPartial"
+    has_python_code = bool(py_files) or any(item.kind == "DjangoSettings" for item in inventory)
+    analysis_level = "Level3SyntaxAnalysis" if not has_python_code else "Level1SemanticAnalysisReduced"
+    build_status = "NotRun" if not has_python_code else "FailedOrPartial"
     manifest = base_manifest.__class__(
         base_manifest.scan_id,
         base_manifest.repo_name,
@@ -185,6 +214,15 @@ def _repo_facts(manifest: ScanManifest) -> list[CodeFact]:
 def _inventory_facts(manifest: ScanManifest, inventory: list[FileInventoryItem], gaps: list[str]) -> list[CodeFact]:
     facts: list[CodeFact] = []
     for item in inventory:
+        props: dict[str, object] = {
+            "path": item.relative_path,
+            "kind": item.kind,
+            "skipped": str(item.skipped).lower(),
+        }
+        if item.kind == "DjangoSettings":
+            props["sizeBytesRedacted"] = "true"
+        else:
+            props["sizeBytes"] = item.size_bytes
         facts.append(
             create_fact(
                 manifest,
@@ -194,11 +232,69 @@ def _inventory_facts(manifest: ScanManifest, inventory: list[FileInventoryItem],
                 evidence(item.relative_path, 1, 1, "PythonInventoryExtractor", ScannerVersions.INVENTORY),
                 target_symbol=item.relative_path,
                 contract_element=item.relative_path,
-                properties={"path": item.relative_path, "kind": item.kind, "sizeBytes": item.size_bytes, "skipped": str(item.skipped).lower()},
+                properties=props,
             )
         )
         if item.skipped:
             gaps.append(f"FileSkippedMaxSize: {item.relative_path}")
+    return facts
+
+
+def _django_settings_ast_withheld_gaps(
+    manifest: ScanManifest,
+    inventory: list[FileInventoryItem],
+) -> list[CodeFact]:
+    """Record explicit Tier4Unknown coverage gaps for Django settings files withheld from generic Python AST."""
+    facts: list[CodeFact] = []
+    for item in inventory:
+        if item.kind != "DjangoSettings" or item.skipped:
+            continue
+        facts.append(
+            create_fact(
+                manifest,
+                FactTypes.ANALYSIS_GAP,
+                RuleIds.PY_BOUNDARY,
+                EvidenceTiers.TIER4,
+                evidence(item.relative_path, 1, 1, "PythonAstExtractor", ScannerVersions.AST),
+                target_symbol=item.relative_path,
+                contract_element="django-settings-ast-withheld",
+                properties={
+                    "gapKind": "django-settings-ast-withheld",
+                    "reason": "Secret-bearing Django settings module excluded from generic Python AST extraction to preserve secret-safety.",
+                },
+            )
+        )
+    return facts
+
+
+def _package_root_gap_facts(
+    manifest: ScanManifest,
+    root_gaps: tuple[PackageRootGap, ...],
+    gaps: list[str],
+) -> list[CodeFact]:
+    facts: list[CodeFact] = []
+    for root_gap in root_gaps:
+        summary = f"{root_gap.gap_kind}: {root_gap.file_path} ({root_gap.reason})"
+        gaps.append(summary)
+        props: dict[str, object | None] = {
+            "gapKind": root_gap.gap_kind,
+            "reason": root_gap.reason,
+        }
+        if root_gap.candidate_roots:
+            props["candidateRoots"] = ";".join(root_gap.candidate_roots)
+        if root_gap.package_path:
+            props["packagePath"] = root_gap.package_path
+        facts.append(
+            create_fact(
+                manifest,
+                FactTypes.ANALYSIS_GAP,
+                RuleIds.PY_BOUNDARY,
+                EvidenceTiers.TIER4,
+                evidence(root_gap.file_path, 1, 1, "PythonInventoryExtractor", ScannerVersions.INVENTORY),
+                target_symbol=root_gap.file_path,
+                properties=props,
+            )
+        )
     return facts
 
 

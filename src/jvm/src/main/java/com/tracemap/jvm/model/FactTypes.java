@@ -4,6 +4,7 @@ public final class FactTypes {
     private FactTypes() {
     }
 
+    public static final String COMPILATION_MEMBERSHIP = "CompilationMembership";
     public static final String REPO_SCANNED = "RepoScanned";
     public static final String BUILD_STATUS = "BuildStatus";
     public static final String ANALYSIS_GAP = "AnalysisGap";
@@ -39,4 +40,6 @@ public final class FactTypes {
     public static final String HTTP_ROUTE_BINDING = "HttpRouteBinding";
     public static final String DATABASE_COLUMN_MAPPING = "DatabaseColumnMapping";
     public static final String SERIALIZER_CONTRACT_MEMBER = "SerializerContractMember";
+    public static final String DATABASE_SETTING_DECLARED = "DatabaseSettingDeclared";
+    public static final String SQL_RESOURCE_DECLARED = "SqlResourceDeclared";
 }

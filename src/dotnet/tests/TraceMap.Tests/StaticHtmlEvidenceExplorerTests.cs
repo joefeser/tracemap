@@ -420,8 +420,10 @@ public sealed class StaticHtmlEvidenceExplorerTests
             && row.CompatibilityStatus == "unsupported-schema");
     }
 
-    [Fact]
-    public async Task Explorer_generate_renders_bounded_contract_delta_reducer_results_without_private_free_text()
+    [Theory]
+    [InlineData("2.0")]
+    [InlineData("2.1")]
+    public async Task Explorer_generate_renders_bounded_contract_delta_reducer_results_without_private_free_text(string algorithmVersion)
     {
         using var temp = new TempDirectory();
         var input = Path.Combine(temp.Path, "scan-output");
@@ -429,7 +431,7 @@ public sealed class StaticHtmlEvidenceExplorerTests
         Directory.CreateDirectory(input);
         var commitSha = FortyCharCommit("8");
         await WriteScanArtifactsAsync(input, commitSha: commitSha);
-        await WriteReducerImpactArtifactAsync(input, commitSha, includeGap: true);
+        await WriteReducerImpactArtifactAsync(input, commitSha, includeGap: true, algorithmVersion: algorithmVersion);
 
         var result = await StaticHtmlEvidenceExplorer.GenerateAsync(new StaticHtmlEvidenceExplorerOptions(input, output));
 
@@ -443,7 +445,7 @@ public sealed class StaticHtmlEvidenceExplorerTests
         Assert.Equal("high", reducerResult.Confidence);
         Assert.Equal(RuleIds.ContractDeltaImpact, reducerResult.RuleId);
         Assert.Equal(EvidenceTiers.Tier1Semantic, reducerResult.EvidenceTier);
-        Assert.Equal("contract-delta-fact-match/2.0", reducerResult.ReducerVersion);
+        Assert.Equal($"contract-delta-fact-match/{algorithmVersion}", reducerResult.ReducerVersion);
         Assert.Single(reducerResult.EvidenceIds);
         var evidence = Assert.Single(result.Data.EvidenceRows, row => row.EvidenceKind == "reducer-impact-evidence");
         Assert.Equal(RuleIds.CSharpSemanticPropertyAccess, evidence.RuleId);
@@ -1675,7 +1677,8 @@ public sealed class StaticHtmlEvidenceExplorerTests
         bool partialCoverage = false,
         bool truncated = false,
         bool noEvidenceFinding = false,
-        string? fixtureKind = null)
+        string? fixtureKind = null,
+        string algorithmVersion = "2.0")
     {
         var evidenceCommitSha = fixtureKind == "mismatched-commit" ? FortyCharCommit("f") : commitSha;
         var report = new
@@ -1688,7 +1691,7 @@ public sealed class StaticHtmlEvidenceExplorerTests
             query = new
             {
                 algorithm = "contract-delta-fact-match",
-                algorithmVersion = "2.0"
+                algorithmVersion
             },
             index = new
             {

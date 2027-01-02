@@ -34,7 +34,9 @@ let package = Package(
         ),
         .testTarget(
             name: "TraceMapSwiftTests",
-            dependencies: ["TraceMapSwift"]
+            dependencies: ["TraceMapSwift"],
+            // The fixtures are read from the source tree by path, not bundled.
+            exclude: ["Fixtures"]
         )
     ]
 )

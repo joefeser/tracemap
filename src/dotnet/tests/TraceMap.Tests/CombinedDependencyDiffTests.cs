@@ -11,6 +11,53 @@ namespace TraceMap.Tests;
 public sealed class CombinedDependencyDiffTests
 {
     [Fact]
+    public async Task Method_identity_transition_requires_rescan_for_graph_but_allows_source_review()
+    {
+        using var temp = new TempDirectory();
+        async Task<string> Combined(string version)
+        {
+            var index = Path.Combine(temp.Path, version + ".sqlite");
+            var output = index + ".combined";
+            var manifest = Manifest("api", version);
+            SqliteIndexWriter.Write(index, manifest, [RouteFact(manifest, "GET", "/orders", "/orders", "Orders.cs", 1)]);
+            await CombinedIndexBuilder.CombineAsync(new CombineOptions([index], output, ["api"]));
+            return output;
+        }
+
+        var milestone16 = await Combined("tracemap-milestone16");
+        var milestone17 = await Combined("tracemap-milestone17");
+        var milestone18 = await Combined("tracemap-milestone18");
+        var milestone19 = await Combined("tracemap-milestone19");
+        var milestone20 = await Combined(ScannerVersions.TraceMap);
+        foreach (var (before, after) in new[] { (milestone16, milestone20), (milestone17, milestone20), (milestone18, milestone20), (milestone19, milestone20), (milestone16, milestone17), (milestone17, milestone18), (milestone18, milestone19) })
+        {
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => CombinedDependencyDiffer.BuildReportAsync(
+                new(before, after, temp.Path, Scope: "edges", AllowIdentityMismatch: true)));
+            Assert.Contains("method identity", error.Message, StringComparison.Ordinal);
+            await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotDiffReporter.BuildReportAsync(
+                new(after, before, temp.Path, Scope: "graph")));
+            await CombinedDependencyDiffer.BuildReportAsync(new(before, after, temp.Path, Scope: "sources"));
+        }
+        var pyV1 = await Combined("python-adapter/0.2.0");
+        var pyV2 = await Combined("python-adapter/0.3.0");
+        var pyError = await Assert.ThrowsAsync<InvalidDataException>(() => CombinedDependencyDiffer.BuildReportAsync(
+            new(pyV1, pyV2, temp.Path, Scope: "edges", AllowIdentityMismatch: true)));
+        Assert.Contains("Python symbol identity", pyError.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotDiffReporter.BuildReportAsync(
+            new(pyV2, pyV1, temp.Path, Scope: "graph")));
+        await CombinedDependencyDiffer.BuildReportAsync(new(pyV1, pyV2, temp.Path, Scope: "sources"));
+
+        var tsV1 = await Combined("tracemap-typescript/0.1.0");
+        var tsV2 = await Combined("tracemap-typescript/0.2.0");
+        var tsError = await Assert.ThrowsAsync<InvalidDataException>(() => CombinedDependencyDiffer.BuildReportAsync(
+            new(tsV1, tsV2, temp.Path, Scope: "edges", AllowIdentityMismatch: true)));
+        Assert.Contains("TypeScript symbol identity", tsError.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotDiffReporter.BuildReportAsync(
+            new(tsV2, tsV1, temp.Path, Scope: "graph")));
+        await CombinedDependencyDiffer.BuildReportAsync(new(tsV1, tsV2, temp.Path, Scope: "sources"));
+    }
+
+    [Fact]
     public async Task Diff_writes_markdown_json_and_reports_added_endpoint_surface_without_raw_values()
     {
         using var temp = new TempDirectory();

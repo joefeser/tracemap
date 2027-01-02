@@ -112,6 +112,9 @@ public static class BuildEnvironmentDiagnosticExtractor
             "WorkspaceDiagnostic" or "ProjectLoadFailed" or "SolutionLoadFailed" when IsWebApplicationTargetsFailure(raw, safeDiagnosticId) => "WebApplicationTargetsUnavailable",
             "WorkspaceDiagnostic" or "ProjectLoadFailed" or "SolutionLoadFailed" when IsImportedTargetsFailure(raw, safeDiagnosticId) => "ImportedTargetsUnavailable",
             "WorkspaceDiagnostic" or "ProjectLoadFailed" or "SolutionLoadFailed" when IsLegacyProjectEvaluationFailure(raw, safeDiagnosticId) => "LegacyProjectEvaluationFailed",
+            "WorkspaceDiagnostic" when raw.Contains("project", StringComparison.OrdinalIgnoreCase)
+                && (raw.Contains("not found", StringComparison.OrdinalIgnoreCase)
+                    || raw.Contains("does not exist", StringComparison.OrdinalIgnoreCase)) => "ProjectInputUnavailable",
             "WorkspaceDiagnostic" or "ProjectLoadFailed" or "SolutionLoadFailed" => "UncategorizedWorkspaceFailure",
             _ => "UncategorizedWorkspaceFailure"
         };

@@ -146,11 +146,14 @@ public sealed class ContractDeltaImpactV2Tests
                 FactTypes.PackageReferenced,
                 RuleIds.ProjectFile,
                 EvidenceTiers.Tier2Structural,
-                new EvidenceSpan("Api.csproj", 5, 5, null, "test", "test/1.0"),
+                new EvidenceSpan("Api.csproj", 5, 5, null, "ProjectFileExtractor", ScannerVersions.ProjectFileExtractor),
                 properties: new SortedDictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["ecosystem"] = "nuget",
                     ["manifestKind"] = "csproj",
+                    ["dependencyGroup"] = "PackageReference",
+                    ["operation"] = "Include",
+                    ["declarationEligibility"] = "declared",
                     ["packageName"] = "Newtonsoft.Json",
                     ["surfaceKind"] = "package-config"
                 }),
@@ -717,7 +720,7 @@ public sealed class ContractDeltaImpactV2Tests
         ]));
 
         var markdown = await File.ReadAllTextAsync(Path.Combine(outputPath, "impact-report.md"));
-        Assert.Contains("Scanner version: `tracemap-milestone16`", markdown);
+        Assert.Contains("Scanner version: `tracemap-milestone20`", markdown);
         Assert.Contains("Contract: `Customer\\`Profile`", markdown);
         Assert.Contains("Change id: `chg\\`property`", markdown);
     }

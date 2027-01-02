@@ -74,7 +74,8 @@
     <WriteLinesToFile
       File="$(IntermediateOutputPath)TraceMapSourceState.g.cs"
       Lines="@(TraceMapSourceMetadataLines)"
-      Overwrite="true" />
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <Compile Include="$(IntermediateOutputPath)TraceMapSourceState.g.cs" />
     </ItemGroup>

@@ -1,3 +1,4 @@
+import { invocationOccurrence } from "./InvocationOccurrence";
 import fs from "node:fs/promises";
 import ts from "typescript";
 import { CodeFact, EvidenceTiers, FactTypes, FileInventoryItem, ScanManifest } from "../facts/Models";
@@ -7,7 +8,7 @@ import { hash } from "../util/Hash";
 
 export async function extractSyntaxFacts(manifest: ScanManifest, inventory: readonly FileInventoryItem[]): Promise<CodeFact[]> {
   const facts: CodeFact[] = [];
-  for (const item of inventory.filter((file) => !file.skipped && (file.relativePath.endsWith(".ts") || file.relativePath.endsWith(".tsx") || file.relativePath.endsWith(".d.ts")))) {
+  for (const item of inventory.filter((file) => !file.skipped && file.kind !== "drizzle-config" && (file.relativePath.endsWith(".ts") || file.relativePath.endsWith(".tsx") || file.relativePath.endsWith(".d.ts")))) {
     const text = await fs.readFile(item.absolutePath, "utf8");
     const sourceFile = ts.createSourceFile(item.absolutePath, text, ts.ScriptTarget.Latest, true, item.relativePath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     const parseDiagnostics = (sourceFile as ts.SourceFile & { parseDiagnostics?: readonly ts.DiagnosticWithLocation[] }).parseDiagnostics ?? [];
@@ -56,6 +57,7 @@ function visit(node: ts.Node, sourceFile: ts.SourceFile, filePath: string, manif
           targetSymbol: name,
           contractElement: name,
           properties: {
+            ...invocationOccurrence(filePath, sourceFile, node),
             name,
             memberName: name,
             propertyName: name,
@@ -66,6 +68,7 @@ function visit(node: ts.Node, sourceFile: ts.SourceFile, filePath: string, manif
     );
   }
   if (ts.isCallExpression(node)) {
+    const occurrence = invocationOccurrence(filePath, sourceFile, node);
     const invocationName = callName(node.expression, sourceFile);
     const containing = containingFunctionName(node);
     facts.push(
@@ -79,7 +82,7 @@ function visit(node: ts.Node, sourceFile: ts.SourceFile, filePath: string, manif
           sourceSymbol: containing,
           targetSymbol: invocationName,
           contractElement: invocationName,
-          properties: { name: invocationName, methodName: invocationName, containingType: containing ?? "" }
+          properties: { ...occurrence, name: invocationName, methodName: invocationName, containingType: containing ?? "" }
         }
       )
     );
@@ -94,7 +97,7 @@ function visit(node: ts.Node, sourceFile: ts.SourceFile, filePath: string, manif
           sourceSymbol: containing,
           targetSymbol: invocationName,
           contractElement: invocationName,
-          properties: { name: invocationName, methodName: invocationName, callKind: "syntax" }
+          properties: { ...occurrence, name: invocationName, methodName: invocationName, callKind: "syntax" }
         }
       )
     );
@@ -113,6 +116,7 @@ function visit(node: ts.Node, sourceFile: ts.SourceFile, filePath: string, manif
           targetSymbol: createdType,
           contractElement: createdType,
           properties: {
+            ...invocationOccurrence(filePath, sourceFile, node),
             name: createdType,
             typeName: createdType,
             expressionHash: hash(node.expression.getText(sourceFile)),

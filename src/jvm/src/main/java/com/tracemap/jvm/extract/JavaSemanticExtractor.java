@@ -28,10 +28,12 @@ import com.tracemap.jvm.util.PathsUtil;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
@@ -49,17 +51,25 @@ public final class JavaSemanticExtractor {
     private JavaSemanticExtractor() {
     }
 
+    public record Result(List<CodeFact> facts, Set<String> visitedFiles) {
+        public static final Result EMPTY = new Result(List.of(), Set.of());
+    }
+
     public static List<CodeFact> extract(ScanManifest manifest, Path repoPath, List<FileInventoryItem> files, AnalysisGapCollector gaps) {
+        return analyze(manifest, repoPath, files, gaps).facts();
+    }
+
+    public static Result analyze(ScanManifest manifest, Path repoPath, List<FileInventoryItem> files, AnalysisGapCollector gaps) {
         List<FileInventoryItem> javaFiles = files.stream()
             .filter(file -> "Java".equals(file.kind()) && !file.skipped())
             .toList();
         if (javaFiles.isEmpty()) {
-            return List.of();
+            return Result.EMPTY;
         }
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) {
             gaps.add("JavaSemanticUnavailable: JDK compiler not available");
-            return List.of();
+            return Result.EMPTY;
         }
         DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
         try (StandardJavaFileManager fileManager = compiler.getStandardFileManager(diagnostics, Locale.ROOT, null)) {
@@ -71,14 +81,17 @@ public final class JavaSemanticExtractor {
             recordDiagnostics(diagnostics, gaps);
             Trees trees = Trees.instance(task);
             List<CodeFact> facts = new ArrayList<>();
+            Set<String> visited = new HashSet<>();
             for (CompilationUnitTree unit : parsed) {
-                new Scanner(manifest, repoPath, trees, unit, facts).scan(unit, null);
+                var scanner = new Scanner(manifest, repoPath, trees, unit, facts);
+                scanner.scan(unit, null);
+                visited.add(scanner.relativePath());
             }
-            return facts;
+            return new Result(facts, Set.copyOf(visited));
         } catch (Exception exception) {
             gaps.add("JavaSemanticFailed: " + exception.getClass().getSimpleName());
             recordDiagnostics(diagnostics, gaps);
-            return List.of();
+            return Result.EMPTY;
         }
     }
 
@@ -233,7 +246,8 @@ public final class JavaSemanticExtractor {
                     currentMethod,
                     symbol,
                     symbol,
-                    props("language", "java", "propertyName", variable.getSimpleName().toString(), "memberName", variable.getSimpleName().toString(), "containingType", ownerName(variable), "targetSymbol", symbol, "targetSymbolId", symbolId(variable), "targetSymbolKind", "Field", "targetLanguage", "java")));
+                    InvocationSites.attach(props("language", "java", "propertyName", variable.getSimpleName().toString(), "memberName", variable.getSimpleName().toString(), "containingType", ownerName(variable), "targetSymbol", symbol, "targetSymbolId", symbolId(variable), "targetSymbolKind", "Field", "targetLanguage", "java"),
+                        relativePath(), trees.getSourcePositions().getStartPosition(unit, node), trees.getSourcePositions().getEndPosition(unit, node))));
             }
             return super.visitMemberSelect(node, unused);
         }
@@ -243,6 +257,9 @@ public final class JavaSemanticExtractor {
             Element element = trees.getElement(getCurrentPath());
             if (element instanceof ExecutableElement executable) {
                 String callee = displayName(executable);
+                var positions = trees.getSourcePositions();
+                long start = positions.getStartPosition(unit, node);
+                long end = positions.getEndPosition(unit, node);
                 facts.add(FactFactory.create(
                     manifest,
                     FactTypes.METHOD_INVOKED,
@@ -253,7 +270,7 @@ public final class JavaSemanticExtractor {
                     currentMethod,
                     callee,
                     callee,
-                    props("language", "java", "methodName", executable.getSimpleName().toString(), "name", executable.getSimpleName().toString(), "containingType", ownerName(executable), "targetSymbol", callee, "targetSymbolId", symbolId(executable), "targetSymbolKind", "Method", "targetLanguage", "java", "jvmDescriptor", descriptor(executable))));
+                    InvocationSites.attach(props("language", "java", "methodName", executable.getSimpleName().toString(), "name", executable.getSimpleName().toString(), "containingType", ownerName(executable), "targetSymbol", callee, "targetSymbolId", symbolId(executable), "targetSymbolKind", "Method", "targetLanguage", "java", "jvmDescriptor", descriptor(executable)), relativePath(), start, end)));
                 facts.add(FactFactory.create(
                     manifest,
                     FactTypes.CALL_EDGE,
@@ -264,7 +281,7 @@ public final class JavaSemanticExtractor {
                     currentMethod,
                     callee,
                     callee,
-                    props("language", "java", "callerSymbol", currentMethod == null ? "" : currentMethod, "calleeSymbol", callee, "methodName", executable.getSimpleName().toString(), "targetSymbol", callee, "targetSymbolId", symbolId(executable), "targetSymbolKind", "Method", "targetLanguage", "java", "containingType", ownerName(executable), "callKind", "Method")));
+                    InvocationSites.attach(props("language", "java", "callerSymbol", currentMethod == null ? "" : currentMethod, "calleeSymbol", callee, "methodName", executable.getSimpleName().toString(), "targetSymbol", callee, "targetSymbolId", symbolId(executable), "targetSymbolKind", "Method", "targetLanguage", "java", "containingType", ownerName(executable), "callKind", "Method"), relativePath(), start, end)));
                 emitArguments(node, executable, callee);
             }
             return super.visitMethodInvocation(node, unused);
@@ -289,7 +306,8 @@ public final class JavaSemanticExtractor {
                 currentMethod,
                 created,
                 created,
-                props("language", "java", "createdType", created, "constructorSymbol", constructor, "targetSymbol", created, "targetSymbolId", "jvm:java:source:" + created, "targetSymbolKind", "Type", "targetLanguage", "java", "argumentCount", String.valueOf(node.getArguments().size()))));
+                InvocationSites.attach(props("language", "java", "createdType", created, "constructorSymbol", constructor, "targetSymbol", created, "targetSymbolId", "jvm:java:source:" + created, "targetSymbolKind", "Type", "targetLanguage", "java", "argumentCount", String.valueOf(node.getArguments().size())),
+                    relativePath(), trees.getSourcePositions().getStartPosition(unit, node), trees.getSourcePositions().getEndPosition(unit, node))));
             return super.visitNewClass(node, unused);
         }
 
@@ -309,6 +327,10 @@ public final class JavaSemanticExtractor {
                     "argumentExpressionKind", args.get(i).getKind().name(),
                     "argumentExpressionHash", Hashes.sha256(args.get(i).toString(), 32),
                     "callKind", "Method");
+                var positions = trees.getSourcePositions();
+                InvocationSites.attach(properties, relativePath(), positions.getStartPosition(unit, args.get(i)), positions.getEndPosition(unit, args.get(i)));
+                long end = positions.getEndPosition(unit, node);
+                if (end > 0) properties.put("parentOccurrenceId", InvocationSites.id(relativePath(), end));
                 if (parameter != null) {
                     addSymbolProperties(properties, "parameter", parameter, "Parameter");
                 }

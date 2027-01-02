@@ -7,6 +7,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 
@@ -18,6 +19,35 @@ SPEC.loader.exec_module(MODULE)
 
 
 class AdapterArtifactValidatorTests(unittest.TestCase):
+    def test_only_correlated_structural_route_values_are_exempt(self) -> None:
+        props = dict(methodName="profile", targetSymbol="users.profile", httpMethod="GET",
+                     routeTemplate="/{uid}", normalizedPathTemplate="/users/{uid}", normalizedPathKey="/users/{}")
+        fact = dict(properties=props, factType="HttpRouteBinding", targetSymbol="users.profile",
+                    ruleId="python.integration.fastapi.v1", evidenceTier="Tier2Structural",
+                    evidence={"extractorId": "PythonAstExtractor"})
+        self.assertEqual([], list(MODULE.property_categories(fact)))
+        flask = dict(fact, ruleId="python.integration.flask.v1",
+                     properties=dict(props, routeTemplate="/users/<int:uid>"))
+        self.assertEqual([], list(MODULE.property_categories(flask)))
+        for change in (dict(factType="Other"), dict(ruleId="other.v1"), dict(evidence={}),
+                       dict(evidenceTier="Tier3SyntaxOrTextual"), dict(targetSymbol="wrong")):
+            self.assertIn("local-absolute-path", MODULE.property_categories(dict(fact, **change)))
+        for extra in ({"other": "/users/{uid}"}, {"nested": props}, {"/users/{uid}": "value"},
+                      {"normalizedPathKey": "/wrong"}, {"routeTemplate": ["/users/{}"]}):
+            self.assertIn("local-absolute-path", MODULE.property_categories(dict(fact, properties=props | extra)))
+
+        for path in ("/home/test/file", "/private/tmp/data", "/users/alice", "/users/me/.key",
+                     "/users/{uid}/../x", "/users/%2e%2e", "prefix=/tmp/test", "/users/<int:id>/home/test",
+                     "/api/private/tmp/data", r"C:\Users\alice\file", "/api/C:/temp/file", r"\\server\share"):
+            for field in MODULE.ROUTE_FIELDS:
+                with self.subTest(path=path, field=field):
+                    # Keep the other fields benign so they cannot mask a missed detection.
+                    bad = dict(fact, properties={field: path})
+                    self.assertIn("local-absolute-path", MODULE.property_categories(bad))
+        ambiguous = dict(props, routeTemplate="/alice", normalizedPathKey="/users/alice",
+                         normalizedPathTemplate="/users/alice")
+        self.assertIn("local-absolute-path", MODULE.property_categories(dict(fact, properties=ambiguous)))
+
     def test_valid_minimum_output_passes(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp)
@@ -49,7 +79,7 @@ class AdapterArtifactValidatorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp)
             self.write_output(output)
-            with sqlite3.connect(output / "index.sqlite") as connection:
+            with closing(sqlite3.connect(output / "index.sqlite")) as connection, connection:
                 connection.execute("update facts set fact_type = ?", ("DifferentFactType",))
             errors = MODULE.validate_output(output)
             self.assertTrue(any("fact mismatch" in error for error in errors), errors)
@@ -58,7 +88,7 @@ class AdapterArtifactValidatorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp)
             self.write_output(output)
-            with sqlite3.connect(output / "index.sqlite") as connection:
+            with closing(sqlite3.connect(output / "index.sqlite")) as connection, connection:
                 connection.execute("update facts set properties_json = ?", ('{"different":true}',))
             errors = MODULE.validate_output(output)
             self.assertTrue(any("fact mismatch" in error for error in errors), errors)
@@ -67,7 +97,7 @@ class AdapterArtifactValidatorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp)
             self.write_output(output)
-            with sqlite3.connect(output / "index.sqlite") as connection:
+            with closing(sqlite3.connect(output / "index.sqlite")) as connection, connection:
                 columns = {row[1]: row[3] for row in connection.execute("pragma table_info(facts)")}
             self.assertEqual(1, columns["extractor_id"])
             self.assertEqual(1, columns["extractor_version"])

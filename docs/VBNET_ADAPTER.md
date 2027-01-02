@@ -96,6 +96,14 @@ build success, or impact.
 Symbol identities use the canonical .NET normalization shape with
 `visualbasic`-tagged language values (see `VisualBasicSymbolIdentityProvider`).
 Symbols resolved by a VB scan are distinguishable from C# rows by language.
+Starting with `vb-semantic/0.14.0`, `VisualBasicSymbolIdentityProvider.TypeKey`
+preserves enclosing generic type arguments across nested generic chains (such as
+`Outer(Of Integer).Inner` and `Outer(Of Integer).InnerGeneric(Of Boolean)`),
+normalizes tuple underlying types, and keeps unbound nested generics distinct
+from open and closed constructions while retaining the existing top-level
+generic `TypeKey` format for backward compatibility. Full VB constructed-receiver
+method/member identity parity (`RefKind`, method arity, and separate declaration
+navigation) remains tracked separately from this `TypeKey` fix.
 The syntax fallback also retains each method block's source line bounds. Those
 bounds are location evidence only; a separate exact document-checksum and PDB
 method-row join is required before a projectless method can enter compiled IL.

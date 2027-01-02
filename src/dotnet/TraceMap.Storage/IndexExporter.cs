@@ -32,6 +32,8 @@ internal sealed record RelationshipExportRow(
     int EndLine);
 
 internal sealed record CallEdgeExportRow(
+    string FactId,
+    string? OccurrenceId,
     string? CallerSymbol,
     string CalleeSymbol,
     string? CalleeContainingType,
@@ -432,15 +434,19 @@ public static class IndexExporter
                    evidence_tier,
                    file_path,
                    start_line,
-                   end_line
+                   end_line,
+                   fact_id,
+                   (select json_extract(f.properties_json, '$.occurrenceId') from facts f where f.fact_id = call_edges.fact_id)
             from call_edges
-            order by coalesce(caller_symbol, ''), callee_symbol, file_path, start_line;
+            order by coalesce(caller_symbol, ''), callee_symbol, file_path, start_line, fact_id;
             """;
         var rows = new List<CallEdgeExportRow>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             rows.Add(new CallEdgeExportRow(
+                reader.GetString(9),
+                reader.IsDBNull(10) ? null : reader.GetString(10),
                 reader.IsDBNull(0) ? null : reader.GetString(0),
                 reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2),
@@ -688,7 +694,8 @@ public static class IndexExporter
             var callerKey = row.CallerSymbol ?? "(unknown caller)";
             var caller = NodeId(ids, callerKey);
             var callee = NodeId(ids, row.CalleeSymbol);
-            builder.AppendLine($"  {caller}[\"{EscapeLabel(callerKey)}\"] -.->|calls| {callee}[\"{EscapeLabel(row.CalleeSymbol)}\"]");
+            builder.AppendLine($"  %% witness {EscapeComment(row.FactId)}");
+            builder.AppendLine($"  {caller}[\"{EscapeLabel(callerKey)}\"] -.->|{(row.RuleId == RuleIds.CSharpSyntaxCallGraph ? "syntax candidate" : "calls")}| {callee}[\"{EscapeLabel(row.CalleeSymbol)}\"]");
         }
 
         if (document.Relationships.Count == 0 && document.CallEdges.Count == 0)
@@ -720,7 +727,8 @@ public static class IndexExporter
             var caller = NodeId(ids, callerKey);
             var callee = NodeId(ids, calleeKey);
             builder.AppendLine($"  {sourceNode} --> {caller}[\"{EscapeLabel(row.CallerSymbol ?? "(unknown caller)")}\"]");
-            builder.AppendLine($"  {caller} -.->|calls| {callee}[\"{EscapeLabel(row.CalleeSymbol)}\"]");
+            builder.AppendLine($"  %% witness {EscapeComment(row.CombinedFactId)}");
+            builder.AppendLine($"  {caller} -.->|{(row.RuleId == RuleIds.CSharpSyntaxCallGraph ? "syntax candidate" : "calls")}| {callee}[\"{EscapeLabel(row.CalleeSymbol)}\"]");
         }
 
         foreach (var row in document.Relationships.Take(500))

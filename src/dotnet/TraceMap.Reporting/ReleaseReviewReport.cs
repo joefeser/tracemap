@@ -268,11 +268,33 @@ public static class ReleaseReviewReporter
         RuleIds.DatabasePostgresPermissionGap,
         RuleIds.DatabasePostgresSchemaMigration,
         RuleIds.DatabasePostgresSchemaMigrationGap,
+        RuleIds.DatabaseSqlPermissionStatement,
+        RuleIds.DatabaseSqlPermissionGap,
+        RuleIds.DatabaseSqlSchemaMigration,
+        RuleIds.DatabaseSqlSchemaMigrationGap,
         RuleIds.DatabaseFrameworkMigrationDeclaration,
         RuleIds.DatabaseFrameworkMigrationOperation,
         RuleIds.DatabaseFrameworkMigrationGap,
+        RuleIds.DatabaseFrameworkMigrationContextLink,
+        RuleIds.DatabaseEfCoreProviderConfig,
+        RuleIds.DatabaseFrameworkMigrationProviderScope,
         RuleIds.DatabaseSqlProjectRefactorIntent,
-        RuleIds.DatabaseSqlProjectRefactorIntentGap
+        RuleIds.DatabaseSqlProjectRefactorIntentGap,
+        RuleIds.DatabaseSqlOwnership,
+        RuleIds.DatabaseSqlOwnershipGap,
+        RuleIds.DatabaseSqlProviderAttribution,
+        RuleIds.TypeScriptDeclarativeDbSettings,
+        RuleIds.TypeScriptDatabaseSqlResource,
+        RuleIds.TypeScriptDeclarativeDbSettingsGap,
+        RuleIds.PythonDeclarativeDbSettings,
+        RuleIds.PythonDatabaseSqlResource,
+        RuleIds.PythonDeclarativeDbSettingsGap,
+        RuleIds.JvmDeclarativeDbSettings,
+        RuleIds.JvmDatabaseSqlResource,
+        RuleIds.JvmDeclarativeDbSettingsGap,
+        RuleIds.SwiftDeclarativeDbSettings,
+        RuleIds.SwiftDatabaseSqlResource,
+        RuleIds.SwiftDeclarativeDbSettingsGap
     };
 
     private static readonly HashSet<string> SqlSchemaMigrationMetadataKeys = new(StringComparer.Ordinal)
@@ -305,7 +327,10 @@ public static class ReleaseReviewReporter
         "referencedTableName",
         "referencedColumnNames",
         "statementOrdinal",
-        "coverageLabel"
+        "coverageLabel",
+        "engineFamily",
+        "engineEvidence",
+        "dialectMarkers"
     };
 
     private static readonly HashSet<string> SqlProjectRefactorMetadataKeys = new(StringComparer.Ordinal)
@@ -344,7 +369,16 @@ public static class ReleaseReviewReporter
         "principalTableName",
         "columnNames",
         "principalColumnNames",
-        "coverageLabel"
+        "coverageLabel",
+        "resolutionStatus",
+        "reason",
+        "configurationKind",
+        "configurationSurface",
+        "configuredProviders",
+        "designTimeDivergence",
+        "conditionallyCompiled",
+        "runtimeUseProven",
+        "packageHintStatus"
     };
 
     private static readonly HashSet<string> ValidScopes = new(StringComparer.Ordinal)
@@ -1034,11 +1068,25 @@ public static class ReleaseReviewReporter
                 }
             }
             foreach (var fact in input.Result.Facts
-                .Where(fact => fact.RuleId == RuleIds.DatabaseFrameworkMigrationGap)
+                .Where(fact => fact.RuleId is RuleIds.DatabaseFrameworkMigrationGap
+                    or RuleIds.DatabaseFrameworkMigrationContextLink
+                    or RuleIds.DatabaseEfCoreProviderConfig
+                    or RuleIds.DatabaseFrameworkMigrationProviderScope)
+                .Where(fact => fact.FactType == FactTypes.AnalysisGap)
                 .OrderBy(fact => fact.Evidence.FilePath, StringComparer.Ordinal)
                 .ThenBy(fact => fact.Evidence.StartLine)
                 .ThenBy(fact => fact.FactId, StringComparer.Ordinal))
             {
+                if (fact.RuleId != RuleIds.DatabaseFrameworkMigrationGap
+                    && !HasCompatibleEfCoreLinkageProvenance(input.Result.Manifest, fact))
+                {
+                    gaps.Add(SqlEvidenceGap(
+                        input.SourceLabel,
+                        "FrameworkMigrationEvidenceProvenanceUnavailable",
+                        "An EF Core migration-context/provider fact lacks compatible commit/extractor provenance and was not projected.",
+                        SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha)));
+                    continue;
+                }
                 var gapKind = fact.Properties.GetValueOrDefault("gapKind") ?? "FrameworkMigrationCoverageGap";
                 gaps.Add(SqlEvidenceGap(
                     input.SourceLabel,
@@ -1047,7 +1095,82 @@ public static class ReleaseReviewReporter
                     SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha)));
             }
             foreach (var fact in input.Result.Facts
-                .Where(fact => fact.RuleId == RuleIds.DatabasePostgresSchemaMigration && fact.Evidence is not null)
+                .Where(fact => fact.FactType == FactTypes.FrameworkMigrationProviderScopeResolved)
+                .OrderBy(fact => fact.Evidence.FilePath, StringComparer.Ordinal)
+                .ThenBy(fact => fact.Evidence.StartLine)
+                .ThenBy(fact => fact.FactId, StringComparer.Ordinal))
+            {
+                if (!HasCompatibleEfCoreLinkageProvenance(input.Result.Manifest, fact))
+                {
+                    gaps.Add(SqlEvidenceGap(
+                        input.SourceLabel,
+                        "FrameworkMigrationEvidenceProvenanceUnavailable",
+                        "An EF Core migration provider-scope fact lacks compatible commit/extractor provenance and was not projected.",
+                        SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha)));
+                    continue;
+                }
+                findings.Add(SqlEvidenceFinding(
+                    input.SourceLabel,
+                    "framework-migration-provider-scope",
+                    fact.Properties.GetValueOrDefault("providerScope") ?? "unknown",
+                    fact.Properties.GetValueOrDefault("resolutionStatus") == "resolved"
+                        ? ReleaseReviewClassifications.NoActionableEvidence
+                        : ReleaseReviewClassifications.ReviewRecommended,
+                    SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha),
+                    fact.Properties
+                        .Where(pair => FrameworkMigrationMetadataKeys.Contains(pair.Key))
+                        .Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value))
+                        .Append(Pair("factType", fact.FactType))));
+            }
+            foreach (var fact in input.Result.Facts
+                .Where(fact => DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(fact.RuleId))
+                .OrderBy(fact => fact.Evidence.FilePath, StringComparer.Ordinal)
+                .ThenBy(fact => fact.Evidence.StartLine)
+                .ThenBy(fact => fact.FactId, StringComparer.Ordinal))
+            {
+                if (!DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(input.Result.Manifest, fact))
+                {
+                    gaps.Add(SqlEvidenceGap(
+                        input.SourceLabel,
+                        "DeclarativeDatabaseSettingsProvenanceUnavailable",
+                        "A declarative database setting or standalone SQL resource fact lacks compatible commit/extractor/producer provenance and was not projected.",
+                        DeclarativeDatabaseSettingsContract.CreateSanitizedRejectedEvidence(fact, fact.CommitSha)));
+                    continue;
+                }
+
+                if (fact.FactType == FactTypes.DatabaseSettingDeclared)
+                {
+                    findings.Add(SqlEvidenceFinding(
+                        input.SourceLabel,
+                        "declarative-database-setting",
+                        DeclarativeDatabaseSettingsContract.SafeSettingDisplayName(fact),
+                        ReleaseReviewClassifications.NoActionableEvidence,
+                        SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha),
+                        DeclarativeDatabaseSettingsContract.ProjectSafeMetadata(fact)
+                            .Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value))
+                            .Append(Pair("factType", fact.FactType))));
+                }
+                else if (fact.FactType == FactTypes.SqlResourceDeclared)
+                {
+                    var isCleanOwned = fact.Properties.GetValueOrDefault("ownershipStatus") == "owned"
+                        && fact.Properties.GetValueOrDefault("lowerLayerDisagreement") == "false"
+                        && fact.Properties.GetValueOrDefault("resolvedProviderFamily") != "unknown";
+                    findings.Add(SqlEvidenceFinding(
+                        input.SourceLabel,
+                        "standalone-sql-resource",
+                        DeclarativeDatabaseSettingsContract.SafeSqlResourceDisplayName(fact),
+                        isCleanOwned
+                            ? ReleaseReviewClassifications.NoActionableEvidence
+                            : ReleaseReviewClassifications.ReviewRecommended,
+                        SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha),
+                        DeclarativeDatabaseSettingsContract.ProjectSafeMetadata(fact)
+                            .Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value))
+                            .Append(Pair("factType", fact.FactType))));
+                }
+            }
+            foreach (var fact in input.Result.Facts
+                .Where(fact => (fact.RuleId is RuleIds.DatabasePostgresSchemaMigration or RuleIds.DatabaseSqlSchemaMigration)
+                    && fact.Evidence is not null)
                 .OrderBy(fact => fact.Evidence.FilePath, StringComparer.Ordinal)
                 .ThenBy(fact => fact.Evidence.StartLine)
                 .ThenBy(fact => fact.FactId, StringComparer.Ordinal))
@@ -1081,7 +1204,7 @@ public static class ReleaseReviewReporter
                 findings.Add(SqlEvidenceFinding(input.SourceLabel, "protected-step", protectedStep.Classification, ReleaseReviewClassifications.ReviewRecommended, protectedStep.Evidence,
                     [Pair("categories", string.Join(',', protectedStep.Categories)), Pair("ownerHandling", protectedStep.OwnerHandling)]));
             }
-            foreach (var gap in packet.Gaps)
+            foreach (var gap in packet.Gaps.Where(gap => gap.Code != "DeclarativeDatabaseSettingsProvenanceUnavailable"))
                 gaps.Add(SqlEvidenceGap(input.SourceLabel, gap.Code, $"Upstream SQL {gap.Category} evidence recorded a bounded static-analysis gap.", gap.Evidence));
             foreach (var question in packet.OwnerQuestions)
                 gaps.Add(SqlEvidenceGap(input.SourceLabel, "OwnerQuestion", question.Question, question.Evidence));
@@ -1712,6 +1835,9 @@ public static class ReleaseReviewReporter
                 where facts.rule_id like 'database.sql.%'
                    or facts.rule_id like 'database.postgres.%'
                    or facts.rule_id like 'database.framework-migration.%'
+                   or facts.rule_id like 'database.efcore.%'
+                   or facts.rule_id like '%.database.declarative-settings.%'
+                   or facts.rule_id like '%.database.sql-resource.%'
                    or facts.rule_id = @sql_project_refactor_rule
                    or facts.rule_id = @sql_project_refactor_gap_rule
                    or (@include_model_mappings = 1 and facts.rule_id = @ef_rule)
@@ -1732,6 +1858,9 @@ public static class ReleaseReviewReporter
                 where facts.rule_id like 'database.sql.%'
                    or facts.rule_id like 'database.postgres.%'
                    or facts.rule_id like 'database.framework-migration.%'
+                   or facts.rule_id like 'database.efcore.%'
+                   or facts.rule_id like '%.database.declarative-settings.%'
+                   or facts.rule_id like '%.database.sql-resource.%'
                    or facts.rule_id = @sql_project_refactor_rule
                    or facts.rule_id = @sql_project_refactor_gap_rule
                    or (@include_model_mappings = 1 and facts.rule_id = @ef_rule)
@@ -1856,8 +1985,8 @@ public static class ReleaseReviewReporter
         await connection.OpenAsync(cancellationToken);
         await using var countCommand = connection.CreateCommand();
         countCommand.CommandText = indexKind == "combined"
-            ? "select count(*) from combined_facts f join index_sources s on s.source_index_id = f.source_index_id where f.rule_id in ($declaration, $operation, $gap) and ($source is null or s.label = $source);"
-            : "select count(*) from facts where rule_id in ($declaration, $operation, $gap);";
+            ? "select count(*) from combined_facts f join index_sources s on s.source_index_id = f.source_index_id where f.rule_id in ($declaration, $operation, $gap, $contextLink, $providerConfig, $providerScope) and ($source is null or s.label = $source);"
+            : "select count(*) from facts where rule_id in ($declaration, $operation, $gap, $contextLink, $providerConfig, $providerScope);";
         AddFrameworkMigrationRuleParameters(countCommand);
         if (indexKind == "combined")
             countCommand.Parameters.AddWithValue("$source", (object?)sourceLabel ?? DBNull.Value);
@@ -1866,8 +1995,8 @@ public static class ReleaseReviewReporter
         var ids = new List<string>();
         await using var idCommand = connection.CreateCommand();
         idCommand.CommandText = indexKind == "combined"
-            ? "select f.combined_fact_id from combined_facts f join index_sources s on s.source_index_id = f.source_index_id where f.rule_id in ($declaration, $operation, $gap) and ($source is null or s.label = $source) order by f.combined_fact_id limit 12;"
-            : "select fact_id from facts where rule_id in ($declaration, $operation, $gap) order by fact_id limit 12;";
+            ? "select f.combined_fact_id from combined_facts f join index_sources s on s.source_index_id = f.source_index_id where f.rule_id in ($declaration, $operation, $gap, $contextLink, $providerConfig, $providerScope) and ($source is null or s.label = $source) order by f.combined_fact_id limit 12;"
+            : "select fact_id from facts where rule_id in ($declaration, $operation, $gap, $contextLink, $providerConfig, $providerScope) order by fact_id limit 12;";
         AddFrameworkMigrationRuleParameters(idCommand);
         if (indexKind == "combined")
             idCommand.Parameters.AddWithValue("$source", (object?)sourceLabel ?? DBNull.Value);
@@ -1879,7 +2008,7 @@ public static class ReleaseReviewReporter
         if (indexKind == "combined")
         {
             await using var sourceCommand = connection.CreateCommand();
-            sourceCommand.CommandText = "select distinct f.source_index_id from combined_facts f join index_sources s on s.source_index_id = f.source_index_id where f.rule_id in ($declaration, $operation, $gap) and ($source is null or s.label = $source) order by f.source_index_id;";
+            sourceCommand.CommandText = "select distinct f.source_index_id from combined_facts f join index_sources s on s.source_index_id = f.source_index_id where f.rule_id in ($declaration, $operation, $gap, $contextLink, $providerConfig, $providerScope) and ($source is null or s.label = $source) order by f.source_index_id;";
             AddFrameworkMigrationRuleParameters(sourceCommand);
             sourceCommand.Parameters.AddWithValue("$source", (object?)sourceLabel ?? DBNull.Value);
             await using var sourceReader = await sourceCommand.ExecuteReaderAsync(cancellationToken);
@@ -1894,11 +2023,36 @@ public static class ReleaseReviewReporter
         return new FrameworkMigrationEvidencePresence(count, ids, sourceIds);
     }
 
+    private static bool HasCompatibleEfCoreLinkageProvenance(ScanManifest manifest, CodeFact fact) =>
+        fact.Evidence is not null
+        && !string.IsNullOrWhiteSpace(manifest.CommitSha)
+        && !string.IsNullOrWhiteSpace(fact.CommitSha)
+        && !fact.CommitSha.Equals("unknown", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(manifest.CommitSha, fact.CommitSha, StringComparison.OrdinalIgnoreCase)
+        && !string.IsNullOrWhiteSpace(fact.Evidence.FilePath)
+        && fact.Evidence.StartLine > 0
+        && fact.Evidence.EndLine >= fact.Evidence.StartLine
+        && fact.RuleId switch
+        {
+            RuleIds.DatabaseFrameworkMigrationProviderScope =>
+                fact.Evidence.ExtractorId == nameof(EfCoreMigrationContextLinkExtractor)
+                && fact.Evidence.ExtractorVersion == ScannerVersions.EfCoreMigrationContextLinkExtractor,
+            RuleIds.DatabaseFrameworkMigrationContextLink or RuleIds.DatabaseEfCoreProviderConfig =>
+                (fact.Evidence.ExtractorId == "FrameworkMigrationEvidenceExtractor"
+                    && fact.Evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationEvidenceExtractor)
+                || (fact.Evidence.ExtractorId == "FrameworkMigrationSyntaxFallbackExtractor"
+                    && fact.Evidence.ExtractorVersion == ScannerVersions.FrameworkMigrationSyntaxFallbackExtractor),
+            _ => false
+        };
+
     private static void AddFrameworkMigrationRuleParameters(SqliteCommand command)
     {
         command.Parameters.AddWithValue("$declaration", RuleIds.DatabaseFrameworkMigrationDeclaration);
         command.Parameters.AddWithValue("$operation", RuleIds.DatabaseFrameworkMigrationOperation);
         command.Parameters.AddWithValue("$gap", RuleIds.DatabaseFrameworkMigrationGap);
+        command.Parameters.AddWithValue("$contextLink", RuleIds.DatabaseFrameworkMigrationContextLink);
+        command.Parameters.AddWithValue("$providerConfig", RuleIds.DatabaseEfCoreProviderConfig);
+        command.Parameters.AddWithValue("$providerScope", RuleIds.DatabaseFrameworkMigrationProviderScope);
     }
 
     private static async Task<ReleaseIndexInfo> ReadIndexInfoAsync(string path, string side, CancellationToken cancellationToken)

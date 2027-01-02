@@ -1,0 +1,55 @@
+name: HTTP report provenance
+on:
+  pull_request:
+    paths:
+      - 'scripts/verify-http-report-provenance.py'
+      - 'scripts/validation/test_http_report_provenance.py'
+      - 'global.json'
+      - 'src/dotnet/Directory.Build.props'
+      - 'src/dotnet/TraceMap.sln'
+      - 'src/dotnet/TraceMap.Core/ScanEngine.cs'
+      - 'src/dotnet/TraceMap.Core/*Http*'
+      - 'src/dotnet/TraceMap.Reporting/GroupedCompiledPath*'
+      - 'src/dotnet/TraceMap.Reporting/CanonicalJsonDigest.cs'
+      - 'src/dotnet/TraceMap.Reporting/CombinedDependencyPaths*'
+      - 'src/dotnet/TraceMap.Cli/Program.cs'
+      - 'src/dotnet/TraceMap.Cli/WorkspaceCommand*'
+      - 'src/dotnet/tests/TraceMap.Tests/HttpReportProvenanceInteropTests.cs'
+      - '.github/workflows/http-report-provenance.yml'
+  push:
+    branches: [dev, main]
+    paths: ['scripts/verify-http-report-provenance.py', 'scripts/validation/test_http_report_provenance.py', 'src/dotnet/**', '.github/workflows/http-report-provenance.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: http-report-provenance-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  synthetic:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/dotnet/**/*.csproj', 'src/dotnet/**/*.vbproj', 'src/dotnet/**/Directory.*.props', 'samples/**/*.csproj', 'samples/**/*.vbproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+      - name: Synthetic byte-identity and rejection matrix
+        run: python scripts/validation/test_http_report_provenance.py
+      - name: Native CLI receipt and grouped handoff interoperability
+        env:
+          TRACEMAP_PROVENANCE_PYTHON: python
+        run: dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj -c Debug -warnaserror --filter FullyQualifiedName~HttpReportProvenanceInteropTests

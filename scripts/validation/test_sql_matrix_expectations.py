@@ -24,7 +24,12 @@ class SqlOracleGuards(unittest.TestCase):
         self.assertIsNotNone(setup)
         self.assertIn('            '+sdk['version']+'\n',setup.group())
         self.assertIn('working-directory: samples/sql-database-matrix\n        run: dotnet --version',dotnet_job)
-        self.assertIn('dotnet test src/dotnet/TraceMap.sln --no-build',dotnet_job)
+        self.assertIn('            10.0.x\n',setup.group())
+        # The runner owns --no-build. A direct solution test mixes SDKs in one host.
+        self.assertRegex(dotnet_job, r'(?m)^          dotnet build src/dotnet/TraceMap\.sln\n'
+                                     r'          python3 scripts/run_dotnet_sdk_groups\.py '
+                                     r'--filter "\$LANE_FILTER" --results-directory "\$TRX_DIR"$')
+        self.assertNotRegex(dotnet_job,r'(?m)^\s*dotnet test\b')
         self.assertLess(dotnet_job.index('run: dotnet --version'),dotnet_job.index('dotnet build'))
 
     def test_optimized_validation_refuses_before_scanning(self):
@@ -72,15 +77,21 @@ class SqlOracleGuards(unittest.TestCase):
         with self.assertRaises(AssertionError):assert_compiled_cases([fact,fact],self.cases)
     def test_workflow_covers_producers_consumers(self):
         text=(ROOT/'.github/workflows/sql-database-compatibility.yml').read_text()
-        for path in ['src/dotnet/**','samples/sql-database-matrix/**','scripts/diagnostics/SqlReferenceMatrix/**','scripts/validation/*sql*','scripts/validate-adapter-artifacts.py','scripts/test_validate_adapter_artifacts.py','rules/**','prompts/plan-backend-api-extraction.md']:
-            self.assertEqual(2,text.count("'"+path+"'"))
+        push_section=text.split('  push:\n',1)[1].split('  pull_request:\n',1)[0]
+        pr_section=text.split('  pull_request:\n',1)[1].split('  workflow_dispatch:',1)[0]
+        self.assertIn("'src/dotnet/**'",push_section)
+        for path in ['samples/sql-database-matrix/**','scripts/diagnostics/SqlReferenceMatrix/**','scripts/validation/*sql*','scripts/validate-adapter-artifacts.py','scripts/test_validate_adapter_artifacts.py','rules/**','prompts/plan-backend-api-extraction.md']:
+            self.assertEqual(2,text.count("'"+path+"'"),path)
+        for path in ['src/dotnet/Directory.Build.props','src/dotnet/TraceMap.Core/ScanEngine.cs','src/dotnet/TraceMap.Core/CompilationInputSet.cs','src/dotnet/TraceMap.Core/*Sql*','src/dotnet/TraceMap.Core/*Database*','src/dotnet/TraceMap.Core/CSharpSemanticExtractor.cs','src/dotnet/TraceMap.Core/VisualBasic*','src/dotnet/TraceMap.Core/*WebForms*','src/dotnet/TraceMap.Cli/Program.cs','src/dotnet/TraceMap.Reporting/*Sql*','src/dotnet/TraceMap.Reporting/GroupedCompiledPath*','src/dotnet/TraceMap.Reporting/MarkdownReportWriter.cs']:
+            self.assertIn("'"+path+"'",pr_section)
+        self.assertIn("group: sql-database-compatibility-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",text)
         self.assertIn('windows-latest',text)
         self.assertIn('test_sql_matrix_expectations.py',text)
-        self.assertIn('branches: [dev, main, codex/sql-database-matrix-864]',text)
+        self.assertIn('branches: [dev, main]',text)
         self.assertIn('FullyQualifiedName~MarkdownReportWriterTests',text)
         self.assertIn('FullyQualifiedName~SqlReviewRegressionTests',text)
         actions=re.findall(r'uses: (actions/[^@\s]+)@([^\s]+)',text)
-        self.assertEqual(3,len(actions))
+        self.assertGreaterEqual(len(actions),3)
         for name,sha in actions:
             self.assertRegex(sha,r'^[a-f0-9]{40}$',name)
 

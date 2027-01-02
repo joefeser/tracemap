@@ -33,9 +33,9 @@ internal sealed class CompiledAttachmentCombineContracts
             if (parentIndex.Equals(childIndex, StringComparison.OrdinalIgnoreCase) || !inputs.Contains(parentIndex)
                 || !inputs.Contains(childIndex) || !usedChildren.Add(childIndex)) throw Fail("INPUT_SET_INVALID");
             var pi = await Pin(parentIndex, options.MaxAttachmentIndexBytes);
-            var pm = await Pin(item.ParentManifestPath, 4_194_304);
+            var pm = await Pin(item.ParentManifestPath, ScanManifest.MaxReviewBytes);
             var ci = await Pin(childIndex, options.MaxAttachmentIndexBytes);
-            var cm = await Pin(item.AttachmentManifestPath, 4_194_304);
+            var cm = await Pin(item.AttachmentManifestPath, ScanManifest.MaxReviewBytes);
             var (parent, parentEmbedded) = await ReadManifest(pm, pi, token);
             var (child, childEmbedded) = await ReadManifest(cm, ci, token);
             CompiledAttachmentProducer.ValidateContext(child);
@@ -125,9 +125,10 @@ internal sealed class CompiledAttachmentCombineContracts
         { DataSource = ImmutableUri(index.Path), Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
         await connection.OpenAsync(token);
         await using var command = connection.CreateCommand();
-        command.CommandText = "select case when count(*) = 1 and max(length(cast(manifest_json as blob))) <= 4194304 then 1 else 0 end from scan_manifest;";
+        command.CommandText = "select case when count(*) = 1 and max(length(cast(manifest_json as blob))) <= $maxManifestBytes then 1 else 0 end from scan_manifest;";
+        command.Parameters.AddWithValue("$maxManifestBytes", ScanManifest.MaxReviewBytes);
         if (Convert.ToInt64(await command.ExecuteScalarAsync(token)) != 1) throw Fail("INDEX_MANIFEST_LIMIT_OR_CARDINALITY");
-        command.CommandText = "select case when length(cast(manifest_json as blob)) <= 4194304 then manifest_json else null end from scan_manifest;";
+        command.CommandText = "select case when length(cast(manifest_json as blob)) <= $maxManifestBytes then manifest_json else null end from scan_manifest;";
         await using var reader = await command.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token) || reader.IsDBNull(0)) throw Fail("INDEX_MANIFEST_UNAVAILABLE");
         var embeddedJson = reader.GetString(0);

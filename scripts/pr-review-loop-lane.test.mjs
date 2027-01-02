@@ -24,52 +24,51 @@ const qodo = blockAfter(/^    qodo:\s*$/m, 6)
 const codex = blockAfter(/^    codex:\s*$/m, 6)
 const claudeLocal = blockAfter(/^    claude-local:\s*$/m, 6)
 const localReviewFallback = blockAfter(/^  localReviewFallback:\s*$/m, 4)
+const reviewFreshnessPolicy = blockAfter(/^  reviewFreshnessPolicy:\s*$/m, 4)
 
-function boundedCurrentHeadRecoveryEligible({ codexCurrent, bazCurrent, qodoRequestCountZero }) {
+function boundedCurrentHeadRecoveryEligible({ codexCurrent, qodoRequestCountZero }) {
   return /minimumReturned:\s*1\b/.test(quorum)
     && /preferAllReturned:\s*false\b/.test(quorum)
     && /requirement:\s*disabled\b/.test(qodo)
     && /waitUntilReturnedBeforeProcessing:\s*false\b/.test(qodo)
     && /requestRetryCeiling:\s*0\b/.test(qodo)
-    && /authority:\s*trusted_exact_head\b/.test(baz)
-    && /- trustedCodeReview\b/.test(baz)
-    && /maxFixCycles:\s*2\b/.test(baz)
+    && /authority:\s*advisory_only\b/.test(baz)
+    && !/- trustedCodeReview\b/.test(baz)
     && /requirement:\s*required\b/.test(codex)
     && /waitUntilReturnedBeforeProcessing:\s*true\b/.test(codex)
-    && codexCurrent && bazCurrent && qodoRequestCountZero
+    && codexCurrent && qodoRequestCountZero
 }
 
-test('TraceMap admits stable ACK v0.5.2 through v0.5.x with required review capabilities', () => {
+test('TraceMap admits stable ACK v0.5.2 through v0.5.x with Codex required and Baz advisory', () => {
   assert.match(lane, /requiredVersion:\s*">=0\.5\.2 <0\.6\.0"/)
   assert.match(runbook, /ACK `>=0\.5\.2 <0\.6\.0`/)
   assert.match(runbook, /v0\.5\.6/)
   assert.match(runbook, /d8a78c7e4a1c7157e64f8bfdb19946e1e18dec28/)
   assert.doesNotMatch(runbook, /v0\.5\.[01]\b/)
-  assert.match(lane, /- trustedHostedReviewerQuorum/)
   assert.match(runbook, /Qodo is disabled: do not request or await it/)
+  assert.match(runbook, /Baz is advisory only/)
   assert.match(lane, /- reviewQuorum/)
   assert.match(lane, /- requiredReviewerBatching/)
   assert.equal(boundedCurrentHeadRecoveryEligible({
     codexCurrent: true,
-    bazCurrent: true,
     qodoRequestCountZero: true,
   }), true)
 })
 
-test('stale Codex or stale Baz cannot satisfy the consumer lane contract', () => {
+test('freshness cycle limits match the documented scoped contract', () => {
+  assert.match(baz, /authority:\s*advisory_only\b/)
+  assert.doesNotMatch(baz, /localReviewFallback:/)
+  assert.match(reviewFreshnessPolicy, /^    maxFreshReviewFixCycles: 6\s*$/m)
+  assert.match(runbook, /Codex freshness recovery allows at most six fix cycles/)
+})
+
+test('stale Codex or non-zero Qodo requests cannot satisfy the consumer lane contract', () => {
   assert.equal(boundedCurrentHeadRecoveryEligible({
     codexCurrent: false,
-    bazCurrent: true,
     qodoRequestCountZero: true,
   }), false)
   assert.equal(boundedCurrentHeadRecoveryEligible({
     codexCurrent: true,
-    bazCurrent: false,
-    qodoRequestCountZero: true,
-  }), false)
-  assert.equal(boundedCurrentHeadRecoveryEligible({
-    codexCurrent: true,
-    bazCurrent: true,
     qodoRequestCountZero: false,
   }), false)
 })
@@ -80,4 +79,21 @@ test('TraceMap disables Claude and its automatic fallback together', () => {
   assert.match(localReviewFallback, /reviewer:\s*claude-local\b/)
   assert.match(localReviewFallback, /enabled:\s*false\b/)
   assert.match(runbook, /Direct Claude and its automatic local fallback are disabled/)
+})
+
+test('WITS publication opt-in retains owner and CI gates', () => {
+  const policy = JSON.parse(readFileSync(new URL('../.agent-control/lanes/wits-publication-review.json', import.meta.url), 'utf8'))
+  assert.deepEqual(policy, {
+    version: 1,
+    repository: 'joefeser/tracemap',
+    publisher: 'wits-shopout-publisher[bot]',
+    requireVerifiedWitsPublication: true,
+    replaceReviewer: 'baz',
+    requiredReviewer: 'codex',
+    requireCleanExactHeadReview: true,
+    requireGreenChecks: true,
+    requireGitHubApproval: true,
+    requireOwnerPasskeyMerge: true,
+  })
+  assert.match(baz, /authority:\s*advisory_only\b/)
 })

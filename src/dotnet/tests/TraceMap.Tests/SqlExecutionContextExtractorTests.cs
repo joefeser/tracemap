@@ -9,7 +9,7 @@ namespace TraceMap.Tests;
 public sealed class SqlExecutionContextExtractorTests
 {
     [Fact]
-    public void Extract_classifies_postgresql_steps_and_emits_missing_context_gaps()
+    public void Extract_classifies_postgresql_mechanisms_and_leaves_portable_shapes_engine_unknown()
     {
         using var temp = new TempDirectory();
         var sql = """
@@ -42,8 +42,13 @@ public sealed class SqlExecutionContextExtractorTests
             contexts.Select(fact => fact.Properties["stepKind"]).ToArray());
         Assert.Contains(facts, fact => IsGap(fact, "missing-context-evidence"));
         Assert.Contains(facts, fact => IsGap(fact, "unknown-sql-step"));
-        Assert.All(contexts.Take(11), fact => Assert.Equal("postgresql", fact.Properties["engineFamily"]));
-        Assert.Equal("unknown", contexts[^1].Properties["engineFamily"]);
+        // PostgreSQL-mechanism syntax is recorded as an inference. It never becomes a
+        // declaration, and the portable validation query and DROP TABLE that follow it
+        // prove no engine at all.
+        Assert.All(contexts.Take(9), fact => Assert.Equal("postgresql", fact.Properties["engineFamily"]));
+        Assert.All(contexts.Take(9), fact => Assert.Equal("inferred-distinctive-syntax", fact.Properties["engineEvidence"]));
+        Assert.All(contexts.Skip(9), fact => Assert.Equal("unknown", fact.Properties["engineFamily"]));
+        Assert.All(contexts.Skip(10), fact => Assert.Equal("unknown", fact.Properties["engineEvidence"]));
         Assert.DoesNotContain(facts.SelectMany(fact => fact.Properties.Values), value => value.Contains("sentinel.invalid", StringComparison.Ordinal));
         Assert.DoesNotContain(facts.SelectMany(fact => fact.Properties.Values), value => value.Contains("DELETE FROM", StringComparison.Ordinal));
     }

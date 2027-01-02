@@ -11,6 +11,133 @@ namespace TraceMap.Cli;
 
 public static class Program
 {
+
+    internal const long MaxCiHintsBytes = 1_048_576;
+
+    /// ci-hints.v1: { "packWorkflows": [ { "uses": "<owner>/<repo>/.github/workflows/<file>", "configuration": "<pack configuration>" }, ... ] }.
+    /// The optional 'configuration' field (0.4.10+) asserts the configuration the shared workflow
+    /// packs at — operator knowledge the scanned tree cannot carry (the shared workflow lives in
+    /// another repo); it releases configuration-conditioned identity branches for hinted repos.
+    /// A malformed or misspelled hints file fails the command instead of silently disabling hints
+    /// (a typo would otherwise be indistinguishable from "this estate has no hinted workflows").
+    internal sealed record CiHintEntry(string Uses, string? Configuration);
+
+    internal static IReadOnlyList<CiHintEntry> ReadCiHints(string path)
+    {
+        if (!File.Exists(path)) throw new ArgumentException($"--ci-hints file not found: {path}");
+        if (new FileInfo(path).Length > MaxCiHintsBytes)
+            throw new ArgumentException($"--ci-hints file exceeds {MaxCiHintsBytes} bytes: {path}");
+        System.Text.Json.JsonDocument doc;
+        // Strict UTF-8 like the workflow reader: replacement-decoded bytes would pass validation and
+        // then never match a real uses: value — a publication assertion silently dropped (review).
+        string hintsText;
+        try { hintsText = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(File.ReadAllBytes(path)); }
+        catch (System.Text.DecoderFallbackException ex) { throw new ArgumentException($"--ci-hints file is not valid UTF-8: {ex.Message}"); }
+        // A leading UTF-8 BOM is legal (PowerShell writes one by default): strict decoding keeps
+        // U+FEFF and JsonDocument rejects it — strip exactly one, never more (review: BOM regression).
+        if (hintsText.Length > 0 && hintsText[0] == '\uFEFF') hintsText = hintsText[1..];
+        try { doc = System.Text.Json.JsonDocument.Parse(hintsText); }
+        catch (System.Text.Json.JsonException ex) { throw new ArgumentException($"--ci-hints file is not valid JSON: {ex.Message}"); }
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+                throw new ArgumentException("--ci-hints file must be a ci-hints.v1 object with a packWorkflows array.");
+            // JsonDocument keeps duplicate property names and TryGetProperty picks one — a duplicated
+            // "packWorkflows" could silently select the last (empty) list and disable hints while the
+            // command exits 0. Duplicates at the root or in an entry are a typed refusal (review).
+            var seenRoot = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in doc.RootElement.EnumerateObject())
+                if (!seenRoot.Add(property.Name))
+                    throw new ArgumentException($"--ci-hints file has a duplicate property '{property.Name}' — each property may occur once.");
+            if (!doc.RootElement.TryGetProperty("packWorkflows", out var packWorkflows))
+                throw new ArgumentException("--ci-hints file must be a ci-hints.v1 object; the packWorkflows property is MISSING.");
+            if (packWorkflows.ValueKind != System.Text.Json.JsonValueKind.Array)
+            {
+                if (packWorkflows.ValueKind == System.Text.Json.JsonValueKind.Object)
+                    throw new ArgumentException("--ci-hints packWorkflows must be an ARRAY; found a single object — the PowerShell single-element collapse. Rebuild the file with the runbook census block.");
+                throw new ArgumentException($"--ci-hints packWorkflows must be an ARRAY; found {packWorkflows.ValueKind}.");
+            }
+            var hints = new List<CiHintEntry>();
+            var configurationByUses = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var entry in packWorkflows.EnumerateArray())
+            {
+                if (entry.ValueKind != System.Text.Json.JsonValueKind.Object)
+                    throw new ArgumentException("--ci-hints packWorkflows entries must be objects with a non-empty string 'uses'.");
+                var seenEntry = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var property in entry.EnumerateObject())
+                    if (!seenEntry.Add(property.Name))
+                        throw new ArgumentException($"--ci-hints packWorkflows entry has a duplicate property '{property.Name}' — each property may occur once.");
+                if (!entry.TryGetProperty("uses", out var uses)
+                    || uses.ValueKind != System.Text.Json.JsonValueKind.String
+                    || string.IsNullOrWhiteSpace(uses.GetString()))
+                    throw new ArgumentException("--ci-hints packWorkflows entries must be objects with a non-empty string 'uses'.");
+                var usesValue = uses.GetString()!.Trim();
+                // the optional pack configuration (2026-11-09): operator assertion of the execution
+                // shape the shared workflow runs at — the only channel for knowledge the scanned
+                // tree cannot carry (the shared workflow lives in another repo). Present + non-string
+                // or blank = typed refusal; two entries asserting DIFFERENT configurations for the
+                // same uses: is a contradiction, never a last-wins.
+                string? configuration = null;
+                if (entry.TryGetProperty("configuration", out var configurationElement))
+                {
+                    if (configurationElement.ValueKind != System.Text.Json.JsonValueKind.String
+                        || string.IsNullOrWhiteSpace(configurationElement.GetString()))
+                        throw new ArgumentException("--ci-hints packWorkflows entry 'configuration' must be a non-empty string (the pack configuration the shared workflow runs at, e.g. \"Release\").");
+                    configuration = configurationElement.GetString()!.Trim();
+                    if (configurationByUses.TryGetValue(usesValue, out var existing) && !existing.Equals(configuration, StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException($"--ci-hints packWorkflows has two entries for '{usesValue}' asserting different configurations ('{existing}' vs '{configuration}') — a contradiction; assert one configuration per workflow.");
+                    configurationByUses[usesValue] = configuration;
+                }
+                hints.Add(new CiHintEntry(usesValue, configuration));
+            }
+            return hints;
+        }
+    }
+
+    internal static string ComputeVersionsGeneratorSha256()
+    {
+        // Delegate to GeneratorBinaryIdentity so a generic dotnet host never substitutes for
+        // TraceMap binaries, and bind both TraceMap.Cli (command logic) and TraceMap.Core
+        // (ScannerVersions constants reflected by RunVersions).
+        var cliBytes = GeneratorBinaryIdentity.ReadBytes(typeof(Program).Assembly);
+        var coreBytes = GeneratorBinaryIdentity.ReadBytes(typeof(ScannerVersions).Assembly);
+        var cliSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(cliBytes)).ToLowerInvariant();
+        if (cliBytes.AsSpan().SequenceEqual(coreBytes))
+        {
+            return cliSha;
+        }
+
+        var coreSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(coreBytes)).ToLowerInvariant();
+        var combined = $"tracemap-versions-generator/v1\nTraceMap.Cli={cliSha}\nTraceMap.Core={coreSha}\n";
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(combined))).ToLowerInvariant();
+    }
+
+    internal static int RunVersions(TextWriter output)
+    {
+        // Stable extractor-version manifest (ordinal-sorted JSON). Consumers key scan caches on
+        // this set instead of binary identity, so reporting/export-only changes stop invalidating
+        // cached evidence. CONTRACT: any extractor behavior change MUST bump its ScannerVersions
+        // constant, or consumers will silently reuse stale evidence.
+        var fields = typeof(ScannerVersions).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Where(f => f.IsLiteral && f.FieldType == typeof(string))
+            .Select(f => (Name: f.Name, Value: (string)f.GetRawConstantValue()!))
+            .OrderBy(pair => pair.Name, StringComparer.Ordinal)
+            .ToList();
+        var setJson = "{\n" + string.Join(",\n", fields.Select(f => $"  \"{f.Name}\": \"{f.Value}\"")) + "\n}";
+        var generator = "tracemap-versions-manifest/1";
+        var setSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(setJson))).ToLowerInvariant();
+        var generatorSha256 = ComputeVersionsGeneratorSha256();
+        var sb = new StringBuilder().AppendLine("{");
+        for (var i = 0; i < fields.Count; i++)
+            sb.Append("  \"").Append(fields[i].Name).Append("\": \"").Append(fields[i].Value).AppendLine("\",");
+        sb.Append("  \"generator\": \"").Append(generator).AppendLine("\",");
+        sb.Append("  \"generatorSha256\": \"").Append(generatorSha256).AppendLine("\",");
+        sb.Append("  \"setSha256\": \"").Append(setSha256).AppendLine("\"");
+        sb.AppendLine("}");
+        output.Write(sb.ToString());
+        return 0;
+    }
+
     public static async Task<int> Main(string[] args)
     {
         return await TraceMapCommand.RunAsync(args, Console.Out, Console.Error);
@@ -34,10 +161,25 @@ public static class TraceMapCommand
         {
             await output.WriteLineAsync(command switch
             {
+                "sqlserver-schema" => SqlServerSchemaCommand.Help,
+                "sqlserver-ddl" => SqlServerDdlCommand.Help,
+                "sqlserver-result-schema" => SqlServerResultCommand.SchemaHelp,
+                "sqlserver-ddl-result" => SqlServerResultCommand.DdlHelp,
+                "sqlserver-ddl-table-result" => SqlServerResultCommand.DdlTableHelp,
+                "sqlserver-datatable-result" => SqlServerDataTableCommand.Help,
+                "sqlserver-dataset-result" => SqlServerDataSetCommand.Help,
+                "sqlserver-helper-result" => SqlServerHelperResultCommand.Help,
+                "sqlserver-internal-helper-result" => SqlServerInternalHelperResultCommand.Help,
+                "sqlserver-compiled-lifecycle" => SqlServerCompiledLifecycleCommand.Help,
+                "sqlserver-field-read" => SqlServerFieldReadCommand.Help,
                 "scan" => ScanHelp(),
                 "version" => VersionHelp(),
+                "versions" => "tracemap versions — prints the ScannerVersions extractor set as stable ordinal JSON (cache-key manifest; contract: extractor behavior changes bump their ScannerVersions constant)",
                 "validate-index" => "tracemap validate-index --index <path> --commit <sha> --facts <count>",
                 "local-review" => LocalReviewHelp(),
+                "workspace" => WorkspaceCommand.Help,
+                "sqlserver-definitions" => SqlServerLocalDefinitionsCommand.Help,
+                "sqlserver-source-binding" => SqlServerSourceBindingCommand.Help,
                 "webforms-review" => rest.FirstOrDefault() == "wizard" ? WebFormsWizardCommand.Help : WebFormsReviewPreflightCommand.Help,
                 "report" => ReportHelp(),
                 "database-design-review" => DatabaseDesignReviewHelp(),
@@ -69,7 +211,7 @@ public static class TraceMapCommand
                 "explorer" => ExplorerHelp(),
                 _ => RootHelp()
             });
-            return command is "scan" or "version" or "validate-index" or "local-review" or "webforms-review" or "report" or "database-design-review" or "webforms-modernization" or "reduce" or "flow" or "relate" or "export" or "endpoints" or "combine" or "paths" or "route-flow" or "property-flow" or "diff" or "snapshot-diff" or "impact" or "reverse-impact" or "reverse" or "release-review" or "access-review" or "portfolio" or "package-impact" or "package-decision" or "vault" or "docs-export" or "contract-diff" or "baseline" or "evidence-pack" or "explorer" ? 0 : 1;
+            return command is "sqlserver-source-binding" or "sqlserver-definitions" or "workspace" or "sqlserver-compiled-lifecycle" or "sqlserver-field-read" or "sqlserver-internal-helper-result" or "sqlserver-helper-result" or "sqlserver-dataset-result" or "sqlserver-datatable-result" or "sqlserver-ddl-table-result" or "sqlserver-ddl-result" or "sqlserver-result-schema" or "sqlserver-ddl" or "sqlserver-schema" or "scan" or "versions" or "version" or "validate-index" or "local-review" or "webforms-review" or "report" or "database-design-review" or "webforms-modernization" or "reduce" or "flow" or "relate" or "export" or "endpoints" or "combine" or "paths" or "route-flow" or "property-flow" or "diff" or "snapshot-diff" or "impact" or "reverse-impact" or "reverse" or "release-review" or "access-review" or "portfolio" or "package-impact" or "package-decision" or "vault" or "docs-export" or "contract-diff" or "baseline" or "evidence-pack" or "explorer" ? 0 : 1;
         }
 
         using var commandOperation = TraceMapDiagnostics.StartCommand(command);
@@ -77,10 +219,27 @@ public static class TraceMapCommand
         {
             var exitCode = command switch
             {
+                "sqlserver-schema" => SqlServerSchemaCommand.Run(rest, output),
+                "sqlserver-ddl" => SqlServerDdlCommand.Run(rest, output),
+                "sqlserver-result-schema" => SqlServerResultCommand.RunSchema(rest, output),
+                "sqlserver-ddl-result" => SqlServerResultCommand.RunDdl(rest, output),
+                "sqlserver-ddl-table-result" => SqlServerResultCommand.RunDdlTable(rest, output),
+                "sqlserver-datatable-result" => SqlServerDataTableCommand.Run(rest, output),
+                "sqlserver-dataset-result" => SqlServerDataSetCommand.Run(rest, output),
+                "sqlserver-helper-result" => SqlServerHelperResultCommand.Run(rest, output),
+                "sqlserver-internal-helper-result" => SqlServerInternalHelperResultCommand.Run(rest, output),
+                "sqlserver-compiled-lifecycle" => SqlServerCompiledLifecycleCommand.Run(rest, output),
+                "sqlserver-field-read" => SqlServerFieldReadCommand.Run(rest, output),
                 "scan" => await RunScanAsync(rest, output, error, cancellationToken),
+                "versions" => rest.Length == 0
+                    ? Program.RunVersions(output)
+                    : await RejectVersionsArguments(rest, error),
                 "version" => await RunVersionAsync(rest, output, error),
                 "validate-index" => await RunValidateIndexAsync(rest, output, error),
                 "local-review" => await LocalReviewCommand.RunAsync(rest, output, error, RunScanAsync, cancellationToken),
+                "workspace" => await WorkspaceCommand.RunAsync(rest, output, error, cancellationToken),
+                "sqlserver-definitions" => SqlServerLocalDefinitionsCommand.Run(rest, output, cancellationToken),
+                "sqlserver-source-binding" => await SqlServerSourceBindingCommand.RunAsync(rest, output, cancellationToken),
                 "webforms-review" => rest.FirstOrDefault() == "wizard"
                     ? await WebFormsWizardCommand.RunAsync(rest, Console.In, output, error, cancellationToken)
                     : rest.FirstOrDefault() == "start"
@@ -161,6 +320,14 @@ public static class TraceMapCommand
                 : $"error: {ex.Message} ({snapshotDetail})");
             return 1;
         }
+    }
+
+    private static async Task<int> RejectVersionsArguments(string[] args, TextWriter error)
+    {
+        // versions takes NO options — a misspelled flag must fail, never silently print the
+        // manifest (review: automation cannot detect typos otherwise; the version-command rule)
+        await error.WriteLineAsync($"error: unsupported versions option(s): {string.Join(", ", args)}.");
+        return 1;
     }
 
     private static async Task<int> RunVersionAsync(string[] args, TextWriter output, TextWriter error)
@@ -437,8 +604,24 @@ public static class TraceMapCommand
             WebFormsPublishedRootPath: values.GetValueOrDefault("--webforms-published-root"),
             WebFormsPublishSourceRelativeBase: values.GetValueOrDefault("--webforms-publish-source-base"))
         {
+            IlLifecycleRoots = values.GetMany("--il-lifecycle-root"),
+            IlOpaqueRootInitializers = values.HasFlag("--il-opaque-root-initializers"),
+            IlExternalTraceBoundary = values.HasFlag("--il-external-trace-boundary"),
+            IlCompiledScalarBoundary = values.HasFlag("--il-compiled-scalar-boundary"),
+            IlInfoMessageBoundary = values.HasFlag("--il-info-message-boundary"),
+            CompiledOnly = values.HasFlag("--compiled-only"),
+            WebFormsIisMount = values.GetMany("--webforms-iis-mount") switch
+            {
+                [] => null,
+                [var mapping] => WebFormsIisMount.Parse(mapping),
+                _ => throw new ArgumentException("Specify only one --webforms-iis-mount.")
+            },
             IndexDepsJson = values.HasFlag("--index-deps-json"),
             IndexCiProducers = values.HasFlag("--index-ci-producers"),
+            CiHintWorkflows = ReadCiHintsOption(values),
+            CiHintConfigurations = ReadCiHintsEntries(values)?.Where(entry => entry.Configuration is not null)
+                .GroupBy(entry => entry.Uses, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.First().Configuration!, StringComparer.Ordinal),
             WebFormsVbImportContextPath = values.GetValueOrDefault("--webforms-vb-import-context"),
             VisualBasicCompilationContextPath = values.GetValueOrDefault("--vb-compilation-context")
         };
@@ -456,6 +639,11 @@ public static class TraceMapCommand
             await error.WriteLineAsync("error: output-path-invalid");
             return 1;
         }
+        ScanDiagnosticProgress? diagnosticBinding;
+        try { diagnosticBinding = ScanDiagnosticProgress.Create(values.GetValueOrDefault("--diagnostic-progress"), repoPath, fullOutputPath, scanOptions); }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+        { await error.WriteLineAsync("error: scan-diagnostic-progress-invalid"); return 1; }
+        using var diagnosticScope = diagnosticBinding;
         ScanResult result;
         var progress = ScanProgressAmbient.Current;
         try
@@ -2452,7 +2640,7 @@ public static class TraceMapCommand
                 throw new ArgumentException($"Unexpected argument: {arg}");
             }
 
-            if (arg is "--restore" or "--index-deps-json" or "--index-ci-producers" or "--include-paths" or "--include-reverse" or "--include-impact" or "--allow-identity-mismatch" or "--exit-code" or "--allow-mixed-inputs" or "--release-review" or "--il-body-evidence" or "--il-rewrite-evidence" or "--il-rewrite-pdb-evidence" or "--exact-source-scope"
+            if (arg is "--compiled-only" or "--restore" or "--index-deps-json" or "--index-ci-producers" or "--include-paths" or "--include-reverse" or "--include-impact" or "--allow-identity-mismatch" or "--exit-code" or "--allow-mixed-inputs" or "--release-review" or "--il-body-evidence" or "--il-opaque-root-initializers" or "--il-external-trace-boundary" or "--il-compiled-scalar-boundary" or "--il-info-message-boundary" or "--il-rewrite-evidence" or "--il-rewrite-pdb-evidence" or "--exact-source-scope"
                 || additionalFlags.Contains(arg, StringComparer.Ordinal))
             {
                 flags.Add(arg);
@@ -2472,11 +2660,27 @@ public static class TraceMapCommand
             }
 
             var rawValue = args[++index];
-            if (preserveOptionValues || arg is "--surface-list" or "--from-symbol") list.Add(rawValue);
+            if (preserveOptionValues || arg is "--surface-list" or "--from-symbol" or "--webforms-iis-mount") list.Add(rawValue);
             else list.AddRange(rawValue.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         }
 
         return new ParsedOptions(values, flags);
+    }
+
+    private static IReadOnlyList<string>? ReadCiHintsOption(ParsedOptions values)
+    {
+        var entries = ReadCiHintsEntries(values);
+        return entries?.Select(entry => entry.Uses).ToArray();
+    }
+
+    private static IReadOnlyList<Program.CiHintEntry>? ReadCiHintsEntries(ParsedOptions values)
+    {
+        if (!values.TryGetValue("--ci-hints", out var raw) || raw is not { } path) return null;
+        // Hints are inputs to the CI producer lane only; accepting them with the lane off would
+        // silently ignore an operator assertion.
+        if (!values.HasFlag("--index-ci-producers"))
+            throw new ArgumentException("--ci-hints requires --index-ci-producers.");
+        return Program.ReadCiHints(path);
     }
 
     private static int ParsePositiveInt(ParsedOptions values, string key, int defaultValue)
@@ -2789,10 +2993,25 @@ public static class TraceMapCommand
 
             Usage:
               tracemap version [--json]
+              tracemap versions
+              tracemap workspace <init|verify|collect> --root <workspace-folder> [options]
+              tracemap sqlserver-source-binding compare --help
+              tracemap sqlserver-definitions <verify|collect> --input <local-manifest.json> --source-root <offline-definitions> [--out <new-folder>]
               tracemap local-review run --repo <path> --out <new-output-root> [--webforms-modernization] [--explorer]
               tracemap webforms-review preflight --config <private-json> --out <new-run-root>
               tracemap scan --repo <path> --out <path>
               tracemap report --index <path> --out <path>
+              tracemap sqlserver-schema <produce|compare> --help
+              tracemap sqlserver-ddl <produce|compare> --help
+              tracemap sqlserver-result-schema <produce|compare> --help
+              tracemap sqlserver-ddl-result <produce|compare> --help
+              tracemap sqlserver-ddl-table-result <produce|compare> --help
+              tracemap sqlserver-datatable-result compare --help
+              tracemap sqlserver-dataset-result compare --help
+              tracemap sqlserver-helper-result compare --help
+              tracemap sqlserver-internal-helper-result compare --help
+              tracemap sqlserver-compiled-lifecycle compare --help
+              tracemap sqlserver-field-read compare --help
               tracemap database-design-review --index <combined.sqlite> --out <path>
               tracemap webforms-modernization --index <index.sqlite> --out <directory>
               tracemap reduce --index <path> --contract-delta <path> --out <path>
@@ -2931,8 +3150,11 @@ public static class TraceMapCommand
               --source-snapshot-max-roster-bytes <count>
                                        Retention admission limits (defaults: 1000000 files, 64 GiB raw source, 64 MiB streamed roster); requires --retain-source-snapshot.
               --target-framework <tfm> MSBuild TargetFramework property for semantic load.
+              --webforms-iis-mount <URL-prefix=repo-relative-root>
+                                       Map one IIS application mount for root-relative WebForms script includes.
               --index-deps-json        Read existing bin/**/*.deps.json as stale-qualified build-output evidence; does not build.
               --index-ci-producers     Read .github/workflows/*.yml|*.yaml dotnet pack definitions as ci-defined producer evidence.
+              --ci-hints <file>         Operator hints JSON (ci-hints.v1: packWorkflows[].uses, optional per-entry "configuration": the pack configuration the shared workflow runs at — operator knowledge the scanned tree cannot carry; 0.4.10 releases configuration-conditioned identity branches under it) — a job-level reusable-workflow call to a hinted workflow means this repo publishes; unclaimed SDK projects become ci producers (derived ids).
               --restore                Run dotnet restore for selected solution/project targets before semantic load.
               --binlog <path>          Explicit local MSBuild binary log to ingest offline. Repeatable; never discovered.
               --binlog-commit-sha <sha>
@@ -2959,7 +3181,28 @@ public static class TraceMapCommand
               --compiled-max-text <count>
               --compiled-max-work <count>
                                        Positive deterministic compiled-input limits; max-text must be at least 71.
+              --diagnostic-progress <file>
+                                       Write live bounded phase checkpoints outside repo/output before analysis starts.
+                                       Requires fresh checkpoint and sidecars; operational only, not completion evidence.
+              --compiled-only          Exclude source inventory, MSBuild, semantic and syntax analysis. Requires explicit compiled inputs.
+                                       Keeps repository identity and compiled validation; source coverage is explicitly reduced.
               --il-body-evidence        Extract bounded operand-aware IL method-body and direct-call evidence from admitted compiled inputs. Never discovered.
+              --il-compiled-scalar-boundary
+                                       Opt in to bounded retained static String-to-String transforms inside root scalar initializer chains.
+                                       Requires opaque-root-initializers and selected roots; internal control/effects remain unmodeled.
+              --il-info-message-boundary
+                                       Opt in to bounded inspected SqlConnection.InfoMessage callbacks and partial post-Fill naming.
+                                       Requires selected roots; event timing, names, external effects and normal return remain unproven.
+              --il-external-trace-boundary
+                                       Opt in to exact signed System.Web Current/Trace/Write root chains with scalar string arguments.
+                                       Requires selected roots; external effects/throws remain unmodeled and conditional.
+              --il-opaque-root-initializers
+                                       Opt in to conditional typed-unknown root scalar initializer chains; requires --il-lifecycle-root.
+                                       External effects and normal return are unproved; emits a separate opaque-entry schema when used.
+              --il-lifecycle-root <sha256:0x06token>
+                                       Repeatable (max 16). Explicit admitted assembly SHA-256 and method-definition token.
+                                       Retain only the selected lifecycle root/constructor/callee slice, up to 1 MiB per reader.
+                                       Raw IL/source lanes remain; corpus object-path/lifecycle enumeration is not performed.
               --il-max-bodies <count>
               --il-max-instructions-per-body <count>
               --il-max-locals-per-body <count>

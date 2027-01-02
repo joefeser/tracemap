@@ -1,0 +1,212 @@
+using System.Text.Json;
+using TraceMap.Core;
+
+namespace TraceMap.Tests;
+
+public sealed class SqlCreateTableCoverageTests
+{
+    public static TheoryData<string, string, string[], string, string[]> UnmodeledCreateTableShapes => new()
+    {
+        { "column-default", "CREATE TABLE d (id int DEFAULT 424242);", ["d.id"], "d", ["424242"] },
+        { "generated-column", "CREATE TABLE g (a int, b int GENERATED ALWAYS AS (a + 999) STORED);", ["g.a", "g.b"], "g", ["999", "a + 999"] },
+        { "generated-column", "CREATE TABLE v (a int, b int GENERATED ALWAYS AS (a + 888) VIRTUAL);", ["v.a", "v.b"], "v", ["888", "a + 888"] },
+        { "generated-column", "CREATE TABLE g (a int, b int AS (a + 123456) STORED);", ["g.a", "g.b"], "g", ["123456"] },
+        { "generated-column", "CREATE TABLE v (a int, b int AS (a + 987654) VIRTUAL);", ["v.a", "v.b"], "v", ["987654"] },
+        { "collation", "CREATE TABLE col (v text COLLATE sentinel_collation);", ["col.v"], "col", ["sentinel_collation"] },
+        { "on-update", "CREATE TABLE ou (id int, updated_at timestamp ON UPDATE CURRENT_TIMESTAMP);", ["ou.id", "ou.updated_at"], "ou", ["CURRENT_TIMESTAMP"] },
+        { "auto-increment", "CREATE TABLE ai (id int AUTO_INCREMENT);", ["ai.id"], "ai", [] },
+        { "partition-by", "CREATE TABLE p (id int) PARTITION BY RANGE (id);", ["p.id"], "p", ["RANGE (id)"] },
+        { "with-options", "CREATE TABLE w (id int) WITH (fillfactor = 70);", ["w.id"], "w", ["fillfactor", "fillfactor = 70"] },
+        { "inherits", "CREATE TABLE s (id int) INHERITS (sentinel_base_table);", ["s.id"], "s", ["sentinel_base_table"] }
+    };
+
+    [Theory]
+    [MemberData(nameof(UnmodeledCreateTableShapes))]
+    public void Unmodeled_create_table_attributes_and_trailing_options_retain_facts_and_emit_gap(
+        string caseName,
+        string sql,
+        string[] expectedColumns,
+        string expectedTable,
+        string[] forbiddenLeakTokens)
+    {
+        using var temp = new TempDirectory();
+        Check(temp.Path, caseName, sql, expectedColumns, expectedTable, forbiddenLeakTokens, false);
+        Check(temp.Path, caseName, sql, expectedColumns, expectedTable, forbiddenLeakTokens, true);
+    }
+
+    private static void Check(string path, string caseName, string sql, string[] expectedColumns,
+        string expectedTable, string[] forbiddenLeakTokens, bool attributed)
+    {
+        var prefix = attributed ? "-- tracemap-sql-context: engine=postgresql\n" : "";
+        WriteSql(path, "input.sql", prefix + sql + "\n");
+
+        var facts = Extract(path);
+        var tableType = attributed ? FactTypes.PostgresSchemaTableDeclared : FactTypes.SqlSchemaTableDeclared;
+        var columnType = attributed ? FactTypes.PostgresSchemaColumnDeclared : FactTypes.SqlSchemaColumnDeclared;
+        var gapRule = attributed ? RuleIds.DatabasePostgresSchemaMigrationGap : RuleIds.DatabaseSqlSchemaMigrationGap;
+        var table = Assert.Single(facts, f => f.FactType == tableType && f.TargetSymbol == expectedTable);
+        Assert.Equal(expectedColumns, facts.Where(f => f.FactType == columnType).Select(f => f.TargetSymbol).Order(StringComparer.Ordinal));
+        var file = Assert.Single(facts, f => f.FactType == (attributed ? FactTypes.PostgresMigrationFileDeclared : FactTypes.SqlMigrationFileDeclared));
+        Assert.Equal(FactFactory.Hash(table.Evidence.SnippetHash!, 32), file.Evidence.SnippetHash);
+
+        // EngineSyntaxConflict can independently accompany a declared dialect mismatch.
+        var gap = Assert.Single(facts, f => f.RuleId == gapRule && f.Properties["classification"] == "CreateTableClauseUnsupported");
+        Assert.Equal(EvidenceTiers.Tier4Unknown, gap.EvidenceTier);
+        Assert.Equal("reduced-static-evidence", gap.Properties["coverageLabel"]);
+        Assert.Equal(caseName, gap.Properties["clauseKinds"]);
+        Assert.Equal(table.Evidence, gap.Evidence);
+        Assert.Equal(JsonSerializer.Serialize(facts), JsonSerializer.Serialize(Extract(path)));
+        foreach (var forbidden in forbiddenLeakTokens)
+            Assert.DoesNotContain(forbidden, JsonSerializer.Serialize(gap.Properties), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("CREATE TABLE t (v int AS (abs(1 + 2)) STORED);", "generated-column")]
+    [InlineData("CREATE TABLE t (v int AS /* omitted GENERATED */ (1) VIRTUAL);", "generated-column")]
+    [InlineData("CREATE TABLE t (v AS (1));", "generated-column")]
+    [InlineData("CREATE TABLE t (v int DEFAULT (CAST(1 AS int)));", "column-default")]
+    [InlineData("CREATE TABLE t (v int[] DEFAULT ARRAY[x,y,z]);", "column-default")]
+    [InlineData("CREATE TABLE t (v int DEFAULT 1) INHERITS (a, b, c) WITH (fillfactor=70);", "column-default,inherits,with-options")]
+    [InlineData("CREATE TABLE t (v int DEFAULT 424242 NOT NULL) WITH (fillfactor=80, x=1);", "column-default,with-options")]
+    [InlineData("CREATE TABLE t (v int GENERATED BY DEFAULT AS IDENTITY);", "generated-column")]
+    [InlineData("CREATE TABLE t (v numeric(8,2) DEFAULT round(1,2)) PARTITION BY HASH ((v + 1));", "column-default,partition-by")]
+    [InlineData("CREATE TABLE t (v text DEFAULT 'COLLATE x');", "column-default")]
+    public void Multiple_occurrences_coalesce_without_treating_option_arguments_as_columns(string sql, string kinds)
+    {
+        using var temp = new TempDirectory();
+        Check(temp.Path, kinds, sql, ["t.v"], "t", [], false);
+    }
+
+    [Fact]
+    public void Repeated_defaults_are_one_gap_and_do_not_change_the_next_statement()
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "input.sql", "CREATE TABLE a (x int DEFAULT 1, y int DEFAULT 2);\nCREATE TABLE b (x int);");
+        var facts = Extract(temp.Path);
+        var gap = Assert.Single(facts, fact => fact.FactType == FactTypes.AnalysisGap);
+        Assert.Equal("column-default", gap.Properties["clauseKinds"]);
+        Assert.Equal("1", gap.Properties["statementOrdinal"]);
+        Assert.Equal(1, gap.Evidence.StartLine);
+        var tables = facts.Where(f => f.FactType == FactTypes.SqlSchemaTableDeclared).OrderBy(f => f.Evidence.StartLine).ToArray();
+        Assert.Equal(["a", "b"], tables.Select(t => t.TargetSymbol));
+        Assert.Equal("2", tables[1].Properties["statementOrdinal"]);
+        var file = Assert.Single(facts, f => f.FactType == FactTypes.SqlMigrationFileDeclared);
+        Assert.Equal(FactFactory.Hash(string.Join(";", tables.Select(t => t.Evidence.SnippetHash)), 32), file.Evidence.SnippetHash);
+    }
+
+    [Theory]
+    [InlineData("v int REFERENCES parent(id) ON UPDATE CASCADE ON DELETE SET DEFAULT")]
+    [InlineData("v int CHECK (v > 0)")]
+    [InlineData("v int UNIQUE")]
+    [InlineData("v int CONSTRAINT positive CHECK (v > 0)")]
+    public void Inline_constraints_remain_generic_even_with_referential_actions(string definition)
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "control.sql", $"CREATE TABLE t ({definition});");
+        var gap = Assert.Single(Extract(temp.Path), f => f.FactType == FactTypes.AnalysisGap);
+        Assert.Equal("CreateTableClauseUnsupported", gap.Properties["classification"]);
+        Assert.False(gap.Properties.ContainsKey("clauseKinds"));
+    }
+
+    [Theory]
+    [InlineData("v generated")]
+    [InlineData("v customs.auto_increment")]
+    [InlineData("v custom$default")]
+    [InlineData("v numeric(8, 2) /* COLLATE x */")]
+    public void Type_names_and_comments_do_not_imply_attributes(string definition)
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "control.sql", $"CREATE TABLE t ({definition});");
+        var facts = Extract(temp.Path);
+        Assert.Single(facts, f => f.FactType == FactTypes.SqlSchemaColumnDeclared && f.TargetSymbol == "t.v");
+        Assert.DoesNotContain(facts, f => f.FactType == FactTypes.AnalysisGap);
+    }
+
+    [Theory]
+    [InlineData("WITH (x=1) TABLESPACE archive")]
+    [InlineData("WITHOUT ROWID")]
+    [InlineData("UNRECOGNIZED (x,y,z)")]
+    public void Unsupported_suffix_is_never_absorbed_into_column_list(string suffix)
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "unsupported.sql", $"CREATE TABLE t (v int) {suffix};");
+        var facts = Extract(temp.Path);
+        Assert.DoesNotContain(facts, f => f.FactType is FactTypes.SqlSchemaColumnDeclared or FactTypes.SqlMigrationFileDeclared);
+        Assert.Contains(facts, f => f.Properties.GetValueOrDefault("classification") == "UnsupportedSchemaDdlShape");
+    }
+
+    [Fact]
+    public void Supported_controls_with_type_modifiers_and_named_constraints_emit_no_gap()
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "controls_clean.sql", """
+            CREATE TABLE orders (
+                id bigint,
+                amount numeric(10, 2),
+                sku varchar(10),
+                tags text[] /* DEFAULT 1 */,
+                created_at timestamp with time zone,
+                CONSTRAINT pk_orders PRIMARY KEY (id),
+                CONSTRAINT uq_orders_sku UNIQUE (sku)
+            );
+            """);
+
+        var facts = Extract(temp.Path);
+        Assert.Single(facts, fact => fact.FactType == FactTypes.SqlSchemaTableDeclared && fact.TargetSymbol == "orders");
+        Assert.Equal(5, facts.Count(fact => fact.FactType == FactTypes.SqlSchemaColumnDeclared));
+        Assert.Equal(2, facts.Count(fact => fact.FactType == FactTypes.SqlSchemaConstraintDeclared));
+        Assert.DoesNotContain(facts, fact => fact.FactType == FactTypes.AnalysisGap);
+    }
+
+    [Fact]
+    public void Existing_inline_constraint_like_and_tablespace_controls_preserve_current_baseline_behavior()
+    {
+        using var temp = new TempDirectory();
+        WriteSql(temp.Path, "inline_not_null.sql", "CREATE TABLE nn (id int NOT NULL);\n");
+        WriteSql(temp.Path, "like_clause.sql", "CREATE TABLE l (LIKE base INCLUDING ALL);\n");
+        WriteSql(temp.Path, "tablespace.sql", "CREATE TABLE ts (id int) TABLESPACE x;\n");
+
+        var facts = Extract(temp.Path);
+
+        Assert.Contains(facts, fact => fact.Evidence.FilePath == "inline_not_null.sql"
+            && fact.FactType == FactTypes.SqlSchemaTableDeclared
+            && fact.TargetSymbol == "nn");
+        Assert.Contains(facts, fact => fact.Evidence.FilePath == "inline_not_null.sql"
+            && fact.FactType == FactTypes.AnalysisGap
+            && fact.Properties.GetValueOrDefault("classification") == "CreateTableClauseUnsupported");
+
+        Assert.Contains(facts, fact => fact.Evidence.FilePath == "like_clause.sql"
+            && fact.FactType == FactTypes.AnalysisGap
+            && fact.Properties.GetValueOrDefault("classification") == "CreateTableClauseUnsupported");
+
+        Assert.DoesNotContain(facts, fact => fact.Evidence.FilePath == "tablespace.sql"
+            && fact.FactType == FactTypes.SqlSchemaTableDeclared);
+        Assert.Contains(facts, fact => fact.Evidence.FilePath == "tablespace.sql"
+            && fact.FactType == FactTypes.AnalysisGap
+            && fact.Properties.GetValueOrDefault("classification") == "UnsupportedSchemaDdlShape");
+    }
+
+    private static IReadOnlyList<CodeFact> Extract(string repoPath) =>
+        PostgresSchemaMigrationExtractor.Extract(repoPath, CreateManifest(), FileInventory.Collect(repoPath));
+
+    private static void WriteSql(string directory, string name, string text)
+    {
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, name), text);
+    }
+
+    private static ScanManifest CreateManifest() => new(
+        "scan-sql-create-table-1037",
+        "synthetic-sql-create-table",
+        null,
+        "test",
+        "0123456789abcdef",
+        "test",
+        DateTimeOffset.UnixEpoch,
+        "Level3SyntaxAnalysis",
+        "NotRun",
+        [],
+        [],
+        [],
+        []);
+}

@@ -7,13 +7,14 @@ review readiness:
 .agent-control/lanes/pr-review-loop.yaml
 ```
 
-The lane requires Codex and trusted exact-head Baz review evidence before partial
-findings are processed. Qodo is disabled: do not request or await it. ACK observes
-Baz reviews automatically; it never requests Baz. Numeric quorum alone cannot
-release a batch while the trusted Baz return is missing. Stale Baz does not count
-as exact-head evidence. Baz has at most two finding/fix cycles; clean verification
-at the ceiling remains permitted. Checks, threads, findings, merge state,
-risky-file gates and main/release promotion policy remain unchanged.
+The lane requires Codex review evidence before partial findings are processed.
+Baz is advisory only while retiring (unresolved Baz review threads still block
+until addressed, but Baz does not hold patch authority or gate merge quorum).
+Qodo is disabled: do not request or await it. ACK observes Baz reviews
+automatically; it never requests Baz.
+Codex freshness recovery allows at most six fix cycles. These limits do not increase review-request or local-fallback
+spend ceilings. Checks, threads, findings, merge state, risky-file gates and
+main/release promotion policy remain unchanged.
 
 Direct Claude and its automatic local fallback are disabled. A typed reviewer
 ceiling requires a human decision. A PR cannot authorize its own fallback from
@@ -101,10 +102,18 @@ ACK_ROOT=/path/to/verified/ack-v0.5.6 node --test scripts/pr-review-loop-consume
 This uses ACK 0.5.6's actual packet loader with an explicit repository root and
 lane path. Git-backed loading must establish repo-local committed provenance;
 missing, altered, external, untracked and overlay configurations are rejected.
-The resulting packet then enters ACK's offline simulator. Missing and
-stale Baz cannot release a Codex-clean batch; current Baz can. Disabled Qodo is
-neither awaited nor requested by the loop. The test requires the pinned release
-and does not install software, call GitHub or invoke local reviewers. It covers
-pr-loop policy, not manual use of the separate request-review CLI: operators
-must still never explicitly request retired Qodo. Keep the lightweight lane-text
-tests as configuration assertions, not substitutes for consumer behavior.
+The resulting packet then enters ACK's offline simulator. Missing, stale, or
+current Baz remains advisory and does not block a Codex-clean batch. Disabled
+Qodo is neither awaited nor requested by the loop. The test requires the pinned
+release and does not install software, call GitHub or invoke local reviewers. It
+covers pr-loop policy, not manual use of the separate request-review CLI:
+operators must still never explicitly request retired Qodo. Keep the lightweight
+lane-text tests as configuration assertions, not substitutes for consumer behavior.
+
+## WITS-published pull requests
+
+The owner authorizes a clean Codex code review of the exact head to satisfy the Baz requirement for a PR opened by the WITS publisher app with a verified WITS publication receipt. The publisher lacks a Baz seat. The trusted base records this opt-in in `.agent-control/lanes/wits-publication-review.json`.
+
+The review consumer must verify the WITS publication record independently of PR text and bind it to the GitHub repository, PR, app author, source branch, target branch, original base commit, published head and tree. A branch prefix or a digest copied into a PR description is insufficient. The consumer must verify the Codex reviewer identity and its completed, finding-free review of that same head. A head change invalidates both bindings.
+
+Apply only the Baz substitution. Keep the ordinary checks for actionable findings, unresolved threads, green CI and repository approval. Merge still requires the owner's WITS passkey decision over the current base, head and checks. Recheck eligibility immediately before dispatch. The PR introducing this policy is reviewed under the existing base policy. Consumers that cannot verify these conditions continue to use the ordinary lane.

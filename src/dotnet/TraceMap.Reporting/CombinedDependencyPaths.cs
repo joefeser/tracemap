@@ -400,7 +400,7 @@ public static partial class CombinedDependencyPathReporter
     private const int MaxTraversalDiagnosticShapes = 32;
     private const string Version = "1.0";
     private const string Algorithm = "bounded-bfs";
-    private const string AlgorithmVersion = "1.9";
+    private const string AlgorithmVersion = "1.10";
     private const int MarkdownPathLimit = 100;
     private const int MarkdownInventoryLimit = 200;
     private const string EndpointMatchRuleId = "combined.paths.endpoint-match.v1";
@@ -524,7 +524,7 @@ public static partial class CombinedDependencyPathReporter
     {
         ArgumentNullException.ThrowIfNull(read);
         var parsedSourcePair = ParseSourcePair(sourcePair);
-        var endpointFindings = CombinedDependencyReporter.MatchEndpoints(read.Sources, read.Facts);
+        var endpointFindings = CombinedDependencyReporter.EnumerateEndpoints(read.Sources, read.Facts, expandAmbiguity: true);
         var surfaces = CombinedDependencyReporter.BuildSurfaces(read.Facts, read.Sources);
         return ToGraphInventory(read, BuildGraph(read, endpointFindings, surfaces, parsedSourcePair, includeLegacyRoots: false));
     }
@@ -581,7 +581,7 @@ public static partial class CombinedDependencyPathReporter
         graphStorage?.MarkObservationStage("path-index-read");
         var read = await ReadPathIndexAsync(connection, indexPath, allowSingleIndex, cancellationToken, budget, graphStorage?.Facts);
         graphStorage?.MarkObservationStage("endpoint-matching");
-        var endpointFindings = CombinedDependencyReporter.MatchEndpoints(read.Sources, read.Facts);
+        var endpointFindings = CombinedDependencyReporter.EnumerateEndpoints(read.Sources, read.Facts, expandAmbiguity: true);
         graphStorage?.MarkObservationStage("surface-inventory");
         var surfaces = CombinedDependencyReporter.BuildSurfaces(read.Facts, read.Sources);
         var graph = BuildGraph(read, endpointFindings, surfaces, sourcePair, includeLegacyRoots, budget, graphStorage);
@@ -896,7 +896,8 @@ public static partial class CombinedDependencyPathReporter
                 .Concat(read.CompiledAttachmentLinks.Count == 0 ? [] : new[]
                 { "Compiled attachment joins use an explicitly validated local parent/index link and preserve original fact namespaces. They remain static review evidence, not runtime execution, source-line identity, build authenticity or full-site coverage." }).ToArray())
         {
-            WebFormsEntries = legacyMode ? null : BuildWebFormsEntryInventory(read, options.StartingFactIds is not null),
+            // Legacy roots alone must not suppress private inventory; shareable legacy views still omit it.
+            WebFormsEntries = IsLegacyView(options.View) ? null : BuildWebFormsEntryInventory(read, options.StartingFactIds is not null),
             CompiledAttachmentLinks = read.CompiledAttachmentLinks.Count == 0 ? null : read.CompiledAttachmentLinks,
             RootTraversal = rootTraversal is null ? null : new CombinedPathRootTraversal(
                 rootTraversal.ReachedNodeCount,
@@ -1090,7 +1091,7 @@ public static partial class CombinedDependencyPathReporter
 
     private static EvidenceGraph BuildGraph(
         CombinedReadResult read,
-        IReadOnlyList<CombinedEndpointFinding> endpointFindings,
+        IEnumerable<CombinedEndpointFinding> endpointFindings,
         IReadOnlyList<CombinedDependencySurfaceRow> surfaces,
         (string Client, string Server)? sourcePair,
         bool includeLegacyRoots,
@@ -3909,6 +3910,9 @@ public static partial class CombinedDependencyPathReporter
         return normalized.StartsWith("Global.", StringComparison.OrdinalIgnoreCase) ? normalized[7..] : normalized;
     }
 
+    private static string? NullIfWhiteSpace(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value;
+
     private static void AddDispatchCandidateEdges(
         EvidenceGraph graph,
         IReadOnlyList<CombinedFactRow> facts,
@@ -3963,7 +3967,8 @@ public static partial class CombinedDependencyPathReporter
                 fact.StartLine,
                 fact.EndLine,
                 fact.CommitSha,
-                fact.ExtractorVersion))
+                fact.ExtractorVersion,
+                NullIfWhiteSpace(fact.Properties.GetValueOrDefault("targetDeclarationSymbolId"))))
             .OrderBy(call => call.FactId, StringComparer.Ordinal)
             .ToArray();
         var sourceContexts = sources
@@ -4000,7 +4005,9 @@ public static partial class CombinedDependencyPathReporter
                     relationshipFact?.Properties.GetValueOrDefault("targetContainingSymbolId"),
                     relationshipFact?.Properties.GetValueOrDefault("sourceSymbolId"),
                     relationshipFact?.Properties.GetValueOrDefault("targetSymbolId"),
-                    relationshipFact?.ExtractorVersion);
+                    relationshipFact?.ExtractorVersion,
+                    NullIfWhiteSpace(relationshipFact?.Properties.GetValueOrDefault("sourceDeclarationSymbolId")),
+                    NullIfWhiteSpace(relationshipFact?.Properties.GetValueOrDefault("targetDeclarationSymbolId")));
             }),
             graph.ScannerVersionFor,
             registrations: registrations,
@@ -4027,7 +4034,10 @@ public static partial class CombinedDependencyPathReporter
                 candidate.SupportingRegistrationFactIds.Count == 0 ? null : candidate.SupportingRegistrationFactIds,
                 candidate.State,
                 candidate.BridgeKind,
-                candidate.SupportingRelationshipIds));
+                candidate.SupportingRelationshipIds)
+            {
+                CustomLimitations = StaticDispatchCandidateBuilder.NonDefaultLimitations(candidate.Limitations)
+            });
         }
 
         foreach (var gap in candidates.Gaps)
@@ -5031,11 +5041,12 @@ public static partial class CombinedDependencyPathReporter
         var cursor = current;
         while (true)
         {
-            if (++work >= maxWork)
+            if (work >= maxWork)
             {
                 exhausted = true;
                 return false;
             }
+            work++;
             if (string.Equals(cursor.NodeId, nodeId, StringComparison.Ordinal)) return true;
             var predecessor = predecessors[cursor];
             if (predecessor is null) return false;
@@ -7342,8 +7353,21 @@ public static partial class CombinedDependencyPathReporter
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool SuppressTargetDispatch { get; init; }
         public string? CompiledAttachmentLinkSha256 { get; init; }
+        public IReadOnlyList<string>? CustomLimitations { get; init; }
         public CombinedPathEdge ToReportEdge()
         {
+            var ruleLimitations = CompiledEdgeLimitations.ForRule(RuleId);
+            IReadOnlyList<string>? limitations = ruleLimitations;
+            if (CustomLimitations is { Count: > 0 })
+            {
+                limitations = (ruleLimitations ?? [])
+                    .Concat(CustomLimitations)
+                    .Where(value => !string.IsNullOrWhiteSpace(value))
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(value => value, StringComparer.Ordinal)
+                    .ToArray();
+            }
+
             return new CombinedPathEdge(
                 EdgeId,
                 EdgeKind,
@@ -7363,7 +7387,7 @@ public static partial class CombinedDependencyPathReporter
                 CandidateBridgeKind: CandidateBridgeKind,
                 SupportingRelationshipIds: SupportingRelationshipIds?.OrderBy(value => value, StringComparer.Ordinal).ToArray())
             { CompiledAttachmentLinkSha256 = CompiledAttachmentLinkSha256,
-                Limitations = CompiledEdgeLimitations.ForRule(RuleId) };
+                Limitations = limitations };
         }
     }
 }

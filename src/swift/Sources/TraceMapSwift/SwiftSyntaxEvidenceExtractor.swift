@@ -144,7 +144,7 @@ struct SwiftConstructionEvidence {
 }
 
 enum SwiftSyntaxEvidenceExtractor {
-    static func extract(scanRoot: URL, inventory: [InventoryItem]) -> SwiftSyntaxExtraction {
+    static func extract(scanRoot: URL, inventory: [InventoryItem], textOverrides: [String: String] = [:]) -> SwiftSyntaxExtraction {
         var declarations: [SwiftDeclarationEvidence] = []
         var imports: [SwiftImportEvidence] = []
         var calls: [SwiftCallEvidence] = []
@@ -154,7 +154,7 @@ enum SwiftSyntaxEvidenceExtractor {
 
         for item in inventory where item.selected && item.kind == "swift-source" {
             let url = scanRoot.appendingPathComponent(item.relativePath)
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            guard let text = textOverrides[item.relativePath] ?? (try? String(contentsOf: url, encoding: .utf8)) else {
                 gaps.append(CoverageGap(kind: "swift-source-unreadable", ruleId: RuleIds.swiftSyntaxAnalysisGap, message: "Swift source file could not be read as UTF-8.", filePath: item.relativePath, startLine: item.startLine, endLine: item.endLine))
                 continue
             }

@@ -278,6 +278,69 @@ public static class CombinedDependencyDiffer
         return new CombinedDependencyDiffResult(report, markdownPath, jsonPath, diffCount > 0);
     }
 
+    private static (string Family, int Generation)? SymbolIdentityGeneration(string version)
+    {
+        if (MethodIdentityGeneration(version) is int csharpGeneration)
+        {
+            return ("C# method", csharpGeneration);
+        }
+
+        const string pyPrefix = "python-adapter/";
+        if (version.StartsWith(pyPrefix, StringComparison.Ordinal)
+            && TryParseMajorMinor(version.AsSpan(pyPrefix.Length), out var pyMajor, out var pyMinor))
+        {
+            return ("Python symbol", pyMajor > 0 || pyMinor >= 3 ? 2 : 1);
+        }
+
+        const string tsPrefix = "tracemap-typescript/";
+        if (version.StartsWith(tsPrefix, StringComparison.Ordinal)
+            && TryParseMajorMinor(version.AsSpan(tsPrefix.Length), out var tsMajor, out var tsMinor))
+        {
+            return ("TypeScript symbol", tsMajor > 0 || tsMinor >= 2 ? 2 : 1);
+        }
+
+        return null;
+    }
+
+    private static bool TryParseMajorMinor(ReadOnlySpan<char> value, out int major, out int minor)
+    {
+        major = 0;
+        minor = 0;
+        var firstDot = value.IndexOf('.');
+        if (firstDot <= 0 || !int.TryParse(value[..firstDot], out major))
+        {
+            return false;
+        }
+
+        var rest = value[(firstDot + 1)..];
+        var secondDot = rest.IndexOf('.');
+        var minorSpan = secondDot < 0 ? rest : rest[..secondDot];
+        return minorSpan.Length > 0 && int.TryParse(minorSpan, out minor);
+    }
+
+    private static int? MethodIdentityGeneration(string version)
+    {
+        const string prefix = "tracemap-milestone";
+        if (!version.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var remainder = version.AsSpan(prefix.Length);
+        var digitsLength = 0;
+        while (digitsLength < remainder.Length && char.IsAsciiDigit(remainder[digitsLength]))
+        {
+            digitsLength++;
+        }
+
+        if (digitsLength == 0 || !int.TryParse(remainder[..digitsLength], out var milestone))
+        {
+            return null;
+        }
+
+        return milestone >= 20 ? 5 : milestone >= 19 ? 4 : milestone >= 18 ? 3 : milestone >= 17 ? 2 : 1;
+    }
+
     public static async Task<CombinedDependencyDiffReport> BuildReportAsync(CombinedDependencyDiffOptions options, CancellationToken cancellationToken = default)
     {
         ValidateOptions(options);
@@ -288,6 +351,22 @@ public static class CombinedDependencyDiffer
         var after = await ReadSnapshotAsync("after", options.AfterPath, options, scopes, endpointSelector, cancellationToken);
         var gaps = before.Gaps.Concat(after.Gaps).ToList();
         var sourceIdentity = ValidateSourceIdentity(before.Read.Sources, after.Read.Sources, options.AllowIdentityMismatch, gaps);
+        if (scopes.Contains("edges") || scopes.Contains("paths"))
+        {
+            // Paths can cross the selected source boundary. Do not compare a lossy
+            // legacy key with its replacements, even under --allow-identity-mismatch.
+            foreach (var pair in before.Read.Sources.Join(after.Read.Sources, s => s.Label, s => s.Label,
+                         (left, right) => (left, right), StringComparer.Ordinal))
+            {
+                if (SymbolIdentityGeneration(pair.left.ScannerVersion) is { } left
+                    && SymbolIdentityGeneration(pair.right.ScannerVersion) is { } right
+                    && string.Equals(left.Family, right.Family, StringComparison.Ordinal)
+                    && left.Generation != right.Generation)
+                {
+                    throw new InvalidDataException($"{left.Family} identity generation changed between {pair.left.ScannerVersion} (v{left.Generation}) and {pair.right.ScannerVersion} (v{right.Generation}). Rescan both revisions with the same scanner before comparing edges or paths.");
+                }
+            }
+        }
         var sourceDiffs = CompareRecords(before.Sources, after.Sources, SourceRuleId, options.MaxDiffRows, sourceIdentity, gaps);
         var coverageDiffs = CompareRecords(before.Coverages, after.Coverages, CoverageRuleId, options.MaxDiffRows, sourceIdentity, gaps);
         var endpointDiffs = scopes.Contains("endpoints") ? CompareRecords(before.Endpoints, after.Endpoints, EndpointRuleId, options.MaxDiffRows, sourceIdentity, gaps) : [];

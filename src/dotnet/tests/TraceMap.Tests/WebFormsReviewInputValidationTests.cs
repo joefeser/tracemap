@@ -110,6 +110,17 @@ public sealed class WebFormsReviewInputValidationTests
     }
 
     [Fact]
+    public async Task Parent_manifest_file_one_byte_over_16_MiB_is_rejected_in_preflight()
+    {
+        using var fixture = new Fixture();
+        await fixture.CreateParent();
+        using (var file = File.OpenWrite(Path.Combine(fixture.Parent, "scan-manifest.json")))
+            file.SetLength(16 * 1024 * 1024 + 1);
+        var error = await Assert.ThrowsAsync<WebFormsReviewPreflightCommand.PreflightException>(() => fixture.Plan());
+        Assert.Equal("WEBFORMS_PREFLIGHT_FILE_BYTES_LIMIT", error.Code);
+    }
+
+    [Fact]
     public async Task Checkpointed_WAL_parent_is_read_without_creating_sidecars()
     {
         using var fixture = new Fixture();
@@ -139,6 +150,7 @@ public sealed class WebFormsReviewInputValidationTests
     [InlineData("fact-line-limit", "PARENT_FACT_LINE_LIMIT")]
     [InlineData("sqlite-sidecar", "PARENT_INDEX_UNCHECKPOINTED")]
     [InlineData("oversized-index-row", "PARENT_FACT_INDEX_MISMATCH")]
+    [InlineData("embedded-over-limit", "PARENT_INDEX_MANIFEST_MISMATCH")]
     [InlineData("embedded-extra", "PARENT_INDEX_MANIFEST_MISMATCH")]
     public async Task Mismatched_or_unbounded_parent_is_rejected_before_execution(string mutation, string expected)
     {
@@ -179,6 +191,16 @@ public sealed class WebFormsReviewInputValidationTests
                 {
                     command.CommandText = "update facts set properties_json=$large where fact_id=(select fact_id from facts limit 1)";
                     command.Parameters.AddWithValue("$large", new string('x', fixture.Config.Budgets.MaxFactLineChars + 1));
+                    command.ExecuteNonQuery();
+                }
+                break;
+            case "embedded-over-limit":
+                using (var connection = fixture.OpenIndex())
+                using (var command = connection.CreateCommand())
+                {
+                    // Preserve the JSON value so the byte bound alone rejects this row.
+                    command.CommandText = "update scan_manifest set manifest_json=manifest_json || printf('%*s', $size - length(cast(manifest_json as blob)), '')";
+                    command.Parameters.AddWithValue("$size", 16 * 1024 * 1024 + 1);
                     command.ExecuteNonQuery();
                 }
                 break;

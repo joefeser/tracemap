@@ -5,10 +5,12 @@ import { createEvidence, createFact } from "../facts/FactFactory";
 import { RuleIds, ScannerVersions } from "../facts/RuleIds";
 import { collectFileInventory } from "./FileInventory";
 import { getGitMetadata } from "./GitMetadataProvider";
+import { projectMembership } from "./ProjectMembership";
 import { AnalysisGapCollector } from "./AnalysisGapCollector";
 import { aggregateDiagnostics } from "./DiagnosticAggregator";
 import { extractPackageFacts } from "../extractors/PackageJsonExtractor";
 import { extractConfigFacts } from "../extractors/ConfigExtractor";
+import { declarativeConfigSnapshotProjection, extractDeclarativeDatabaseSettingsFacts } from "../extractors/DeclarativeDatabaseSettingsExtractor";
 import { LoadedProjectSet, loadTypeScriptProjects } from "../extractors/TypeScriptProjectLoader";
 import { extractSyntaxFacts } from "../extractors/TypeScriptSyntaxExtractor";
 import { extractSemanticFacts } from "../extractors/TypeScriptSemanticExtractor";
@@ -76,7 +78,7 @@ export async function scan(options: ScanOptions, testHooks: ScanTestHooks = {}):
     projects: [],
     targetFrameworks: [],
     knownGaps: [...git.knownGaps],
-    scanRootRelativePath: git.gitRootPath ? normalizeManifestPath(path.relative(git.gitRootPath, repoPath)) : ".",
+    scanRootRelativePath: git.gitRootPath ? normalizeManifestPath(path.relative(await fs.realpath(git.gitRootPath), await fs.realpath(repoPath))) : ".",
     scanRootPathHash: hash(repoPath),
     gitRootHash: git.gitRootPath ? hash(path.resolve(git.gitRootPath)) : null,
     sourceSnapshotDigest
@@ -94,19 +96,29 @@ export async function scan(options: ScanOptions, testHooks: ScanTestHooks = {}):
   const facts: CodeFact[] = [];
   facts.push(...inventoryFacts(manifest, inventory));
   for (const skipped of inventory.filter((item) => item.skipped)) {
-    gapCollector.add(manifest, "file-size-limit", "File exceeded max byte-size threshold.", skipped.relativePath, 1, { sizeBytes: skipped.sizeBytes });
+    gapCollector.add(
+      manifest,
+      "file-size-limit",
+      "File exceeded max byte-size threshold.",
+      skipped.relativePath,
+      1,
+      isSecretBearingDeclarativeConfigKind(skipped.kind)
+        ? { sizeBytesRedacted: "true" }
+        : { sizeBytes: skipped.sizeBytes }
+    );
   }
   facts.push(...await extractPackageFacts(manifest, repoPath, inventory, gapCollector));
   facts.push(...await extractConfigFacts(manifest, inventory));
+  facts.push(...await extractDeclarativeDatabaseSettingsFacts(manifest, repoPath, inventory, facts, gapCollector));
   facts.push(...await extractBase44Facts(manifest, inventory));
 
   manifest.projects = projects.map((project) => project.projectPath).sort();
   manifest.targetFrameworks = [...new Set(projects.map((project) => String(project.parsed.options.target ? project.parsed.options.target : "default")))].sort();
-  if (options.semantic && projects.length === 0) {
-    gapCollector.add(manifest, "project-load", "No tsconfig.json was found; syntax fallback only.");
+  if (options.semantic && projects.length === 0 && !projectSet.loadErrorHash) {
+    gapCollector.add(manifest, "project-load", "No project was loaded. TypeScript syntax fallback only.");
   }
   for (const project of projects) {
-    facts.push(projectFact(manifest, project.projectPath));
+    facts.push(projectFact(manifest, project.projectPath, project.diagnostics.length, project.configFailed));
     for (const diagnostic of aggregateDiagnostics(project.diagnostics, repoPath)) {
       gapCollector.add(manifest, diagnostic.category, `TypeScript diagnostic ${diagnostic.code}`, diagnostic.filePath, diagnostic.startLine, {
         diagnosticCode: diagnostic.code,
@@ -119,10 +131,21 @@ export async function scan(options: ScanOptions, testHooks: ScanTestHooks = {}):
     }
   }
 
+  for (const row of projectMembership(manifest, inventory, projects, options.semantic, !!projectSet.loadErrorHash)) {
+    facts.push(row);
+    if (row.properties.membership !== "included" && options.semantic && row.properties.reason !== "file-size-limit") {
+      gapCollector.add(manifest, "SourceOutsideProgram", "Inventoried source lacked semantic analysis.",
+        row.evidence.filePath, 1, { reason: row.properties.reason, analysis: row.properties.analysis });
+    }
+  }
   facts.push(...await extractSyntaxFacts(manifest, inventory));
   facts.push(...await extractAngularTemplateFacts(manifest, inventory));
   if (options.semantic && projects.length > 0) {
-    facts.push(...await extractSemanticFacts(repoPath, manifest, projects));
+    const semantic = await extractSemanticFacts(repoPath, manifest, projects);
+    if (semantic.some(f => f.ruleId === RuleIds.TypeScriptImportCallGap)) {
+      gapCollector.record("UnresolvedImportCall", "An imported call lacks a resolved target or call signature.");
+    }
+    facts.push(...semantic);
     facts.push(...extractIntegrationFacts(repoPath, manifest, projects));
   }
 
@@ -213,7 +236,16 @@ async function createSourceSnapshotDigest(
   const segments: string[] = ["scan-truth-source-snapshot/v2\0"];
   for (const item of [...inventory].sort((left, right) => left.relativePath < right.relativePath ? -1 : left.relativePath > right.relativePath ? 1 : 0)) {
     if (item.skipped) {
-      segments.push(`${item.relativePath}\0${item.kind}\0${item.sizeBytes}\0skipped-before-analysis\0`);
+      if (isSecretBearingDeclarativeConfigKind(item.kind)) {
+        segments.push(`${item.relativePath}\0${item.kind}\0skipped-before-analysis\0`);
+      } else {
+        segments.push(`${item.relativePath}\0${item.kind}\0${item.sizeBytes}\0skipped-before-analysis\0`);
+      }
+    } else if (isSecretBearingDeclarativeConfigKind(item.kind)) {
+      const token = fileTokens?.get(path.resolve(item.absolutePath));
+      const text = token ? token.text : await fs.readFile(item.absolutePath, "utf8");
+      const safeProjection = declarativeConfigSnapshotProjection(item.kind, item.relativePath, text);
+      segments.push(`${item.relativePath}\0${item.kind}\0secret-safe-projection\0${hashBytes(Buffer.from(safeProjection, "utf8"))}\0`);
     } else {
       const token = fileTokens?.get(path.resolve(item.absolutePath));
       if (token) {
@@ -226,6 +258,10 @@ async function createSourceSnapshotDigest(
   }
   segments.push("compiler-inputs\0", ...compilerInputTokens);
   return hashBytes(Buffer.from(segments.join(""), "utf8"));
+}
+
+function isSecretBearingDeclarativeConfigKind(kind: string): kind is "prisma-schema" | "drizzle-config" {
+  return kind === "prisma-schema" || kind === "drizzle-config";
 }
 
 async function captureInventoryFileTokens(
@@ -325,7 +361,9 @@ function inventoryFacts(manifest: ScanManifest, inventory: readonly { relativePa
         properties: {
           name: path.basename(item.relativePath),
           fileKind: item.kind,
-          sizeBytes: item.sizeBytes,
+          ...(isSecretBearingDeclarativeConfigKind(item.kind)
+            ? { sizeBytesRedacted: "true" }
+            : { sizeBytes: item.sizeBytes }),
           skipped: item.skipped
         }
       }
@@ -333,14 +371,14 @@ function inventoryFacts(manifest: ScanManifest, inventory: readonly { relativePa
   );
 }
 
-function projectFact(manifest: ScanManifest, projectPath: string): CodeFact {
+function projectFact(manifest: ScanManifest, projectPath: string, diagnosticCount: number, configFailed: boolean): CodeFact {
   return createFact(
     manifest,
     FactTypes.ProjectDeclared,
     RuleIds.TypeScriptProject,
     EvidenceTiers.Tier2Structural,
     createEvidence(projectPath, 1, 1, "typescript-project", ScannerVersions.TypeScriptProjectExtractor),
-    { targetSymbol: projectPath, properties: { name: projectPath, projectPath, projectKind: "tsconfig" } }
+    { targetSymbol: projectPath, properties: { name: projectPath, projectPath, projectKind: "tsconfig", diagnosticCount, configFailed } }
   );
 }
 

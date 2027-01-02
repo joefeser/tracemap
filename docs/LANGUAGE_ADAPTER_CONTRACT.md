@@ -439,6 +439,10 @@ The v1 `queryShapeHash` reference is Python's normalized masked SQL text: strip 
 
 Dynamic SQL construction where complete static text is not visible should emit an `AnalysisGap` or adapter-equivalent reduced-coverage fact with `sqlSourceKind=dynamic-boundary`, not complete `SqlTextUsed`.
 
+### Engine evidence
+
+Recognizing SQL text does not prove the database engine. An adapter must not name a provider for SQL facts from the SQL text, a resource file name, a directory such as `Migrations/`, or an adjacent dependency or import alone. A provider label such as `frameworkFamily=sqlite` requires independently identified evidence at the site, for example a provider-only API symbol (`sqlite3_prepare_v2`). Every other SQL fact carries an unknown family, and SQL facts and their gaps record `engineEvidence` naming the basis (`identified-api-site` or `unknown`). Text and shape hashes, tiers, source kinds, and spans do not depend on the engine and must not change with it. Earlier adapter output that labels every SQL resource with a provider family is a producer-specific observation, not provider proof.
+
 ## SQLite Contract
 
 At minimum, `index.sqlite` must include reducer-compatible `scan_manifest` and `facts` tables.

@@ -65,6 +65,22 @@ internal static class DatabaseOperationApi
         properties["dispatchBoundary"] = method.ContainingType.TypeKind == TypeKind.Interface ? "interface"
             : method.IsAbstract ? "abstract" : "declared-api";
         DatabaseCommandState.Add(properties, call);
+        SqlServerCommandParameters.Add(properties, call);
+        // Separate first-result reader consumer state; never derived from parameter state.
+        if (Kind(method.Name) == "select-candidate") SqlServerReaderColumns.Add(properties, call);
+        // Separate Fill -> DataTable/DataRow consumer state; never derived from reader or parameter state.
+        if (Kind(method.Name) == "data-adapter-fill")
+        {
+            SqlServerDataTableConsumers.Add(properties, call);
+            // Sibling Fill(DataSet) -> first-table consumer state; each property refuses the other's overloads.
+            SqlServerDataSetConsumers.Add(properties, call);
+            // Sibling one-level helper boundary: the helper execution once plus one entry per call site of its returned local.
+            SqlServerHelperResults.Add(properties, call);
+            // Sibling internal-helper boundary: the same rules, call sites enumerated across the registered compilation scope.
+            SqlServerInternalHelperResults.Add(properties, call);
+            // Sibling Field<T> read state: the Phase 2-5 row rules with Field name/ordinal reads admitted; those states are unchanged.
+            SqlServerFieldReads.Add(properties, call);
+        }
         // Only inline construction is local to this call. Mutable receiver history is
         // retained elsewhere; it must not silently become current command state.
         var instance = call.Instance;

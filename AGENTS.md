@@ -19,6 +19,7 @@ This is not an AI impact-analysis tool. Do not add LLM calls, embeddings, vector
 
 ## Implementation guidance
 
+- For SQL Server schema export refusals, follow [the agent guide to SQL schema limits](docs/SQL_SCHEMA_LIMITS_FOR_AGENTS.md).
 - Build as a .NET CLI solution.
 - Prefer small, reviewable commits.
 - Add or update tests with each meaningful change.

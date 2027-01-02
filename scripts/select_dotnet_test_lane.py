@@ -62,6 +62,8 @@ FULL_SUITE_PREFIXES: tuple[str, ...] = (
     "src/dotnet/TraceMap.Reduction/",
     "rules/",
     "scripts/select_dotnet_test_lane.py",
+    "scripts/run_dotnet_sdk_groups.py",
+    "scripts/test_run_dotnet_sdk_groups.py",
     "scripts/test_select_dotnet_test_lane.py",
     "scripts/dotnet-test-class-weights.json",
     "scripts/generate_dotnet_test_class_weights.py",
@@ -96,6 +98,32 @@ FAMILIES: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
 }
 
+# Cross-adapter paths whose changes must run every language adapter and the combine job on PRs.
+CROSS_ADAPTER_PREFIXES: tuple[str, ...] = (
+    "src/dotnet/TraceMap.Combine/",
+    "src/dotnet/TraceMap.Storage/",
+    "src/dotnet/TraceMap.Cli/Program.cs",
+    "src/dotnet/TraceMap.Cli/TraceMap.Cli.csproj",
+    "src/dotnet/TraceMap.Reporting/",
+    "samples/sql-shape-fixtures/",
+    "samples/contract-deltas/",
+    "samples/modern-sample/",
+    "rules/",
+    "scripts/validate-adapter-artifacts.py",
+    "scripts/test_validate_adapter_artifacts.py",
+    "scripts/select_dotnet_test_lane.py",
+    "scripts/test_select_dotnet_test_lane.py",
+    ".github/workflows/adapter-validation.yml",
+)
+
+# Non-.NET adapters -> changed path prefixes that trigger that adapter on pull requests.
+ADAPTER_TRIGGERS: dict[str, tuple[str, ...]] = {
+    "typescript": ("src/typescript/", "samples/typescript-", "docs/contracts/base44-static-evidence.v1.schema.json"),
+    "python": ("src/python/", "samples/python-"),
+    "jvm": ("src/jvm/", "samples/jvm-"),
+    "swift": ("src/swift/", "samples/swift-"),
+}
+
 # Above this many changed files the compare data may be truncated; run everything.
 LARGE_CHANGE_SET = 250
 
@@ -128,6 +156,64 @@ class LaneDecision:
             lines.append(f"- excluded families: {', '.join(self.excluded)}")
             lines.append(f"- `--filter \"{self.filter}\"`")
         return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class AdapterSelection:
+    typescript: bool
+    python: bool
+    jvm: bool
+    swift: bool
+    combine: bool
+    reason: str
+
+    def summary(self) -> str:
+        enabled = [name for name in ("typescript", "python", "jvm", "swift") if getattr(self, name)]
+        if self.combine:
+            return f"- non-.NET adapters: **all** (typescript, python, jvm, swift, combine) — {self.reason}"
+        shown = ", ".join(enabled) if enabled else "none (deferred to dev/main push)"
+        return f"- non-.NET adapters: **{shown}** (combine deferred to dev/main push) — {self.reason}"
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "typescript": self.typescript,
+            "python": self.python,
+            "jvm": self.jvm,
+            "swift": self.swift,
+            "combine": self.combine,
+            "reason": self.reason,
+        }
+
+
+def select_adapters(changed_paths: list[str], event: str) -> AdapterSelection:
+    """Decide which non-.NET adapters (and five-adapter combine) run for this event.
+
+    Pushes to dev/main, dispatches, missing changed paths, large change sets and
+    cross-adapter contract/combine/storage/rule changes always run every adapter
+    and combine. Scoped PRs run only the touched non-.NET adapters; untouched
+    adapters and combine remain covered on dev/main pushes.
+    """
+    if event != "pull_request":
+        return AdapterSelection(True, True, True, True, True, f"{event or 'unknown'} event runs every adapter")
+    paths = sorted({p.strip().replace("\\", "/") for p in changed_paths if p and p.strip()})
+    if not paths:
+        return AdapterSelection(True, True, True, True, True, "no changed paths available; running every adapter")
+    if len(paths) >= LARGE_CHANGE_SET:
+        return AdapterSelection(True, True, True, True, True, f"{len(paths)} changed files; running every adapter")
+    for path in paths:
+        if path.startswith(CROSS_ADAPTER_PREFIXES):
+            return AdapterSelection(True, True, True, True, True, f"cross-adapter path changed: {path}")
+    flags = {
+        name: any(path.startswith(triggers) for path in paths)
+        for name, triggers in ADAPTER_TRIGGERS.items()
+    }
+    touched = sum(1 for enabled in flags.values() if enabled)
+    if touched >= 2:
+        return AdapterSelection(True, True, True, True, True, f"{touched} non-.NET adapters touched; running every adapter and combine")
+    return AdapterSelection(
+        flags["typescript"], flags["python"], flags["jvm"], flags["swift"], False,
+        "scoped to touched non-.NET adapter paths",
+    )
 
 
 @dataclass(frozen=True)
@@ -325,6 +411,7 @@ def main(argv: list[str] | None = None) -> int:
 
     changed = [] if sys.stdin.isatty() else sys.stdin.read().splitlines()
     decision = select_lane(changed, args.event)
+    adapters = select_adapters(changed, args.event)
     table = load_class_weights(args.weights)
     shards = build_shards(decision, args.event, table.classes, args.shards)
 
@@ -338,11 +425,17 @@ def main(argv: list[str] | None = None) -> int:
             delimiter = f"ghadelimiter_{uuid.uuid4()}"
             handle.write(f"reason<<{delimiter}\n{decision.reason}\n{delimiter}\n")
             handle.write(f"matrix={matrix_json(shards)}\n")
+            handle.write(f"run_typescript={'true' if adapters.typescript else 'false'}\n")
+            handle.write(f"run_python={'true' if adapters.python else 'false'}\n")
+            handle.write(f"run_jvm={'true' if adapters.jvm else 'false'}\n")
+            handle.write(f"run_swift={'true' if adapters.swift else 'false'}\n")
+            handle.write(f"run_combine={'true' if adapters.combine else 'false'}\n")
 
     if args.json:
-        print(json.dumps({**decision.__dict__, "matrix": json.loads(matrix_json(shards))}, indent=2))
+        print(json.dumps({**decision.__dict__, "adapters": adapters.as_dict(), "matrix": json.loads(matrix_json(shards))}, indent=2))
     else:
         print(decision.summary())
+        print(adapters.summary())
         print(shard_summary(shards, decision, table.commit))
     return 0
 

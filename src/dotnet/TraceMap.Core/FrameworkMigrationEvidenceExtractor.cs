@@ -10,7 +10,8 @@ internal static class FrameworkMigrationEvidenceExtractor
 {
     internal sealed record SyntaxProtectionResult(
         IReadOnlyList<ProtectedSourceSpan> ProtectedSpans,
-        IReadOnlyList<SemanticFactCandidate> Gaps);
+        IReadOnlyList<SemanticFactCandidate> Gaps,
+        IReadOnlyList<SemanticFactCandidate>? Facts = null);
     private const string EfRelationalAssembly = "Microsoft.EntityFrameworkCore.Relational";
     private const string EfPublicKeyToken = "adb9793829ddae60";
     private const string MigrationMetadataName = "Microsoft.EntityFrameworkCore.Migrations.Migration";
@@ -19,7 +20,7 @@ internal static class FrameworkMigrationEvidenceExtractor
     private const string OperationLimitations = "Static framework migration operation candidate only; execution, ordering, provider selection, generated SQL, database state, rollback, reversibility, and safety are not proven.";
     private const string GapLimitations = "Static framework migration coverage is reduced; omitted protected content and runtime behavior were not analyzed.";
 
-    private static readonly SymbolDisplayFormat DisplayFormat = new(
+    internal static readonly SymbolDisplayFormat DisplayFormat = new(
         globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Included,
         typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
         genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters,
@@ -293,6 +294,16 @@ internal static class FrameworkMigrationEvidenceExtractor
         {
             gaps.Add(CreateGapFact(projectPath, filePath, pair.Key.GapKind, pair.Value));
         }
+
+        EfCoreMigrationContextLinkExtractor.ExtractSemantic(
+            projectPath,
+            filePath,
+            root,
+            model,
+            admitted,
+            facts,
+            gaps,
+            protectedSourceSpans);
     }
 
     private static SemanticFactCandidate CreateDeclaration(string? projectPath, string filePath, TypeDeclarationSyntax declaration, INamedTypeSymbol type)
@@ -390,7 +401,7 @@ internal static class FrameworkMigrationEvidenceExtractor
     {
         var sourceIdentity = CSharpSymbolIdentityProvider.TryCreate(source)!;
         var targetIdentity = CSharpSymbolIdentityProvider.TryCreate(target)!;
-        return new SortedDictionary<string, string>(StringComparer.Ordinal)
+        var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
         {
             ["coverageLabel"] = "bounded-static-migration",
             ["direction"] = direction,
@@ -408,6 +419,17 @@ internal static class FrameworkMigrationEvidenceExtractor
             ["targetSymbolId"] = targetIdentity.SymbolId,
             ["targetSymbolKind"] = "Method"
         };
+        if (!string.IsNullOrWhiteSpace(sourceIdentity.DeclarationSymbolId)
+            && !string.Equals(sourceIdentity.DeclarationSymbolId, sourceIdentity.SymbolId, StringComparison.Ordinal))
+        {
+            properties["sourceDeclarationSymbolId"] = sourceIdentity.DeclarationSymbolId;
+        }
+        if (!string.IsNullOrWhiteSpace(targetIdentity.DeclarationSymbolId)
+            && !string.Equals(targetIdentity.DeclarationSymbolId, targetIdentity.SymbolId, StringComparison.Ordinal))
+        {
+            properties["targetDeclarationSymbolId"] = targetIdentity.DeclarationSymbolId;
+        }
+        return properties;
     }
 
     private static bool AddArrayIdentity(
@@ -574,6 +596,7 @@ internal static class FrameworkMigrationEvidenceExtractor
     {
         var spans = new List<ProtectedSourceSpan>();
         var gaps = new List<SemanticFactCandidate>();
+        var syntaxFacts = new List<SemanticFactCandidate>();
         var csharpFiles = inventory
             .Where(item => FileInventory.IsCSharpKind(item.Kind))
             .OrderBy(item => item.RelativePath, StringComparer.Ordinal)
@@ -632,7 +655,14 @@ internal static class FrameworkMigrationEvidenceExtractor
                     }));
             }
         }
-        return new SyntaxProtectionResult(spans, gaps);
+        EfCoreMigrationContextLinkExtractor.ExtractSyntaxFallback(
+            roots,
+            fallbackFiles,
+            globalUsings,
+            syntaxFacts,
+            gaps,
+            spans);
+        return new SyntaxProtectionResult(spans, gaps, syntaxFacts);
     }
 
     private static void ProtectSyntaxCandidateOperations(
@@ -654,7 +684,7 @@ internal static class FrameworkMigrationEvidenceExtractor
         }
     }
 
-    private static bool IsMigrationSyntaxCandidate(
+    internal static bool IsMigrationSyntaxCandidate(
         TypeDeclarationSyntax declaration,
         IReadOnlyList<UsingDirectiveSyntax>? globalUsings = null)
     {
@@ -725,15 +755,15 @@ internal static class FrameworkMigrationEvidenceExtractor
             || hasProtectedDefault;
     }
 
-    private static string PublicKeyToken(IAssemblySymbol assembly) =>
+    internal static string PublicKeyToken(IAssemblySymbol assembly) =>
         string.Concat(assembly.Identity.PublicKeyToken.Select(value => value.ToString("x2", CultureInfo.InvariantCulture)));
 
-    private static string AssemblyIdentity(IAssemblySymbol? assembly) => assembly?.Identity.GetDisplayName() ?? "unknown";
+    internal static string AssemblyIdentity(IAssemblySymbol? assembly) => assembly?.Identity.GetDisplayName() ?? "unknown";
 
-    private static string MetadataName(INamedTypeSymbol? type) =>
+    internal static string MetadataName(INamedTypeSymbol? type) =>
         type is null ? string.Empty : string.IsNullOrEmpty(GetNamespace(type)) ? type.MetadataName : $"{GetNamespace(type)}.{type.MetadataName}";
 
-    private static string GetNamespace(INamedTypeSymbol type) =>
+    internal static string GetNamespace(INamedTypeSymbol type) =>
         type.ContainingNamespace?.IsGlobalNamespace == false ? type.ContainingNamespace.ToDisplayString() : string.Empty;
 
     private static bool TryGetAdmittedDeclaration(

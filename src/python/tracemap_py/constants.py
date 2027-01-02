@@ -33,6 +33,8 @@ class FactTypes:
     QUERY_PATTERN_DETECTED = "QueryPatternDetected"
     CONFIG_KEY_DECLARED = "ConfigKeyDeclared"
     INFRASTRUCTURE_BOILERPLATE = "InfrastructureBoilerplate"
+    DATABASE_SETTING_DECLARED = "DatabaseSettingDeclared"
+    SQL_RESOURCE_DECLARED = "SqlResourceDeclared"
 
 
 class RuleIds:
@@ -40,6 +42,7 @@ class RuleIds:
     FILE_INVENTORY = "file.inventory.v1"
     PY_PACKAGE = "python.package.metadata.v1"
     PY_DECLARATIONS = "python.ast.declarations.v1"
+    PY_IMPORT_RESOLUTION = "python.ast.import-resolution.v1"
     PY_IMPORTS = "python.ast.imports.v1"
     PY_INVOCATION = "python.ast.invocation.v1"
     PY_CALLGRAPH = "python.ast.callgraph.v1"
@@ -56,15 +59,19 @@ class RuleIds:
     CONFIG = "python.integration.config.v1"
     HTTP_CLIENT = "python.integration.httpclient.v1"
     BOILERPLATE = "python.boilerplate.v1"
+    PY_DECLARATIVE_DB_SETTINGS = "python.database.declarative-settings.v1"
+    PY_DATABASE_SQL_RESOURCE = "python.database.sql-resource.v1"
+    PY_DECLARATIVE_DB_SETTINGS_GAP = "python.database.declarative-settings.gap.v1"
 
 
 class ScannerVersions:
-    TRACE_MAP_PY = "python-adapter/0.1.0"
+    TRACE_MAP_PY = "python-adapter/0.6.0"
     REPO = "python-repo/0.1.0"
-    INVENTORY = "python-inventory/0.1.0"
-    METADATA = "python-metadata/0.1.0"
+    INVENTORY = "python-inventory/0.3.0"
+    METADATA = "python-metadata/0.2.0"
     LOCKFILE = "python-lockfile/0.1.0"
     CONFIG = "python-config/0.1.0"
-    AST = "python-ast/0.1.0"
-    INTEGRATION = "python-integration/0.1.0"
-    SQL = "python-sql/0.1.0"
+    AST = "python-ast/0.6.0"
+    INTEGRATION = "python-integration/0.3.0"
+    SQL = "python-sql/0.2.0"
+    DECLARATIVE_DB = "python-declarative-db-settings/0.1.0"

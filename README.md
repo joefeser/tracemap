@@ -14,6 +14,10 @@ TraceMap can also combine multiple indexes into one provenance-preserving SQLite
 
 Start here:
 
+- [Collection workspace](docs/WORKSPACE_GETTING_STARTED.md): configure source repositories once, verify, then collect and report; links to compiled Web Forms publication and offline SQL guides.
+- [Human evidence review worksheet](docs/HUMAN_EVIDENCE_REVIEW.md) for a printable review of one conversion question.
+- [Evidence discovery runbook](docs/EVIDENCE_DISCOVERY_RUNBOOK.md) for tracing a claim and recording the first missing link.
+- [SQLite queries and report commands](docs/SQLITE_REVIEW_RUNBOOK.md) for reviewing a retained index and rebuilding reports and JSON.
 - [Product requirements](docs/PRD.md)
 - [Acceptance plan](docs/ACCEPTANCE.md)
 - [Validation guide](docs/VALIDATION.md)
@@ -125,6 +129,11 @@ dotnet run --project src/dotnet/TraceMap.Cli -- database-design-review --index .
 dotnet run --project src/dotnet/TraceMap.Cli -- reverse --index .tracemap-combined.sqlite --surface sql-query --surface-name ClubMemberships --to endpoints --out .tracemap-combined-reverse
 dotnet run --project src/dotnet/TraceMap.Cli -- export --index .tracemap-combined.sqlite --out .tracemap-combined.json --format json
 ```
+
+`paths --from-endpoint` selects matching client calls and server routes. Use
+`--from-source` to restrict the starting source. When several routes match,
+the summary shows one representative and the path graph retains each candidate
+within its limits. Treat ambiguous paths as review evidence.
 
 `tracemap route-flow` writes `route-flow-report.md` and `route-flow-report.json` for directory outputs. It is a route-centered static evidence view over a combined index: it preserves rule IDs, evidence tiers, source labels, commit SHAs, file spans, supporting fact/edge IDs, coverage labels, gaps, and limitations. The report includes additive context groups that summarize already-selected method, service, repository, query, data-surface, dependency, value-origin, and gap rows without creating new runtime conclusions. It does not prove runtime execution, dependency-injection target selection, SQL execution, traffic, auth behavior, deployment, or production use.
 
@@ -367,6 +376,8 @@ dotnet run --project src/dotnet/TraceMap.Cli -- reduce --index .tracemap-jvm/ind
 dotnet run --project src/dotnet/TraceMap.Cli -- combine --index .tracemap-jvm/index.sqlite --label jvm-sample --out .tracemap-jvm-combined.sqlite
 ```
 
+The [JVM coverage report](src/jvm/README.md) separates files visited by javac from project build membership. Even a clean standalone Java analysis has reduced coverage because Maven and Gradle compile sets remain unverified.
+
 The JVM scanner does not run Maven, Gradle, annotation processors, app code, or dependency restore during scan. Kotlin MVP support is syntax fallback only, so Kotlin-only scans are labeled syntax coverage.
 
 Python scanner:
@@ -378,6 +389,8 @@ python3 -m venv /tmp/tracemap-python-venv
 dotnet run --project src/dotnet/TraceMap.Cli -- reduce --index .tracemap-py/index.sqlite --contract-delta samples/contract-deltas/python-fastapi.order-status.json --out .tracemap-py/impact-report.md
 dotnet run --project src/dotnet/TraceMap.Cli -- combine --index .tracemap-py/index.sqlite --label python-sample --out .tracemap-py-combined.sqlite
 ```
+
+The [Python coverage report](src/python/README.md) counts parsed files against inventoried Python source files and records each static import statement as unassessed. An import gap leaves dependency availability unknown.
 
 The Python scanner does not import user code, execute setup.py, run a type checker, or install project dependencies during scan. MVP coverage is reduced AST/package/config/SQL evidence, so no-match reducer outcomes are coverage-relative.
 

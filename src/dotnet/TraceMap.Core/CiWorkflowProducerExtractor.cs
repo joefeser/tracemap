@@ -9,8 +9,13 @@ using System.Text.RegularExpressions;
 namespace TraceMap.Core;
 
 internal sealed record CiWorkflowProducerRow(
-    string WorkflowPath, string Package, string? Version, string? ProjectPath, int StartLine, int EndLine);
+    string WorkflowPath, string Package, string? Version, string? ProjectPath, int StartLine, int EndLine,
+    string IdProvenance = "declared",
+    string SignalsKind = "ci-pack-step",
+    string? IdSource = null); // PackageId | AssemblyName (declared-id rows); null = filename chain // direct pack-step evidence | ci-hint-workflow (operator-asserted shared call) — serialized as packSignals, never conflated // declared (flag or explicit csproj id) | derived-default (filename chain — live 2026-10-22: an estate of ~100 packages where NOTHING declares id and one csproj sets IsPackable; the CI pack step is the pack INTENT, the filename default is the identity contract)
 internal sealed record CiWorkflowGap(string Path, string Kind, string? Detail = null, int Line = 1);
+/// A literal job-level `uses:` captured by the bounded structural parser of an admitted workflow file.
+internal sealed record CiWorkflowJobCall(string WorkflowPath, string Uses, int Line);
 internal sealed record CiWorkflowResult(
     IReadOnlyList<CiWorkflowProducerRow> Rows,
     IReadOnlyList<CiWorkflowGap> Gaps,
@@ -39,6 +44,7 @@ internal static class CiWorkflowProducerExtractor
     internal static CiWorkflowResult Read(
         ScanOptions options,
         IReadOnlyList<ProducedPackageInfo> producedPackages,
+        IEnumerable<FileInventoryItem> inventory,
         CancellationToken cancellationToken)
     {
         var root = Path.GetFullPath(options.RepoPath);
@@ -53,6 +59,16 @@ internal static class CiWorkflowProducerExtractor
         var producedByPath = producedPackages
             .GroupBy(package => package.ProjectPath, comparer)
             .ToDictionary(group => group.Key, group => group.First(), comparer);
+        // The scan's scoped inventory (include/exclude/project scope, default-excluded build and
+        // VCS directories, output boundary, reparse points rejected) is the ONLY project universe
+        // the CI lane may derive identities for — never a second, unscoped disk walk.
+        var inventoryProjects = inventory
+            .Where(item => item.Kind is "Project" or "VisualBasicProject")
+            .Select(item => item.RelativePath)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        var context = new CiDerivationContext(root, inventoryProjects.ToHashSet(comparer), observed);
+        var jobCalls = new List<CiWorkflowJobCall>();
         try
         {
             if (Directory.Exists(workflows))
@@ -65,7 +81,7 @@ internal static class CiWorkflowProducerExtractor
                         comparer == StringComparer.OrdinalIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                     gaps.Add(new(".github/workflows", "ci-workflow-output-boundary"));
                 else
-                    ReadWorkflows(root, workflows, options, comparer, producedByPath, rows, gaps, observed,
+                    ReadWorkflows(root, workflows, options, comparer, producedByPath, context, rows, gaps, jobCalls,
                         ref files, ref bytesRead, cancellationToken);
             }
         }
@@ -74,16 +90,196 @@ internal static class CiWorkflowProducerExtractor
             gaps.Add(new(".github/workflows", "ci-workflow-discovery-failed"));
         }
         if (files == 0 && gaps.Count == 0) gaps.Add(new(".github/workflows", "ci-workflow-not-found"));
+        if (options.CiHintWorkflows is { Count: > 0 })
+            SweepHintedProjects(options.CiHintWorkflows, options.CiHintConfigurations, jobCalls, inventoryProjects, comparer,
+                context, rows, gaps, cancellationToken);
         using var generator = File.OpenRead(typeof(CiWorkflowProducerExtractor).Assembly.Location);
-        // The signature includes bounded reads and categorical omissions. It is not a source snapshot.
+        // The signature includes bounded reads, categorical omissions, AND the identity-collapse
+        // decisions — the collapse runs BEFORE the digest so changing a -p:PackageId claim changes
+        // the digest even when nothing else does (review 2026-11-09).
+        var resolvedRows = ResolveConflicts(rows, gaps, comparer);
         var signature = JsonSerializer.Serialize(new
         {
             observed = observed.Order(StringComparer.Ordinal),
             gaps = OrderGaps(gaps),
+            claims = resolvedRows,
             limits = new { maxFiles = MaxFiles, maxDiscoveryEntries = MaxDiscoveryEntries, maxFileBytes = MaxFileBytes, maxTotalBytes = MaxTotalBytes }
         });
-        return new(ResolveConflicts(rows, gaps), OrderGaps(gaps).ToArray(),
+        return new(resolvedRows, OrderGaps(gaps).ToArray(),
             Convert.ToHexString(SHA256.HashData(generator)).ToLowerInvariant(), FactFactory.Hash(signature, 64));
+    }
+
+    private static string NormalizeUses(string uses)
+    {
+        var t = uses.Trim();
+        var at = t.IndexOf('@');
+        return (at >= 0 ? t[..at] : t).TrimEnd('/');
+    }
+
+    private static bool HintMatches(string normalizedUses, string hint) =>
+        normalizedUses.Equals(hint, StringComparison.Ordinal)
+        || (normalizedUses.Length > hint.Length
+            && normalizedUses.EndsWith(hint, StringComparison.Ordinal)
+            && normalizedUses[^(hint.Length + 1)] == '/');
+
+    /// Shared state for CI identity derivation: the scoped inventory and the bounded digest sink.
+    private sealed record CiDerivationContext(
+        string Root, ISet<string> InventoryProjects, List<string> Observed)
+    {
+        // repeated pack occurrences of one project must not reparse it and its Directory.Build files
+        // (review: unbounded CPU/IO by occurrence count). Behavior-neutral: only the parse is cached;
+        // the per-call observation below still records, so bounded digests are byte-identical.
+        public Dictionary<string, ProjectFileReader.CiDerivedIdentity> IdentityCache { get; } = new(StringComparer.Ordinal);
+    }
+
+    private const string NotInInventoryDecision = "not-in-scanned-inventory";
+
+    /// Filename-default identity for a project CI packs (or a hint sweeps). Every decision rides the
+    /// bounded digest so editing a project/Directory.Build file that flips the decision moves it.
+    private static ProjectFileReader.CiDerivedIdentity DeriveCiIdentity(CiDerivationContext context, string relativeProject, string? knownConfiguration = null)
+    {
+        // the cache key CARRIES the configuration (review 2026-11-10): two pack occurrences of one
+        // project at different configurations derive DIFFERENT identities — sharing one entry would
+        // let the second occurrence ride the first's answer. Explicit null markers keep
+        // absent/empty distinct and deterministic.
+        var cacheKey = relativeProject + "\0" + (knownConfiguration ?? "\0null");
+        if (!context.IdentityCache.TryGetValue(cacheKey, out var decision))
+        {
+            decision = context.InventoryProjects.Contains(relativeProject)
+                ? ProjectFileReader.ReadCiDerivedIdentity(context.Root, relativeProject, knownConfiguration)
+                : new ProjectFileReader.CiDerivedIdentity(NotInInventoryDecision, null);
+            context.IdentityCache[cacheKey] = decision;
+        }
+        // The resolved id, its source, AND the known configuration ride the digest: changing a
+        // -c value changes the emitted row, so it must move the bounded digest (review 2026-11-10).
+        context.Observed.Add("ci-derived-identity\0" + relativeProject + "\0" + decision.Decision
+            + "\0" + (decision.PackageId ?? "\0null") + "\0" + (decision.IdSource ?? "\0null")
+            + "\0" + (knownConfiguration ?? "\0null"));
+        return decision;
+    }
+
+    private static string DerivedIdentityGapDetail(string decision) => decision switch
+    {
+        ProjectFileReader.CiDerivedIdentityDecisions.NotSdkStyle => "packed project is not SDK-style; its package identity is not the filename default",
+        ProjectFileReader.CiDerivedIdentityDecisions.NotPackable => "packed project is IsPackable=false",
+        ProjectFileReader.CiDerivedIdentityDecisions.UnprovablePackable => "packed project's IsPackable is a non-literal or Conditioned assignment the bounded evaluator cannot resolve; never guessed",
+        ProjectFileReader.CiDerivedIdentityDecisions.ConditionalTestSdk => "a CONDITIONED Microsoft.NET.Test.Sdk reference (directly or via the nearest Directory.Build) cannot be evaluated in the bounded view — test-project status is unprovable, never silently skipped",
+        ProjectFileReader.CiDerivedIdentityDecisions.TestProject => "packed project references Microsoft.NET.Test.Sdk (directly or via the nearest Directory.Build) without a literal IsPackable=true",
+        ProjectFileReader.CiDerivedIdentityDecisions.DeclaresIdentity => "packed project declares a PackageId/AssemblyName whose value the bounded evaluator cannot resolve (tokens beyond $(MSBuildProjectName)) or which is not a safe package id; never guessed",
+        ProjectFileReader.CiDerivedIdentityDecisions.InheritedIdentity => "the nearest Directory.Build.props/.targets declares a package identity, is linked, or is unreadable; the filename default is not provable",
+        ProjectFileReader.CiDerivedIdentityDecisions.CustomImports => "packed project has a project-level Import (any Project attribute, including unevaluated expressions); an import can set identity or packability, so the filename default is not provable",
+        ProjectFileReader.CiDerivedIdentityDecisions.DeclaredId => "unreachable: a provable declared id emits a row, never a gap",
+        ProjectFileReader.CiDerivedIdentityDecisions.UnsafeFileName => "packed project declares no explicit PackageId and its filename is not a safe package id",
+        NotInInventoryDecision => "packed project is not in the scanned project inventory",
+        _ => "packed project is unreadable or exceeds the producer byte limit"
+    };
+
+    /// Operator hints (ci-hints.v1.json packWorkflows[].uses): a literal job-level reusable-workflow
+    /// call to a hinted shared workflow asserts THIS repo publishes packages (live shape: shared
+    /// dotnet-release-library.yml@main called with nuget_publication_path). Calls come ONLY from the
+    /// bounded structural parser of admitted workflow files — a file the validated reader rejects
+    /// (linked, oversized, malformed, unsupported) contributes no call, exactly as it contributes no
+    /// rows. The first call in ordinal (path, line) order is cited; every unclaimed inventoried project
+    /// whose filename default is provable becomes a derived-default ci producer.
+    private static void SweepHintedProjects(
+        IReadOnlyList<string> hintWorkflows,
+        IReadOnlyDictionary<string, string>? hintConfigurations,
+        IReadOnlyList<CiWorkflowJobCall> jobCalls,
+        IReadOnlyList<string> inventoryProjects,
+        StringComparer comparer,
+        CiDerivationContext context,
+        List<CiWorkflowProducerRow> rows,
+        List<CiWorkflowGap> gaps,
+        CancellationToken cancellationToken)
+    {
+        var hints = hintWorkflows.Select(NormalizeUses).Where(hint => hint.Length > 0)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        if (hints.Length == 0) return;
+        // the operator-asserted pack configuration per hint (ci-hints optional field, 2026-11-09):
+        // the shared workflow's pack call lives in an unscanned repo, so the configuration is
+        // operator knowledge — the only honest channel. Absent → derivation sees no known
+        // configuration and the conditioned-identity refusals stand.
+        // ref-variants of one workflow (@main/@v2) normalize to the SAME key (review 2026-11-10):
+        // group tolerantly; disagreeing configurations for one normalized workflow make the
+        // assertion ambiguous — the match resolves to unknown rather than aborting the scan.
+        // the operator assertion gets the SAME literal-grammar validation as a direct -c value
+        // (review round-4): a non-identifier token (%VAR%, 'Release|AnyCPU', ${{ }}) is UNKNOWABLE —
+        // dropped to unknown (sticky stands), never accepted as a known configuration.
+        var configByHint = hintConfigurations?
+            .GroupBy(kv => NormalizeUses(kv.Key), StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Select(kv => kv.Value)
+                    .Where(v => System.Text.RegularExpressions.Regex.IsMatch(v.Trim(), "^[A-Za-z0-9][A-Za-z0-9._-]*$"))
+                    .Select(v => v.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList(),
+                StringComparer.Ordinal);
+        context.Observed.Add("ci-hints\0" + string.Join('\0', hints));
+        var matchingCalls = jobCalls
+            .Where(candidate => candidate.Uses.Contains(".github/workflows/", StringComparison.Ordinal)
+                && hints.Any(hint => HintMatches(NormalizeUses(candidate.Uses), hint)))
+            .OrderBy(candidate => candidate.WorkflowPath, StringComparer.Ordinal)
+            .ThenBy(candidate => candidate.Line)
+            .ToArray();
+        if (matchingCalls.Length == 0) return;
+        var call = matchingCalls[0]; // the provenance witness: deterministic ordinal-first
+        // ALL matching hints speak, across EVERY matching call: an aliased call can match several
+        // hints, and a repo can call several hinted shared workflows (a Release line and a Debug
+        // line) — deriving under only the ordinal-first call's assertion silently mis-derives the
+        // other pack (review 2026-11-10). A single configuration wins; two distinct
+        // configurations anywhere across the matching calls are AMBIGUOUS (unknown — the
+        // stickiness stands and the gap names the project) rather than ordinal-first-wins.
+        var assertedConfigurations = configByHint is null
+            ? Array.Empty<string>()
+            : matchingCalls
+                .SelectMany(matched => configByHint
+                    .Where(kv => HintMatches(NormalizeUses(matched.Uses), kv.Key))
+                    .SelectMany(kv => kv.Value))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        var sweepConfiguration = assertedConfigurations is { Length: 1 } ? assertedConfigurations[0] : null;
+        foreach (var matched in matchingCalls) // every matching call shapes the derivation: all ride the digest
+            context.Observed.Add($"ci-hint-call\0{matched.WorkflowPath}\0{matched.Line}\0{matched.Uses}");
+        // Keep independent project-file claims. Within the CI lane a direct pack takes precedence.
+        var directlyPackedPaths = new HashSet<string>(comparer);
+        var unattributedPackages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows.Where(row => row.SignalsKind == "ci-pack-step"))
+        {
+            if (row.ProjectPath is { } path) directlyPackedPaths.Add(path);
+            else unattributedPackages.Add(row.Package);
+        }
+        var emitted = 0;
+        foreach (var project in inventoryProjects)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (directlyPackedPaths.Contains(project)) continue;
+            var identity = DeriveCiIdentity(context, project, sweepConfiguration);
+            if (identity.PackageId is { } id)
+            {
+                // Compare package identities only after derivation. A match supplies no project path to the direct claim.
+                if (unattributedPackages.Contains(id)) continue;
+                // declared-id: the chain resolved a DECLARED identity (PackageId/AssemblyName, bounded
+                // evaluation) under CI pack intent — a stronger claim than derived-default, never weaker
+                var provenance = identity.Decision == ProjectFileReader.CiDerivedIdentityDecisions.DeclaredId
+                    ? "declared-id"
+                    : "derived-default";
+                rows.Add(new CiWorkflowProducerRow(call.WorkflowPath, id, null, project, call.Line, call.Line,
+                    provenance, "ci-hint-workflow", identity.IdSource));
+                emitted++;
+            }
+            else if (!ProjectFileReader.CiDerivedIdentityDecisions.IsNonProducer(identity.Decision))
+            {
+                // The hint asserts publication but the id is not provable: partial, never silent.
+                // Anchored to the cited uses: call — the assertion that fired and the workflow file
+                // that carries it (review: gaps cited the project at a fabricated line 1).
+                gaps.Add(new(call.WorkflowPath, "ci-hint-id-unevidenced",
+                    $"{project}: {DerivedIdentityGapDetail(identity.Decision)}", call.Line));
+            }
+        }
+        if (emitted == 0)
+            gaps.Add(new(call.WorkflowPath, "ci-hint-no-projects",
+                "hinted shared workflow called but no unclaimed packable project found in the scanned inventory", call.Line));
     }
 
     private static void ReadWorkflows(
@@ -92,9 +288,10 @@ internal static class CiWorkflowProducerExtractor
         ScanOptions options,
         StringComparer comparer,
         IReadOnlyDictionary<string, ProducedPackageInfo> producedByPath,
+        CiDerivationContext context,
         List<CiWorkflowProducerRow> rows,
         List<CiWorkflowGap> gaps,
-        List<string> observed,
+        List<CiWorkflowJobCall> jobCalls,
         ref int files,
         ref long bytesRead,
         CancellationToken cancellationToken)
@@ -146,8 +343,8 @@ internal static class CiWorkflowProducerExtractor
                 stream.ReadExactly(bytes);
                 if (stream.ReadByte() != -1) throw new IOException("Changed workflow file");
                 var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-                observed.Add(relative + "\0" + hash);
-                ParseWorkflow(relative, bytes, root, producedByPath, rows, gaps, observed);
+                context.Observed.Add(relative + "\0" + hash);
+                ParseWorkflow(relative, bytes, root, producedByPath, context, rows, gaps, jobCalls);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -271,11 +468,35 @@ internal static class CiWorkflowProducerExtractor
         }
     }
 
-    /// Same package claimed by CI at one effective version collapses to the first deterministic
-    /// occurrence; two different versions are a self-contradiction gap with no fact (a human resolves).
+    // Suppress only filename defaults contradicted by a declared identity on the same project.
+    // A matching default still contributes its version to the per-package conflict check below.
     private static IReadOnlyList<CiWorkflowProducerRow> ResolveConflicts(
-        List<CiWorkflowProducerRow> rows, List<CiWorkflowGap> gaps)
+        List<CiWorkflowProducerRow> rows, List<CiWorkflowGap> gaps, StringComparer comparer)
     {
+        var perProjectIdentity = new List<CiWorkflowProducerRow>();
+        foreach (var group in rows.Where(row => row.ProjectPath is not null).GroupBy(row => row.ProjectPath!, comparer))
+        {
+            var declaredIds = group.Where(row => row.IdProvenance != "derived-default")
+                .Select(row => row.Package).Order(StringComparer.Ordinal).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (declaredIds.Count == 0)
+            {
+                perProjectIdentity.AddRange(group);
+                continue;
+            }
+            var kept = declaredIds.Order(StringComparer.Ordinal).First();
+            var additional = declaredIds.Count > 1 ? $" and {declaredIds.Count - 1} other declared IDs" : "";
+            foreach (var row in group)
+            {
+                if (row.IdProvenance != "derived-default" || declaredIds.Contains(row.Package))
+                    perProjectIdentity.Add(row);
+                else
+                    gaps.Add(new(row.WorkflowPath, "ci-producer-identity-conflict",
+                        $"kept {kept} (declared){additional}; suppressed {row.Package} (derived-default)", row.StartLine));
+            }
+        }
+        perProjectIdentity.AddRange(rows.Where(row => row.ProjectPath is null));
+        rows = perProjectIdentity;
+
         var resolved = new List<CiWorkflowProducerRow>();
         foreach (var group in rows.GroupBy(row => row.Package, StringComparer.OrdinalIgnoreCase))
         {
@@ -287,7 +508,9 @@ internal static class CiWorkflowProducerExtractor
                     $"{group.Key}: {string.Join(" | ", versions)}"));
                 continue;
             }
-            var ordered = group.OrderBy(row => row.WorkflowPath, StringComparer.Ordinal)
+            var ordered = group
+                .OrderBy(row => row.IdProvenance is "derived-default" ? 1 : 0) // provenance outranks file position: a declared claim never loses its row to a derived twin (review 2026-11-09)
+                .ThenBy(row => row.WorkflowPath, StringComparer.Ordinal)
                 .ThenBy(row => row.StartLine)
                 .ThenBy(row => row.EndLine)
                 .ToList();
@@ -325,6 +548,14 @@ internal static class CiWorkflowProducerExtractor
                 ["workflowPath"] = row.WorkflowPath
             };
             if (row.ProjectPath is not null) properties["projectPath"] = row.ProjectPath;
+            if (row.IdProvenance is "derived-default" or "declared-id")
+            {
+                properties["packageIdProvenance"] = row.IdProvenance; // declared-id (a declared identity the chain resolved) | derived-default (filename chain) — the CI lane's own honesty tiers
+                properties["packageIdSource"] = row.IdProvenance == "declared-id" && row.IdSource is not null
+                    ? row.IdSource
+                    : "MSBuildProjectName";
+                properties["packSignals"] = row.SignalsKind; // ci-pack-step (a direct dotnet pack command) | ci-hint-workflow (operator-asserted shared call)
+            }
             // Unresolvable versions are omitted entirely (never empty, never guessed) — the
             // consuming registry renders them as unevidenced.
             if (row.Version is not null) properties["version"] = row.Version;
@@ -372,13 +603,16 @@ internal static class CiWorkflowProducerExtractor
         byte[] bytes,
         string root,
         IReadOnlyDictionary<string, ProducedPackageInfo> producedByPath,
+        CiDerivationContext context,
         List<CiWorkflowProducerRow> rows,
         List<CiWorkflowGap> gaps,
-        List<string> observed)
+        List<CiWorkflowJobCall> jobCalls)
     {
+        var observed = context.Observed;
         try
         {
-            foreach (var script in new WorkflowParser(bytes).Parse())
+            var parser = new WorkflowParser(bytes);
+            foreach (var script in parser.Parse())
             {
                 if (!script.CommandShell)
                 {
@@ -405,9 +639,11 @@ internal static class CiWorkflowProducerExtractor
                             target, project?.PackageId, project?.ExplicitPackageId
                         }));
                     }
-                    ResolveOccurrence(occurrence, producedByPath, rows, gaps);
+                    ResolveOccurrence(occurrence, context, rows, gaps);
                 }
             }
+            // Published only after the whole file parsed: a file-level gap contributes no call.
+            foreach (var (uses, line) in parser.JobUses) jobCalls.Add(new(path, uses, line));
         }
         catch (WorkflowFormatException ex)
         {
@@ -468,6 +704,10 @@ internal static class CiWorkflowProducerExtractor
     private (int Column, string? JobId, bool Step)? _pendingItem;
     private int _index;
     private bool _sawContent;
+    private readonly List<(string Uses, int Line)> _jobUses = [];
+
+    /// Literal job-level `uses:` values (reusable-workflow calls); templated values are never calls.
+    public IReadOnlyList<(string Uses, int Line)> JobUses => _jobUses;
 
     public List<RunScript> Parse()
     {
@@ -712,6 +952,12 @@ internal static class CiWorkflowProducerExtractor
         if (mapping.Role == "step" && key == "run")
         {
             _stepRun = ParseRunValue(value, column, lineNo);
+            return;
+        }
+        if (mapping.Role == "job" && key == "uses")
+        {
+            var call = ClassifyLiteralScope(value, column);
+            if (call.State == 1 && call.Value is { } literalCall) _jobUses.Add((literalCall, lineNo));
             return;
         }
         if (mapping.Role == "step" && key is "working-directory" or "shell")
@@ -1041,7 +1287,7 @@ internal static class CiWorkflowProducerExtractor
     private sealed record PackOccurrence(
         string WorkflowPath, string? RawPackageId, string? RawVersion,
         string? ProjectTarget, bool TargetUnresolvable, int StartLine, int EndLine,
-        IReadOnlyDictionary<string, string> Env);
+        IReadOnlyDictionary<string, string> Env, string? Configuration = null);
 
     private static readonly string[] ValueTakingFlags =
     [
@@ -1063,6 +1309,19 @@ internal static class CiWorkflowProducerExtractor
             string? packageId = null;
             string? packageVersion = null;
             string? plainVersion = null;
+            string? configuration = null; // the known pack configuration — configuration-aware identity (2026-11-09)
+            // ONE command asserting TWO different configurations (-c Release /p:Configuration=Debug)
+            // is AMBIGUOUS: which assignment the build honors is not provable from the command
+            // text, so the configuration is unknown — the conditioned-identity stickiness stands
+            // rather than token order crowning a branch (review 2026-11-10; the same rule the
+            // hint sweep applies to disagreeing assertions). Repeating ONE value is not a conflict.
+            var configurationAmbiguous = false;
+            void AssertConfiguration(string value)
+            {
+                if (configuration is not null && !string.Equals(configuration.Trim(), value.Trim(), StringComparison.OrdinalIgnoreCase))
+                    configurationAmbiguous = true;
+                configuration = value;
+            }
             string? target = null;
             var unresolvableTarget = false;
             for (var i = 2; i < tokens.Count; i++)
@@ -1078,6 +1337,7 @@ internal static class CiWorkflowProducerExtractor
                     if (name.Equals("PackageId", StringComparison.OrdinalIgnoreCase)) packageId = assignedValue;
                     else if (name.Equals("PackageVersion", StringComparison.OrdinalIgnoreCase)) packageVersion = assignedValue;
                     else if (name.Equals("Version", StringComparison.OrdinalIgnoreCase)) plainVersion = assignedValue;
+                    else if (name.Equals("Configuration", StringComparison.OrdinalIgnoreCase)) AssertConfiguration(assignedValue);
                     continue;
                 }
                 if (token.StartsWith('-'))
@@ -1086,14 +1346,31 @@ internal static class CiWorkflowProducerExtractor
                     // flag can never invent a wrong target (targets must end in a project or
                     // solution extension).
                     var flag = token.Split(':', '=')[0];
-                    if (token == flag && ValueTakingFlags.Contains(flag, StringComparer.OrdinalIgnoreCase)) i++;
+                    if (token == flag && ValueTakingFlags.Contains(flag, StringComparer.OrdinalIgnoreCase))
+                    {
+                        i++; // the value is the next token
+                        if (i < tokens.Count && (flag.Equals("-c", StringComparison.OrdinalIgnoreCase) || flag.Equals("--configuration", StringComparison.OrdinalIgnoreCase)))
+                            AssertConfiguration(tokens[i]);
+                        continue;
+                    }
+                    if ((flag.Equals("-c", StringComparison.OrdinalIgnoreCase) || flag.Equals("--configuration", StringComparison.OrdinalIgnoreCase))
+                        && token.Length > flag.Length + 1)
+                        AssertConfiguration(token[(flag.Length + 1)..]); // the ':'-attached form: -c:Release
                     continue;
                 }
                 if (target is null && unresolvableTarget == false && IsProjectOrSolutionPath(token))
                     target = ResolveTarget(root, script.WorkingDir, token, ref unresolvableTarget);
             }
+            // a configuration is KNOWLEDGE only when it is a plain identifier literal: matrix
+            // expressions (${{ }}), env references ($VAR), percent-variables (%VAR% — shell:cmd
+            // expands them, review 2026-11-10), or anything non-identifier-shaped is UNKNOWABLE —
+            // recorded as null so the conditioned-identity stickiness stands instead of a guessed match.
+            var knownConfiguration = configurationAmbiguous
+                || string.IsNullOrWhiteSpace(configuration)
+                || !System.Text.RegularExpressions.Regex.IsMatch(configuration.Trim(), "^[A-Za-z0-9][A-Za-z0-9._-]*$")
+                ? null : configuration.Trim();
             yield return new PackOccurrence(workflowPath, packageId, packageVersion ?? plainVersion,
-                target, unresolvableTarget, startLine, endLine, script.Env);
+                target, unresolvableTarget, startLine, endLine, script.Env, knownConfiguration);
         }
     }
 
@@ -1312,13 +1589,41 @@ internal static class CiWorkflowProducerExtractor
         return tokens;
     }
 
+    private static bool HasUnverifiedProjectPath(string root, string relativePath)
+    {
+        if (Path.IsPathRooted(relativePath)) return true;
+        var current = root;
+        try
+        {
+            foreach (var segment in relativePath.Split('/'))
+            {
+                current = Path.Combine(current, segment);
+                if (File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint)) return true;
+            }
+        }
+        // A literal CI flag can supply identity for a project absent from this checkout.
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; }
+        return false;
+    }
+
     private static void ResolveOccurrence(
         PackOccurrence occurrence,
-        IReadOnlyDictionary<string, ProducedPackageInfo> producedByPath,
+        CiDerivationContext context,
         List<CiWorkflowProducerRow> rows,
         List<CiWorkflowGap> gaps)
     {
+        if (occurrence.ProjectTarget is { } projectPath && HasUnverifiedProjectPath(context.Root, projectPath))
+        {
+            gaps.Add(new(occurrence.WorkflowPath, "ci-producer-project-path-unavailable",
+                "linked or unverifiable project path", occurrence.StartLine));
+            return;
+        }
         string? packageId = null;
+        var derivedId = false;
+        string? derivedProvenance = null; // direct packs carry the decision's provenance, never a blanket derived-default (review round-6)
+        string? derivedIdSource = null;
         if (occurrence.RawPackageId is { } rawId)
         {
             // Effective id AFTER CI overrides: the flag wins; anything unevidenced is skipped.
@@ -1330,12 +1635,31 @@ internal static class CiWorkflowProducerExtractor
                     "unsafe PackageId", occurrence.StartLine));
             else packageId = rawId;
         }
-        else if (occurrence.ProjectTarget is { } target
-            && !target.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
-            && producedByPath.TryGetValue(target, out var produced)
-            && produced.ExplicitPackageId)
+        else if (occurrence.ProjectTarget is { } fileTarget
+            && !fileTarget.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
+            && !occurrence.TargetUnresolvable)
         {
-            packageId = produced.PackageId; // CI packs the project: its explicit declaration is the id evidence
+            // Derivation FIRST, always: the effective identity includes the nearest Directory.Build
+            // targets override, which a raw project-lane PackageId shortcut would miss.
+            // DERIVED (2026-10-22 live finding): the CI pack step is pack intent; when the packed
+            // project's bounded view proves nothing overrides the MSBuild default chain (no
+            // PackageId/AssemblyName in the project or its nearest Directory.Build.props/.targets,
+            // SDK-style, packable, not a test project), the filename default IS the package id.
+            // Anything that could override it is a typed gap — never a filename guess.
+            var derived = DeriveCiIdentity(context, fileTarget, occurrence.Configuration);
+            if (derived.PackageId is { } fileDerived)
+            {
+                packageId = fileDerived;
+                derivedId = derived.Decision != ProjectFileReader.CiDerivedIdentityDecisions.DeclaredId;
+                derivedProvenance = derivedId ? "derived-default" : "declared-id";
+                derivedIdSource = derived.IdSource;
+            }
+            else
+            {
+                // the packed project rides the gap detail so consumers can attribute it without re-reading the workflow (review round-6)
+                gaps.Add(new(occurrence.WorkflowPath, "ci-producer-id-unevidenced",
+                    $"{fileTarget}: {DerivedIdentityGapDetail(derived.Decision)}", occurrence.StartLine));
+            }
         }
         else if (occurrence.TargetUnresolvable)
         {
@@ -1377,7 +1701,10 @@ internal static class CiWorkflowProducerExtractor
                 && !attributed.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
                 ? attributed
                 : null,
-            occurrence.StartLine, occurrence.EndLine));
+            occurrence.StartLine, occurrence.EndLine,
+            derivedProvenance ?? (derivedId ? "derived-default" : "declared"),
+            "ci-pack-step",
+            derivedIdSource));
     }
 
     /// Resolves a flag value that is exactly one ${{ env.NAME }} expression against the

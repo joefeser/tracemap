@@ -121,7 +121,10 @@ public static partial class WebFormsReviewPreflightCommand
         node-limit report outputs without scanning or changing the original run.
         query-recovery --bundle <bundle> accepts the same bounded query options.
         query-recovery --bundle <bundle> --handler <method-name> counts retained handler paths only.
-        requery-handler --run <retained-run> --bundle <completed-report-or-recovery-bundle> --handler <method-name> --out <new-folder> [--surface-name DbDataAdapter.Fill] [--traversal-scope compiled-il] [--max-depth <1..64>]
+        requery-handler --run <retained-run> --bundle <completed-report-or-recovery-bundle> --handler <method-name> --out <new-folder> [--surface http-client] [--surface-name DbDataAdapter.Fill] [--traversal-scope compiled-il] [--max-depth <1..64>]
+          HTTP surface requires a source handler; incompatible with surface-name, compiled-il, compiled-root and method-graph. Default remains database-operations.
+          With HTTP, substitute --source-root <local-root.json> for --handler to select an exact retained MethodDeclared outside the previous report roots.
+          Source-root JSON requires sourceIndexId, scanId, commitSha and symbolId; all are verified against the receipt-bound index.
         Substitute --compiled-root <local-root.json> for --handler to select one exact retained compiled method
         by sourceIndexId, scanId, commitSha and symbolId, even when absent from the original report roots.
         Compiled-root path queries use compiled-il traversal; original inputs are not rescanned.
@@ -338,7 +341,7 @@ public static partial class WebFormsReviewPreflightCommand
         if (config.ParentScanRoot is not null)
         {
             foreach (var name in new[] { "scan-manifest.json", "facts.ndjson", "index.sqlite", "report.md", "logs/analyzer.log" })
-                await Add("parent-" + name, Child(config.ParentScanRoot, name), name == "scan-manifest.json" ? 4_194_304 : config.Budgets.MaxRetainedArtifactBytes);
+                await Add("parent-" + name, Child(config.ParentScanRoot, name), name == "scan-manifest.json" ? ScanManifest.MaxReviewBytes : config.Budgets.MaxRetainedArtifactBytes);
             var snapshotManifest = Child(config.ParentScanRoot, SourceSnapshotRetention.ManifestName);
             var snapshotRoster = Child(config.ParentScanRoot, SourceSnapshotRetention.RosterName);
             if (Path.Exists(snapshotManifest) != Path.Exists(snapshotRoster)
@@ -349,7 +352,7 @@ public static partial class WebFormsReviewPreflightCommand
                 await Add("parent-" + SourceSnapshotRetention.ManifestName, snapshotManifest, 1_048_576);
                 await Add("parent-" + SourceSnapshotRetention.RosterName, snapshotRoster, config.Budgets.MaxRetainedArtifactBytes);
             }
-            var bytes = await ReadSmallAsync(Child(config.ParentScanRoot, "scan-manifest.json"), 4_194_304, cancellationToken);
+            var bytes = await ReadSmallAsync(Child(config.ParentScanRoot, "scan-manifest.json"), ScanManifest.MaxReviewBytes, cancellationToken);
             if (Digest(bytes) != inputs.Single(input => input.Role == "parent-scan-manifest.json").Sha256) throw Fail("INPUT_CHANGED");
             using var parent = JsonDocument.Parse(bytes);
             RejectDuplicateProperties(bytes);
@@ -426,7 +429,12 @@ public static partial class WebFormsReviewPreflightCommand
             budget.IlMaxText is < 71 or > 65_536 || budget.MaxParentFacts is < 1 or > 100_000_000 ||
             budget.IlMaxBodies is < 1 or > 1_000_000 ||
             budget.MaxFactLineChars is < 128 or > 16_777_216) throw Fail("BUDGET_INVALID");
+        if (config.PdbInputs.Length > PdbArtifactLimit(budget)) throw Fail("PDB_LANE_INPUT_LIMIT");
     }
+
+    // The native aggregate input budget must not exceed the PDB reader's own supported lane ceiling.
+    internal static int PdbArtifactLimit(WebFormsReviewBudgets budget) =>
+        Math.Min(budget.MaxInputFiles, new PdbInputLimits().MaxArtifactCount);
 
     internal static void ValidateReportBudgets(WebFormsReviewReportBudgets budget)
     {

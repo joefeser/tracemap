@@ -2,6 +2,274 @@
 
 Operator examples use generic site, page, and handler names. Historical receipts remain bound to their recorded input bytes; genericized examples do not establish a fresh platform validation result.
 
+## Bounded offline SQL Server `Field<T>` / `Field(Of T)` column-identity read evidence
+[SQLSERVER_FIELD_READ_EVIDENCE.md](validation/SQLSERVER_FIELD_READ_EVIDENCE.md) documents the
+additive sibling `sqlServerFieldReadState` on Fill facts (C# 0.22.20 / VB 0.10.23): the unchanged
+DataTable, DataSet, private-helper and internal-helper row rules with `Field<T>(string)` /
+`Field<T>(int)` (C# extension, VB reduced form, checked defining assembly) admitted as column
+name/ordinal reads, one site per direct Fill or helper call site, the separate
+`sqlserver-field-read-bindings/1` digest per `(factId, siteIndex)` and the `sqlserver-field-read`
+route. The type argument is recorded, never compared; Phase 2-5 states keep refusing Field reads.
+Shared Core and both adapters change: run the new tests with the retained SQL/DNN tests and
+Python guards, commit, then the frozen full Debug -warnaserror suite. Afterwards, sequentially at
+the committed head: the eight retained SQL smokes with unchanged denominators (52-case 8/12/32;
+result JSON 36/10/36, DDL 36/10/58, 20 refusals; table per language 22/5/44, 24 refusals;
+DataTable per language 54/12/88 over 148 cases, 22 refusals; DataSet per language 78/12/88 over
+169 cases, 24 refusals; helper per language 42/15/58 over 115 cases, 24 refusals; internal-helper
+per language 36/12/30 over 78 cases, 24 refusals), the new Field-read smoke (per language 39/18/21
+over 75 cases, 26 refusals), the pinned C#/VB OSS adapter smoke (reduced coverage; no SQL calls
+there) and, only on the reviewed disposable context, the extended linked live harness (34 cases
+20/6/8, 54 runtime checks).
+## Bounded offline SQL Server internal-helper-returned DataTable/DataSet evidence (cross-document callers)
+[SQLSERVER_INTERNAL_HELPER_RESULT_EVIDENCE.md](validation/SQLSERVER_INTERNAL_HELPER_RESULT_EVIDENCE.md)
+documents the additive sibling `sqlServerInternalHelperResultState` on Fill facts (C# 0.22.18 /
+VB 0.10.21): one `internal` / `Friend` static helper execution plus one entry per call site in
+any ordinary document of the same registered compilation, each with its repo-relative path, the
+separate `sqlserver-internal-helper-result-bindings/1` digest per `(factId, callerIndex)` and the
+`sqlserver-internal-helper-result` route. Both adapters register a compilation document scope.
+Shared Core and both adapters change: run the new tests with the retained SQL/DNN tests and
+Python guards, commit, then the frozen full Debug -warnaserror suite. Afterwards, sequentially at
+the committed head: the seven retained SQL smokes with unchanged denominators (52-case 8/12/32;
+result JSON 36/10/36, DDL 36/10/58, 20 refusals; table per language 22/5/44, 24 refusals;
+DataTable per language 54/12/88 over 148 cases, 22 refusals; DataSet per language 78/12/88 over
+169 cases, 24 refusals; helper per language 42/15/58 over 115 cases, 24 refusals), the new
+internal-helper smoke (per language 36/12/30 over 78 cases, 24 refusals), the pinned C#/VB OSS
+adapter smoke (reduced coverage; no SQL calls there) and, only on the reviewed disposable
+context, the unchanged linked live harness (12/4/6, 42 runtime checks).
+## Bounded offline SQL Server helper-returned DataTable/DataSet evidence (one helper level)
+[SQLSERVER_HELPER_RESULT_EVIDENCE.md](validation/SQLSERVER_HELPER_RESULT_EVIDENCE.md) documents
+the additive sibling `sqlServerHelperResultState` on Fill facts (C# 0.22.17 / VB 0.10.20): one
+private same-document static helper execution plus one entry per call site, the separate
+`sqlserver-helper-result-bindings/1` digest per `(factId, callerIndex)` and the
+`sqlserver-helper-result` route over shapes admitted by the unchanged JSON, constant DDL and
+table DDL routes. The fixtures restore and build through the normal test project. Shared Core
+and both adapters change: run the new tests with the retained SQL/DNN tests and Python guards,
+commit, then the frozen full Debug -warnaserror suite. Afterwards, sequentially at the
+committed head: the six retained SQL smokes with their unchanged denominators (52-case 8/12/32;
+result JSON 36/10/36, DDL 36/10/58, 20 refusals; table per language 22/5/44, 24 refusals;
+DataTable per language 54/12/88 over 148 cases, 22 refusals; DataSet per language 78/12/88
+over 169 cases, 24 refusals), the new helper smoke (per language 42/15/58 over 115 cases, 24
+refusals), the pinned C#/VB OSS adapter smoke (reduced coverage; no SQL calls there) and, only
+on the reviewed disposable context, the linked live harness
+([SQLSERVER_LIVE_PROVIDER_VALIDATION.md](validation/SQLSERVER_LIVE_PROVIDER_VALIDATION.md)).
+## Bounded offline SQL Server SqlDataAdapter.Fill(DataSet) → first-table DataRow evidence
+[SQLSERVER_DATASET_EVIDENCE.md](validation/SQLSERVER_DATASET_EVIDENCE.md) documents the
+additive sibling `sqlServerDataSetState` on Fill facts (C# 0.22.15 / VB 0.10.18), the separate
+`sqlserver-dataset-bindings/1` digest and the `sqlserver-dataset-result` route over shapes
+admitted by the unchanged JSON, constant DDL and table DDL routes. The fixtures restore and
+build through the normal test project; never rely on a prior manual fixture restore. Shared
+Core and both adapters change: run the new tests with the retained SQL/DNN tests and Python
+guards, commit, then the frozen full Debug -warnaserror suite. Afterwards, sequentially at the
+committed head: the retained 52-case smokes (8/12/32), result smoke (JSON 36/10/36, DDL
+36/10/58, 20 refusals), table smoke (per language 22/5/44, 24 refusals), DataTable smoke (per
+language 54/12/88 over 148 cases, 22 refusals), the new DataSet smoke (per language 78/12/88
+over 169 cases, 24 refusals) and the pinned C#/VB OSS adapter smoke (reduced coverage; no SQL
+calls there). No SQL, containers or private inputs.
+## Bounded offline SQL Server SqlDataAdapter.Fill → DataTable/DataRow evidence
+[SQLSERVER_DATATABLE_EVIDENCE.md](validation/SQLSERVER_DATATABLE_EVIDENCE.md) documents the
+additive `sqlServerDataTableState` on Fill facts (C# 0.22.14 / VB 0.10.17), the separate
+`sqlserver-datatable-bindings/1` digest and the `sqlserver-datatable-result` route over shapes
+admitted by the unchanged JSON, constant DDL and table DDL routes. Shared Core and both
+adapters change: run the new tests with the retained SQL/DNN tests and Python guards, commit,
+then the frozen full Debug -warnaserror suite. Afterwards, sequentially at the committed head:
+the retained 52-case smokes (8/12/32), result smoke (JSON 36/10/36, DDL 36/10/58, 20 refusals),
+table smoke (per language 22/5/44, 24 refusals), the new DataTable smoke (per language
+54/12/88 over 148 cases, 22 refusals) and the pinned C#/VB OSS adapter smoke (reduced coverage;
+no SQL calls there). No SQL, containers or private inputs.
+## Bounded offline SQL Server table-backed result shapes
+[SQLSERVER_TABLE_RESULT_EVIDENCE.md](validation/SQLSERVER_TABLE_RESULT_EVIDENCE.md)
+documents the opt-in `sqlserver-ddl-table-result` route: bounded CREATE TABLE plus one
+unconditional SELECT of direct columns from one admitted table, compared with the unchanged
+reader evidence (no extractor change). Shared Core changes, so run the new tests with the
+retained SQL/DNN tests and Python guards, commit, then the frozen full Debug -warnaserror
+suite. Afterwards, sequentially at the committed head: the retained 52-case smokes (8/12/32),
+the retained result smoke (JSON 36/10/36, DDL 36/10/58, 20 refusals) and the new table smoke
+(per language 22/5/44 over 64 cases, 24 refusals). No SQL, containers or private inputs.
+## Bounded offline SQL Server result-column / reader evidence
+[SQLSERVER_RESULT_COLUMN_EVIDENCE.md](validation/SQLSERVER_RESULT_COLUMN_EVIDENCE.md)
+documents the additive `sqlServerReaderState` source evidence (C# 0.22.13 / VB
+0.10.16), independent JSON and narrow DDL first-result shapes, exact reader-digest
+bindings and the column-identity/ordinal-bound comparison. This changes shared Core
+and both semantic adapters, so run SqlServerResultColumnEvidenceTests with the
+retained DDL/parameter/DNN tests and the Python guards, commit, then the frozen full
+Debug -warnaserror suite. Afterwards, sequentially at the committed head: the
+retained JSON and DDL 52-case smokes (8/12/32) and the new result smoke (per
+language JSON 18/5/18, DDL 18/5/29, 20 refusals). Record pinned OSS C#/VB adapter
+smoke results or explicit deferrals. No SQL, containers or private inputs.
+
+## Bounded offline SQL Server DDL parameter evidence
+
+[SQLSERVER_DDL_PARAMETER_EVIDENCE.md](validation/SQLSERVER_DDL_PARAMETER_EVIDENCE.md)
+documents the separate opt-in public synthetic DDL origin, pinned ScriptDom AST,
+explicit file/identity/digest admission, fail-closed bounds and unknown facets.
+Run SqlServerDdlEvidenceTests with the retained SqlServerParameterEvidenceTests and
+DnnSqlValidationTests, Python harness guards, then commit and freeze source/revision/
+build outputs for the full Debug -warnaserror suite. Only after full completion,
+run the original 52-case JSON smoke and the independent DDL smoke sequentially in
+new directories. Both retain 8 bounded matches / 12 mismatches / 32 unknowns and
+25 unbound-call gaps per report. No extractor change; pinned C#/VB OSS, non-.NET
+and Windows reruns are explicitly deferred with limits in the spec state.
+No SQL, containers, private input, application or live/catalog acceptance follows.
+
+## Offline SQL Server synthetic parameter evidence
+
+[SQLSERVER_PARAMETER_EVIDENCE.md](validation/SQLSERVER_PARAMETER_EVIDENCE.md)
+documents the opt-in native producer/admission/report seam, conservative length/
+direction/default policies and exact 52-case C#/VB matrix. Run
+SqlServerParameterEvidenceTests plus DnnSqlValidationTests, the existing Python
+harness guards, full Debug solution -warnaserror and the native offline smoke at
+the committed head. This shared-core change requires the full lane. Relevant
+pinned C#/VB OSS adapter smokes remain extraction/artifact checks with explicitly
+partial build/coverage, never SQL execution or deployment proof. No private input,
+SQL, Docker or application method executes. Schema/parameter evidence is separate
+from source reachability and the existing closed PostgreSQL/harness receipts.
+
+## Bounded DNN SQL harness (#908)
+
+[DNN_SQL_VALIDATION.md](validation/DNN_SQL_VALIDATION.md) records the public pin,
+one independently inspected logical route, actual partial scanner observations,
+C#/VB synthetic controls and the separately gated SQL Server 2022 runbook.
+Run `DnnSqlValidationTests`, the Python `test_dnn_sql_harness.py` guards, both
+compile-only fixture builds and a native CLI smoke. Fixture ProjectReferences
+touch the test project, so run the full Debug solution suite with `-warnaserror`.
+Default tests fetch no DNN source and need no database, IIS or private inputs;
+ordinary NuGet restore remains a build prerequisite. Live SQL is NOT RUN.
+
+## Public synthetic H4 lifecycle/HTTP regression
+
+`HttpEntryBoundaryRegressionTests` reuses `samples/http-entry-boundaries` and
+its real signed net48 System.Web metadata. The lifecycle override retains a
+Tier1Semantic helper-to-HTTP path; the independent Tier2Structural
+framework-lifecycle-candidate survives grouped handoff JSON and HTML without
+becoming a traversed edge. A shallow query preserves explicit truncation/gaps.
+HTTP-bearing same-name and unrelated-override controls receive no lifecycle
+candidate. The projectless unresolved-framework case retains independently
+resolved HTTP paths, compiler diagnostics and reduced coverage, with no lifecycle
+claim. Existing source harness cases remain non-framework controls.
+
+For this fixture/test/docs-only slice, run the focused HttpEntryBoundaryRegression,
+GroupedCompiledPathHandoff and WebFormsReviewExecutionTestsHandlerHttp gate with
+Debug `-warnaserror`, then the reduced leaf lane selected by
+`scripts/select_dotnet_test_lane.py`. The latter is partial: OutboundHttp,
+SqlDatabaseMatrix and WebFormsReview families are excluded (the focused gate
+separately includes HandlerHttp). Run a synthetic CLI scan and exact override
+HTTP query; never execute the sample. Shared-core fixes would require the full
+Debug suite. No extractor/reporting algorithm or schema change is intended.
+
+Prerequisite: restore Microsoft.NETFramework.ReferenceAssemblies.net48 1.0.3;
+modern .NET is not System.Web. Unresolved identity is partial evidence, never
+an equivalent semantic lifecycle positive. SQL, actual HTTP requests, runtime
+dispatch, IIS hosting and private-application acceptance remain unproven.
+
+Validation receipt for this synthetic slice (macOS, SDK 10.0.302; base freshly
+fetched origin/dev `0411d0c4bd1c77b579e77bea01cecb06a25a663d`):
+
+```sh
+dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj -c Debug -warnaserror --nologo --filter 'FullyQualifiedName~HttpEntryBoundaryRegressionTests|FullyQualifiedName~GroupedCompiledPathHandoffTests|FullyQualifiedName~WebFormsReviewExecutionTestsHandlerHttp'
+# 83 passed, 0 failed, 0 skipped; 41 seconds.
+dotnet test src/dotnet/TraceMap.sln -c Debug -warnaserror --nologo --filter 'FullyQualifiedName!~WebFormsReview&FullyQualifiedName!~SqlDatabaseMatrixTests&FullyQualifiedName!~OutboundHttp'
+# Partial reduced lane: 4223 passed, 0 failed, 3 skipped; 13m 51s.
+```
+
+Existing skips: opt-in full golden sweep, Python provenance interoperability
+(`TRACEMAP_PROVENANCE_PYTHON` unset), Windows deep ASP.NET corpus. No private
+corpus was accessed. The public CLI scan retained 192 facts; the exact
+`Global.HttpEntrySamples.LifecycleWidget.CreateChildControls()` HTTP query with
+legacy roots and max depth 16 retained one Tier1 path and a separate Tier2
+candidate. Its eight gaps remain explicit (four truncation, two unavailable
+extractors, one no-remoting-evidence and one unlinked surface); coverage stays
+ReducedCoverage. No scanner/reporting defect was demonstrated; production code
+and extractor versions are unchanged. Full suite, pinned adapter smokes and
+private/runtime acceptance were not run for this leaf-only slice.
+
+## Bounded WebRequest method evidence
+
+`HttpRequestMethodEvidenceTests` covers C# and VB fresh-local constant Method
+assignments, content/header/stream preparation, structured try blocks, and
+fail-closed controls for aliases, escapes, overwrites, conditional writes, loops,
+captures, parameter receivers, dynamic/custom verbs and VB unstructured error
+handling. Native sample scans pin deterministic facts, SQLite and grouped-handoff
+POST preservation. The dedicated `samples/http-request-method-evidence` projects
+are separate from the closed overload inventory in `samples/outbound-http-coverage`.
+Samples are compile/scan-only: never execute their requests.
+
+Run the focused HttpRequestMethodEvidenceTests, OutboundHttpCoverageTests,
+OutboundHttpLegacyCoverageTests and ProjectlessVisualBasicHttpTests, followed by
+the full Debug solution suite with `-warnaserror`. This source extraction change
+requires csharp-semantic/0.22.6 or vb-semantic/0.10.9 and a fresh scan; an old index
+cannot acquire assignment evidence by requery. The existing HTTP rule and tiers
+remain unchanged. Assignment lines are additive provenance, not runtime proof.
+The method-body operation walk refuses inputs over 20,000 operations and any
+loop/jump; unsupported shapes remain UNKNOWN rather than attempting general
+control-flow or interprocedural inference. EndGetResponse is not inferred.
+
+Invalid operations are tolerated only inside isolated expression/declaration
+statements directly owned by a block, whose identifier syntax does not mention
+the request local (case-insensitive for VB). Invalid request uses, unresolved
+conditions and unsupported structure still refuse inference. Syntax checking is
+required because invalid binding can omit local-reference operations. Compiler
+diagnostics and partial coverage remain reported; this does not certify a clean
+application build. Synthetic partial scans pin this separation in both languages.
+
+## Retained handler HTTP reporting
+
+The compile-only
+`samples/http-entry-dual-terminal` fixture pins two independent terminals from a
+shared event/helper/constructor chain, cycle truncation, a downstream-root control,
+and a shallow-depth negative. Source-root receipts use
+`single-source-method-retained-static-review-not-parity`, not the compiled-method
+claim label. This changes labeling, not extraction or traversal tiers.
+
+Grouped HTML exposes the existing `header.webFormsEntries` inventory separately
+with or without `IncludeLegacyRoots`; root selection must not suppress this inventory.
+Shareable legacy views still omit the private inventory; their privacy boundary is unchanged.
+The signed-framework regression covers both ordinary and bounded legacy-root readers,
+equal candidate inventories, actual HTTP paths and no synthetic candidate call edges.
+The completed isolated fresh-scan prompt is retired.
+
+The inventory is separate
+from call paths, including lifecycle candidates, their provenance and unresolved
+boundaries. Null and empty inventories are explicitly non-conclusive. Rendering
+does not derive new relationships, change tiers, or add framework dispatch edges.
+`GroupedCompiledPathHandoffTests.Entry_inventory_is_visible_without_becoming_a_call_edge`
+pins candidate/empty/unavailable output, HTML escaping and lossless path preservation.
+`HttpEntryBoundaryRegressionTests.Real_webforms_framework_keeps_override_body_and_host_entry_separate`
+also exercises the HTML against the public signed-framework VB fixture. No rescan is authorized.
+
+`webforms-review requery-handler --surface http-client` selects outbound HTTP
+terminals in the same verified retained combined index. It requires `--handler` or `--source-root`
+and rejects compiled roots, compiled-only traversal, database surface-name filters
+and method-graph mode. Omitting the option preserves the database default. Input
+admission, root uniqueness, traversal limits, receipts and provenance checks are
+unchanged; extractor and path-algorithm versions are unchanged because this is CLI
+exposure of an existing terminal family, not a new evidence or traversal rule.
+
+`WebFormsReviewExecutionTestsHandlerHttp` pins successful native reporting from a
+synthetic projectless VB handler through a helper to an HTTP terminal, including
+the retained syntax rule, tier, source line and supporting evidence, plus selector
+rejections and database-default isolation. This is static candidate evidence, not
+proof that a request ran. The full Debug suite with `-warnaserror` is required for
+this CLI change. Select the actual HTTP handler, not a database root.
+
+## Package producer repair gate (#900)
+
+Run `dotnet test src/dotnet/TraceMap.sln --filter 'FullyQualifiedName~PackageProducedTests|FullyQualifiedName~CentralPackageVersion|FullyQualifiedName~CiWorkflow' -warnaserror`,
+then the full Debug solution suite with `-warnaserror`. Project-file extractor
+0.4.2 requires a fresh scan. The synthetic matrix covers SDK declaration forms,
+case-insensitive final property assignments including empty values, pack signals
+before/after identity, earlier version spans, and test-SDK/false/naming-only
+refusals. Dependency scan tests retain same-ID targets with distinct identity
+provenance, line-attributed unresolved gaps, deterministic repeats and independent
+ID-list/evidence-list bounds. Include values are hashed, never emitted raw.
+The bounded-omission matrix covers resolved/unresolved edges in separate and
+semicolon-separated declarations, complete retained provenance beyond the JSON
+summary cap, the 256-reference/258-gap ceiling and the exact 1 MiB XML boundary.
+References beyond the retention bound remain count-only, explicitly partial.
+Smoke a trusted synthetic repository through the CLI and inspect PackageProduced,
+AnalysisGap and reduced manifest coverage. No downloaded project or arbitrary
+import is evaluated for these tests; nearest Directory.Build.props and general
+MSBuild property/condition/import evaluation remain deferred.
+
 ## WebForms entry relationship gate (#873)
 
 Run `HttpEntryBoundaryRegressionTests` with the focused HTTP/VB/WebForms,
@@ -319,8 +587,8 @@ Run these before opening or updating a PR that changes scanner behavior:
 The build must not introduce compiler or analyzer warnings. Resolve warnings before pushing the PR; narrowly suppress a proven tool false positive only at the affected call and protect the intended behavior with a test.
 
 ```bash
-dotnet build src/dotnet/TraceMap.sln
-dotnet test src/dotnet/TraceMap.sln
+dotnet build src/dotnet/TraceMap.sln -c Debug -warnaserror
+python3 scripts/run_dotnet_sdk_groups.py
 npm run check --prefix src/typescript
 JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home gradle -p src/jvm test
 python3 -m venv /tmp/tracemap-python-venv
@@ -330,6 +598,36 @@ PYTHON_BIN=/tmp/tracemap-python-venv/bin/python ./scripts/smoke-python-endpoints
 python3 scripts/test_validate_adapter_artifacts.py
 ./scripts/check-private-paths.sh
 ```
+
+### SDK isolation
+
+Install both the current .NET 10 SDK and the exact version in
+`samples/sql-database-matrix/global.json`, including targeting packs. Verify
+`dotnet --version` from that directory. MSBuild registration lasts for the
+process. Running all tests in one host can therefore make the first semantic
+scan choose the wrong toolset for later cases. Do not relax the fixture pin.
+
+The runner above starts two test hosts per shard, including the unfiltered
+local run. Mark a test that loads a project under the pinned SQL tree with
+`[Trait("SdkGroup", "SqlMatrix")]` at method or whole-class scope. Leave
+unrelated methods unmarked. Do not mix projects requiring different SDKs
+within a single test. Compiled-only and projectless inputs do not by
+themselves require the SQL SDK. New unmarked classes still run by default.
+
+For the minimal collision use
+`python3 scripts/run_dotnet_sdk_groups.py --filter 'FullyQualifiedName~MsBuildRuntimeRegistrationTests|FullyQualifiedName~SqlDatabaseMatrixTestsNet45.'`.
+Expect one default case and two pinned cases. The selector's OR arms are
+each intersected with the group predicate. Use a fresh results directory:
+`default.trx` and `sql.trx` are siblings for one shard, not separate shards.
+An empty filtered half is diagnostic only (`.empty`); an empty selection fails.
+
+## WITS-reviewed merges
+
+Wait for all GitHub checks to pass and ACK to report `merge_ready` on the PR head. The owner signs the reviewed head SHA, base SHA and check evidence with a passkey in WITS. Immediately before dispatch, the laptop runner rereads all three. If the head, base or checks have changed, it stops. Capture fresh evidence, rerun ACK and obtain a new passkey approval before trying again.
+
+GitHub enforces the approved head SHA with `gh pr merge --merge --match-head-commit`. The base and checks can still change between the laptop’s final read and GitHub creating the merge commit. The owner accepts that window for this workflow. After the merge, WITS checks both parents and rereads the checks so it can flag a different base or a non-green result for investigation. This detects a discrepancy after the commit already exists.
+
+Verify the merge by comparing the commit in the WITS receipt with GitHub’s merge commit and its parents with the approved base and head. If the runner loses contact after dispatch, it reads the existing GitHub merge on recovery and reconciles the receipt. An open PR with uncertain dispatch or a mismatched receipt requires owner investigation.
 
 ## Pull Request Test Lane (change-impact v1)
 
@@ -380,12 +678,28 @@ and the table carries the generator's SHA-256 and the SHA-256 of its privacy-pro
 input (the class map only — never a trx, which names the machine and its paths); the
 selector recomputes the input digest on load, so a hand-edited table fails the run.
 Heaviest class first into the lightest of four bins packs the bins to within a class of
-each other. The current table is the hosted shard run at `64d523d43`: 224 classes,
-4,394 cases, 61.1 hosted test-minutes, 15.3 per bin. The floor under any packing is the
-longest serialized class — `IlBodyEvidenceExtractorTests`, 95 cases on one thread for
-5.6 minutes — so the shard that holds it cannot finish its tests sooner whatever else it
-carries; splitting that class is the next lever, as #885 and #887 were for the SQL-matrix
-and Web Forms lanes.
+each other. The current table is the hosted shard run at `5b4f4f7fa`: 236 classes,
+4,394 cases, 53.6 hosted test-minutes, 13.4 per bin. The floor under any packing is the
+longest serialized class: xunit runs a class's cases on one thread, so a shard cannot
+finish its tests sooner than its longest class, whatever else it carries.
+`IlBodyEvidenceExtractorTests` was that floor (95 cases, 5.6 minutes on one thread); it
+is now nine sibling classes — the original plus `…Decoding`, `…ArtifactsAndReaders`,
+`…Collections`, `…EventWiring`, `…LateBinding`, `…Narrowing`, `…OverloadAmbiguity` and
+`…Receivers`, 18 cases and 1.4 minutes at most — whose names all contain
+`IlBodyEvidenceExtractorTests`, so every existing `--filter` lane still matches the whole
+family; the helpers they share live in `IlBodyEvidenceExtractorShared`. A class the
+table does not yet list runs in `rest` until the table is regenerated from the next
+full-lane run, which is exactly how the siblings ran on the pull request that split
+them. The next two floors went the same way: `IlRewriteEvidenceExtractorTests` (43
+cases, 3.3 minutes on one thread) is now three siblings — the original, `…Gaps` and
+`…LanesAndArtifacts`, with the helpers in `IlRewriteEvidenceExtractorShared` — and
+`OutboundHttpLegacyCoverageTests` (one legacy matrix of seven target frameworks in two
+languages, 3.7 minutes) runs its rows by language in `…CSharp` and `…VisualBasic`, which
+share the matrix body through `OutboundHttpLegacyCoverageShared`, while the original class
+keeps its projectless-website case; the family filters match every sibling as before.
+The longest serialized class is now `IlRewritePdbEvidenceExtractorTests` (30 cases,
+2.4–3.6 minutes across runs — hosted class times vary that much), then
+`WebFormsReviewPreparationTests` (70 cases, 2.2 minutes).
 
 Shards 1–3 are explicit class lists, `FullyQualifiedName~<class>.|…`. The trailing dot
 is the method separator in a test's fully qualified name, so `…ExecutionTests.` cannot
@@ -399,8 +713,8 @@ no classes is dropped. Only `rest`, which every lane keeps, runs the `scan` and 
 entry: the whole suite in one job on the self-hosted runner, as before.
 
 Verified with `dotnet test --list-tests` under each shard's filter and again by the shard
-runs themselves: full lane 1,347 + 878 + 1,096 + 1,073 = 4,394, the unfiltered total;
-reduced lane 1,329 + 685 + 1,088 + 945 = 4,047 = 4,394 − the 347 campaign-family cases.
+runs themselves: full lane 1,027 + 1,015 + 1,189 + 1,163 = 4,394, the unfiltered total;
+reduced lane 1,023 + 846 + 1,086 + 1,092 = 4,047 = 4,394 − the 347 campaign-family cases.
 Every count equals the table's class-level expectation, which the job summary prints per
 shard. Limitations: those expectations are class-level, so in the reduced lane a family
 token inside a listed class's *method* name would trim that shard by that one test (none
@@ -434,6 +748,41 @@ The same table is the local gate policy: before pushing a head whose changes are
 confined to leaf areas (review fixes, test-only edits, docs), run the touched lanes;
 run the full Debug suite with `-warnaserror` for shared-core changes and on the final
 head before merge.
+
+### Per-adapter PR gating, auxiliary workflow tiering, and parallel SQL lanes
+
+To keep single-change pull requests fast without reducing `dev`/`main` coverage:
+
+- **Per-adapter gating (`adapter-validation.yml`)**: `select_adapters()` in
+  `scripts/select_dotnet_test_lane.py` emits `run_typescript`, `run_python`, `run_jvm`,
+  `run_swift`, and `run_combine`. On pull requests, non-.NET adapters run when their
+  `src/<adapter>/`, `samples/<adapter>-*`, or adapter-consumed schema paths (such as
+  `docs/contracts/base44-static-evidence.v1.schema.json` for TypeScript) are touched; changes to cross-adapter
+  contract or shared-fixture paths (`TraceMap.Combine`, `TraceMap.Storage`,
+  `TraceMap.Cli/Program.cs`, `TraceMap.Reporting/CombinedDependencyReport.cs`,
+  `samples/sql-shape-fixtures/`, `samples/contract-deltas/`, `samples/modern-sample/`,
+  `rules/`, `validate-adapter-artifacts.py`, the selector, or the workflow), PRs touching
+  two or more non-.NET adapters, `push` events to `dev`/`main`, `workflow_dispatch`,
+  missing change data, and large change sets (250+ files) always run all five adapters
+  and `Five-adapter combine`.
+- **Parallel Windows SQL compatibility (`sql-database-compatibility.yml`)**: split into
+  three parallel `windows-latest` job definitions (four runners total) —
+  `sdk-and-regression-guards`, `native-compatibility` (matrix across
+  `--gates parameter,reader` and `--gates helper,field`), and `sql-cli-matrix` (using
+  `sql-coverage-smoke.py --jobs 4` across disjoint `(tfm, language)` fixtures; duplicate
+  HTTP CLI matrix coverage remains in `outbound-http-compatibility.yml` with `--jobs 4`).
+- **PR vs `dev`/`main` tiering across heavy Windows/multi-OS workflows**: pushes to
+  `dev`/`main` and manual dispatches keep blanket `src/dotnet/**` path triggers and full
+  OS matrices (`ubuntu-latest`, `macos-latest`, `windows-latest`). Pull requests scope
+  `pull_request.paths` to domain-relevant and shared scan/build paths and defer
+  `macos-latest` on `local-distribution-validation.yml` and
+  `compiled-dotnet-extended-validation.yml` to `dev`/`main` pushes and `workflow_dispatch`.
+- **PR concurrency cancellation and NuGet caching**: workflows targeting `dev`/`main`
+  key `concurrency.group` by `github.ref` for `pull_request` events (with
+  `cancel-in-progress: true`) and by `github.run_id` for `push`/`workflow_dispatch`
+  events (with `cancel-in-progress: false`), so superseded PR runs cancel immediately
+  while queued `dev`/`main` push runs are never replaced or cancelled. Hosted `.NET` jobs
+  cache `~/.nuget/packages` (skipped on self-hosted `push` runs).
 
 ## Web Forms large-index report memory
 
@@ -636,7 +985,11 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home gradle 
 For Swift adapter changes, run the Swift package and checked-in sample scans.
 The Swift package currently resolves a pinned SwiftSyntax dependency for
 source declaration/call extraction, so first-run validation may need network
-access for SwiftPM dependency restore:
+access for SwiftPM dependency restore. `swift test` needs XCTest, which ships
+with a full Xcode toolchain; when `xcode-select -p` points at
+`/Library/Developer/CommandLineTools`, prefix the command with
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` instead of changing
+the system selection:
 
 ```bash
 swift build --package-path src/swift
@@ -647,6 +1000,7 @@ swift run --package-path src/swift tracemap-swift scan --repo samples/swift-depe
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-http-api-client-surfaces --out /tmp/tracemap-swift-http-api-client-surfaces
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-ui-surfaces --out /tmp/tracemap-swift-ui-surfaces
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-storage-data-surfaces --out /tmp/tracemap-swift-storage-data-surfaces
+swift run --package-path src/swift tracemap-swift scan --repo samples/swift-sql-engine-attribution --out /tmp/tracemap-swift-sql-engine-attribution
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-diagnostics-reduced --out /tmp/tracemap-swift-diagnostics-reduced
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-metadata-reduced --out /tmp/tracemap-swift-metadata-reduced
 swift run --package-path src/swift tracemap-swift scan --repo samples/swift-metadata-unsupported --out /tmp/tracemap-swift-metadata-unsupported
@@ -681,6 +1035,7 @@ dotnet run --project src/dotnet/TraceMap.Cli -- combine --index /tmp/tracemap-sw
 dotnet run --project src/dotnet/TraceMap.Cli -- report --index /tmp/tracemap-swift-combined.sqlite --out /tmp/tracemap-swift-report
 dotnet run --project src/dotnet/TraceMap.Cli -- combine --index /tmp/tracemap-swift-storage-data-surfaces/index.sqlite --label swift --out /tmp/tracemap-swift-storage-combined.sqlite
 dotnet run --project src/dotnet/TraceMap.Cli -- report --index /tmp/tracemap-swift-storage-combined.sqlite --out /tmp/tracemap-swift-storage-report
+dotnet run --project src/dotnet/TraceMap.Cli -- export --index /tmp/tracemap-swift-sql-engine-attribution/index.sqlite --out /tmp/tracemap-swift-sql-engine-export --format json
 scripts/smoke-swift-route-flow.sh /tmp/tracemap-swift-route-flow-smoke
 ./scripts/check-private-paths.sh
 git diff --check
@@ -691,6 +1046,51 @@ For any adapter output produced by the commands above, run:
 ```bash
 python3 scripts/validate-adapter-artifacts.py <scan-output>
 ```
+
+For Swift SQL engine attribution changes, `swift test` and the self-tests cover
+the fixture, and `samples/swift-sql-engine-attribution` is the checked-in smoke.
+Confirm in `facts.ndjson`, `index.sqlite`, the JSON export and `report.md`:
+
+- `SqlTextUsed` and `QueryPatternDetected` facts for checked-in `.sql`
+  resources and generic wrapper calls carry `frameworkFamily=unknown`,
+  `engineEvidence=unknown` and `swift.storage.sql.v1`. The `FileInventoried`
+  facts of `.sql` resources use `swift.storage.sql.v1` too but state no engine:
+  they carry only `language`, `inventoryKind`, `relativePathHash`, `sizeBytes`
+  and `staticEvidenceOnly`. Only a SQLite-only API site such as
+  `sqlite3_prepare_v2` carries `frameworkFamily=sqlite`,
+  `engineEvidence=identified-api-site` and `swift.storage.sqlite.sql.v1`.
+- Text hash, shape hash, operation, table, `sqlSourceKind`, span and tier of
+  each SQL fact are the same values the previous adapter version produced; only
+  the family, rule ID and new `engineEvidence` differ. Never read the previous
+  version's SQLite labels on SQL resources as provider proof.
+- Four `swift-storage-dynamic-sql` gaps keep the engine basis of their site: the
+  two interpolated sites (one `unknown`, one `sqlite` with
+  `engineEvidence=identified-api-site`) and two hits of the unchanged
+  indirect-argument pass on the `sql: String` parameter declarations (both
+  `unknown`). A dynamic wrapper call and an identified SQLite API site that
+  share a line emit two gaps on that line, each with its own site's basis (the
+  self-test covers it; the checked-in sample has no such line).
+- `Resources/empty.sql` emits `swift-storage-sql-resource-empty` and no SQL fact.
+  An unreadable resource cannot be checked in; the self-test covers it with
+  invalid UTF-8 (`swift-storage-sql-resource-unreadable`, no SQL fact).
+- Two scans of the fixture produce byte-identical `facts.ndjson`.
+- The self-test `legacySqlRowsRoundTripWithoutProviderPromotion` replays the 16
+  SQL rows `tracemap-swift/0.1.0` produced for this sample, stored in
+  `src/swift/Tests/TraceMapSwiftTests/Fixtures/swift-sql-engine-attribution-tracemap-swift-0.1.0.json`,
+  against the current adapter: span, tier, target and every content property
+  are preserved, the zero-byte resource is a gap instead of a fact, and no row
+  names SQLite unless it is an inline literal at an identified API site. Fact,
+  scan and commit IDs are not compared; they change with every scanner version.
+  To verify the frozen baseline, build the adapter at `2a43954cf4f6c95a3c69ca5bc093d5a042659ba7`
+  in a separate checkout and scan the current public sample with that binary.
+  Run `python3 scripts/swift_sql_legacy_fixture.py "$SCAN_DIR" | cmp - src/swift/Tests/TraceMapSwiftTests/Fixtures/swift-sql-engine-attribution-tracemap-swift-0.1.0.json`.
+  The generator hashes its own bytes and only the sorted, compact JSON projection
+  of the public rows. Changes to that projection require explicit fixture review.
+- The export of a `0.1.0` index and of a `0.2.0` index of this sample differ
+  only in the SQL rule split: `factsByRule` shows 16 facts under
+  `swift.storage.sqlite.sql.v1` for `0.1.0`, and 13 under `swift.storage.sql.v1`
+  plus 2 under `swift.storage.sqlite.sql.v1` for `0.2.0`; call edges and
+  relationships are the same.
 
 ## Microsoft Access Adapter Smoke
 
@@ -1848,7 +2248,14 @@ dotnet run --project src/dotnet/TraceMap.Cli -- scan --repo samples/sql-executio
 Inspect `facts.ndjson`, `index.sqlite`, `report.md`, and
 `logs/analyzer.log`. Expected facts include
 `SqlExecutionContextDeclared`, `SqlExecutionContextCandidate`, and cataloged
-`AnalysisGap` rows. Output must retain rule IDs, tiers, repo-relative spans,
+`AnalysisGap` rows. Context facts and statement-scoped context gaps carry
+`engineFamily` and `engineEvidence`: the sidecar's explicit steps are
+`declared`, PostgreSQL-distinctive syntax alone is
+`inferred-distinctive-syntax`, and portable shapes such as `SELECT`,
+`DROP TABLE` or `GRANT` stay `unknown` with a `missing-context-evidence` gap.
+A declaration that disagrees with the statement's syntax keeps the declared
+engine and emits `declared-engine-syntax-conflict`. Output must retain rule
+IDs, tiers, repo-relative spans,
 commit SHA, extractor version, coverage, and limitations while omitting raw SQL,
 directive/sidecar bodies, connection data, credentials, infrastructure names,
 scheduled command bodies, and local absolute paths. The report must describe
@@ -1884,11 +2291,21 @@ dotnet run --project src/dotnet/TraceMap.Cli -- scan --repo samples/postgres-arc
 
 Expected output includes `DatabaseLinkSurfaceDeclared`,
 `DatabasePrerequisiteCandidate`, `DatabaseLinkEdgeCandidate`, and cataloged
-archive-link gaps. Inspect NDJSON, SQLite, Markdown, and logs for rule IDs,
-tiers, commit SHA, extractor version, coverage, limitations, supporting fact
-IDs, and category-only context/direction. Connection inputs, user-mapping
-values, subscription data, scheduled bodies, infrastructure identifiers, and
-local paths must not appear. The report must not claim connectivity, applied
+archive-link gaps. Surfaces, prerequisite candidates, edges and gaps carry the
+`engineFamily` and `engineEvidence` of their statement: `declared` under a
+scoped context declaration, otherwise `inferred-distinctive-syntax` at best,
+never an attribution from the mechanism syntax alone. A prerequisite is
+`established-static-evidence` with an edge only when explicit engine evidence
+attributes both the surface and its supporting statement to PostgreSQL and the
+supporting statement has complete context coverage. In this fixture that holds
+for the declared `fdw.sql` and `logical.sql` chains; `cron.sql` and `dblink.sql`
+declare no engine, so their extension prerequisite is `reduced-static-evidence`
+with no edge. A candidate that names a supporting statement also carries
+`supportingEngineFamily` and `supportingEngineEvidence`. Inspect NDJSON, SQLite,
+Markdown, and logs for rule IDs, tiers, commit SHA, extractor version,
+coverage, limitations, supporting fact IDs, and category-only
+context/direction. Connection inputs, user-mapping values, subscription data,
+scheduled bodies, infrastructure identifiers, and local paths must not appear. The report must not claim connectivity, applied
 state, permissions, replication health, scheduling success, or archive
 correctness.
 
@@ -1904,9 +2321,17 @@ dotnet run --project src/dotnet/TraceMap.Cli -- scan --repo samples/postgres-per
 
 Expected output includes `DatabasePermissionDeclared`, permission-owned
 `DatabasePrerequisiteCandidate`, `DatabasePrerequisiteEvidence`, and cataloged
-permission gaps. Inspect NDJSON, SQLite, Markdown, and logs for the registry
-version, closed capability/status/reason codes, supporting or contradicting fact
-IDs, safe spans, rule/tier, coverage, and limitations. Raw SQL, role/object/
+permission gaps. The grants under a scoped `engine=postgresql` declaration use
+`database.postgres.permission.statement.v1`; the undeclared `ALTER ... OWNER
+TO`, `ALTER DEFAULT PRIVILEGES` and role-membership statements use
+`database.sql.permission.statement.v1` with `engineFamily=unknown`. Prerequisite
+candidates, coverage rows and gaps carry the engine evidence of their operation.
+The report section is `PostgreSQL Permission Prerequisite Evidence` because the
+declared grants are attributed, and each row states its own
+`engineFamily` / `engineEvidence` in the Engine column.
+Inspect NDJSON, SQLite, Markdown, and logs for the registry version, closed
+capability/status/reason codes, supporting or contradicting fact IDs, safe
+spans, rule/tier, coverage, and limitations. Raw SQL, role/object/
 infrastructure names, credentials, connection data, and local paths must be
 absent. `present-in-scripts` must be described as checked-in evidence only and
 must never claim effective or sufficient runtime access.
@@ -1921,16 +2346,70 @@ dotnet test src/dotnet/TraceMap.sln --filter FullyQualifiedName~PostgresSchemaMi
 dotnet run --project src/dotnet/TraceMap.Cli -- scan --repo samples/postgres-schema-migration --out /tmp/tracemap-postgres-schema-smoke
 ```
 
-Expected output may include `PostgresMigrationFileDeclared`,
+Recognizing SQL grammar does not prove the database engine. In
+`samples/postgres-schema-migration`, only `004_schema_snapshot.sql` carries a
+format control: it yields `PostgresMigrationFileDeclared`,
 `PostgresMigrationOperation`, `PostgresSchemaTableDeclared`,
-`PostgresSchemaColumnDeclared`, `PostgresSchemaConstraintDeclared`,
-`PostgresSchemaIndexDeclared`, and cataloged gaps. Inspect generated output for
-rule IDs, tiers, repository-relative spans, commit SHA, extractor version,
-coverage, and limitations. Raw SQL, expressions, predicates, literals, quoted
-or unsupported identifiers, connection material, and local paths must not
-appear. Static facts must not claim migration execution, live objects, index
-selection, uniqueness, referential integrity, compatibility, rollback, or
-release safety.
+`PostgresSchemaColumnDeclared`, `PostgresSchemaIndexDeclared` and
+`PostgresSchemaSnapshotDeclared`. `001`–`003` declare no engine, so the same
+statements yield the engine-unknown `SqlMigrationFileDeclared`,
+`SqlMigrationOperation` and `SqlSchema*` fact types under
+`database.sql.schema-migration.v1` with `engineFamily=unknown` (the enum and
+dollar-quoted routine in `002` infer `postgresql` with
+`engineEvidence=inferred-distinctive-syntax`). No file may produce a
+`Postgres*` fact without a scoped context declaration or a format control.
+Inspect generated output for rule IDs, tiers, repository-relative spans,
+commit SHA, extractor version, engine evidence, coverage, and limitations. Raw
+SQL, expressions, predicates, literals, quoted or unsupported identifiers,
+connection material, and local paths must not appear. Static facts must not
+claim migration execution, live objects, index selection, uniqueness,
+referential integrity, compatibility, rollback, or release safety.
+
+## SQL Engine Attribution Smoke
+
+Engine attribution changes should run the focused tests and scan the
+public-safe attribution fixture:
+
+```bash
+dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj \
+  --filter FullyQualifiedName~SqlEngineAttributionTests
+dotnet run --project src/dotnet/TraceMap.Cli -- scan \
+  --repo samples/sql-engine-attribution --out /tmp/tracemap-sql-engine-attribution-smoke
+dotnet run --project src/dotnet/TraceMap.Cli -- database-design-review \
+  --index /tmp/tracemap-sql-engine-attribution-smoke/index.sqlite \
+  --out /tmp/tracemap-sql-engine-attribution-design-review
+```
+
+The fixture README lists the expected surface for each file. Confirm:
+
+- Only scoped `engine=postgresql` declarations, an active dump header and the
+  snapshot directive attribute statements. A provider package reference,
+  PostgreSQL-distinctive syntax alone, a marker inside a string literal, and a
+  directive value outside `postgresql|unknown` never do.
+- A declared engine wins over conflicting syntax and emits
+  `EngineSyntaxConflict` and `declared-engine-syntax-conflict` gaps. Under a
+  format control, conflicting syntax leaves the statement engine-unknown.
+- A declared `engine=unknown` names no engine, so it emits neither conflict gap
+  whatever the syntax.
+- A conflict marker never comes from an identifier alone. Under a dump header,
+  a snapshot directive or a declaration, a column named `rowversion`, `engine`,
+  `top` or `pragma`, an array subscript with whitespace (`nums [idx]`) and a
+  bare `SELECT top FROM jobs` stay attributed with no `dialectMarkers`, while
+  `SELECT TOP 10 [Id]`, `ENGINE=InnoDB` after a table element list, a
+  statement-initial `PRAGMA` and a type in a declaration position keep theirs.
+- Portable `SELECT`, `DROP`, `GRANT`, `DELETE`, `SHOW` and `TRUNCATE` keep
+  their step kinds, stop conditions, capability requirements, query hashes and
+  permission identities with `engineFamily=unknown` and a
+  `missing-context-evidence` gap.
+- `CREATE TABLE t;`, `WITHOUT ROWID` and bracketed T-SQL each produce one gap
+  with any evidenced `dialectMarkers`, and no migration-file fact. Mixed
+  supported and malformed input counts and hashes only the successes.
+- The design-review packet lists engine-unknown items with
+  `engineFamily=unknown` beside attributed items with
+  `engineFamily=postgresql`, without a `CompatiblePostgresEvidenceUnavailable`
+  gap.
+- Two scans of the fixture produce byte-identical `facts.ndjson`,
+  `index.sqlite` rows and reports.
 
 ## SQL Project Refactor Intent Smoke
 
@@ -2062,6 +2541,14 @@ query/table correlation is exact and source-scoped, and route references come
 only from existing bounded path evidence. For the single-index packet, confirm
 route references are zero and `SingleIndexRoutePathUnavailable` labels the
 missing combined graph/path contract without per-query route-absence claims.
+Schema rows carry `engineFamily` and `engineEvidence`: rows from `004` are
+`postgresql`, rows from `001`–`003` are `unknown`, and the packet's
+`CompatiblePostgresEvidenceUnavailable` gap appears only when the index has
+neither surface. A schema fact skipped for incompatible provenance is reported
+as `PostgresEvidenceProvenanceUnavailable` only when its rule is a
+`database.postgres.schema-migration.*` rule, and as
+`SqlEvidenceProvenanceUnavailable` when its rule is a
+`database.sql.schema-migration.*` rule.
 
 The smoke must not require PostgreSQL or network access. Confirm the packet does
 not render raw SQL, snippets or snippet hashes, credentials, connection
@@ -2153,7 +2640,12 @@ dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj \
 
 Use checked-in synthetic SQL containing `CREATE TYPE ... AS ENUM`,
 `CREATE FUNCTION`, and `CREATE PROCEDURE`, including dollar-quoted bodies and
-quoted-identifier negative cases. Confirm facts retain rule ID, Tier 2,
+quoted-identifier negative cases. Distinctive syntax alone infers the engine:
+without a scoped declaration or a format control the facts are
+`SqlSchemaEnumDeclared` and `SqlSchemaRoutineDeclared` with
+`engineEvidence=inferred-distinctive-syntax`, and only explicit engine evidence
+yields `PostgresSchemaEnumDeclared` and `PostgresSchemaRoutineDeclared`.
+Confirm facts retain rule ID, Tier 2,
 repository-relative span, commit SHA, extractor version, coverage label, and
 limitations while omitting enum labels, routine signatures, parameters,
 return declarations, languages, bodies, literals, and raw SQL. Unsupported
@@ -2170,11 +2662,14 @@ dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj \
 
 Use checked-in synthetic SQL containing single-object `DROP TABLE`,
 single-subcommand `ALTER TABLE ... DROP COLUMN`, `RENAME COLUMN`, and
-`RENAME TO`. Confirm facts retain safe source/new identities, categorical drop
-behavior, rule ID, Tier 2, repository-relative span, commit SHA, extractor
-version, coverage label, and limitations. Quoted identifiers, multi-object
-drops, and multi-subcommand alterations must emit Tier 4 categorical gaps
-without raw SQL or unsupported identities.
+`RENAME TO`. These are shared SQL grammar: without explicit engine evidence the
+operations are `SqlMigrationOperation` facts under
+`database.sql.schema-migration.v1` with `engineFamily=unknown`. Confirm facts
+retain safe source/new identities, categorical drop behavior, rule ID, Tier 2,
+repository-relative span, commit SHA, extractor version, coverage label, and
+limitations. Quoted identifiers, multi-object drops, and multi-subcommand
+alterations must emit Tier 4 categorical gaps without raw SQL or unsupported
+identities.
 
 ### PostgreSQL checked-in schema snapshot evidence
 
@@ -5083,3 +5578,302 @@ representation and are out of scope. LeaveInstrTest (851 lines) is deferred:
 its bodies are hand-authored ilasm text with no construction helper, and
 ilasm is excluded from the corpus — it rides the existing ilasm-gated
 endurance pattern (TRACEMAP_PARITY_ILASM) later.
+
+## Explicit retained HTTP source roots
+
+### HTTP reporting binary identity check
+
+`python3 scripts/verify-http-report-provenance.py --receipt <handler-requery.local.json> --cli-dll <invoked-cli.dll>`
+requires Python 3.11+ and reads only the receipt, its fixed-name grouped handoff,
+the selected CLI DLL, and adjacent `TraceMap.Reporting.dll`. It checks the two
+distinct generator hashes, handoff byte length/hash membership, index identity,
+and stable binary, receipt, and handoff bytes before/after. Both receipt and
+handoff must select the HTTP surface. Missing `reportVariant` follows the legacy
+`grouped-paths` default; explicit unsupported values remain rejected.
+Duplicate JSON keys, missing required fields,
+unsupported schemas/surfaces, missing binaries, and mismatches fail closed.
+No artifacts are written and diagnostics omit private paths, hashes, and content.
+
+This check is not authentication, source-to-binary provenance, bounded-input hash
+recomputation, nested inventory validation, HTML verification, or runtime proof.
+Use preserved producer binaries for old receipts; a rebuild is not a substitute.
+Run synthetic tests with
+`python3 -m unittest discover -s scripts/validation -p test_http_report_provenance.py -v`.
+
+The verifier caps receipts at 4 MiB, handoffs at 32 MiB, and each binary at
+256 MiB; non-regular inputs and non-standard JSON constants are rejected.
+JSON object expansion can exceed raw byte size; this is not a hard process-memory
+limit. Python `MemoryError` fails closed, but OS termination cannot be caught.
+An over-budget handoff remains unverified; do not trim an accepted artifact.
+It assumes an operator-controlled local filesystem, not an adversarial process
+continuously swapping files. Its success is a byte comparison, not proof that
+the selected adjacent assembly was loaded by a historic process.
+
+The `HTTP report provenance` workflow runs synthetic cases and native CLI
+interoperability on Windows and Linux. The latter builds public disposable
+WebForms samples with and without an HTTP path, generates real native receipts
+and grouped handoffs, checks verification is read-only, and rejects a changed
+reporting hash. No fixture HTTP method is executed. To run locally, set
+`TRACEMAP_PROVENANCE_PYTHON` to an installed Python executable and run:
+`dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj -c Debug -warnaserror --filter FullyQualifiedName~HttpReportProvenanceInteropTests`.
+Without that explicit executable the .NET-only suite reports these two cases
+as skipped; it does not claim the cross-language check ran.
+
+### Source root selection
+
+`webforms-review requery-handler --source-root <private-selector.json> --surface http-client`
+selects a source method independently of a previous report's root roster. The existing
+run/bundle receipt and index hash remain mandatory. The selector's `sourceIndexId`,
+`scanId`, `commitSha`, and `symbolId` must match exactly one retained `MethodDeclared`.
+This does not create evidence, rescan, or upgrade tiers. Missing source declarations
+remain unsupported. Duplicate JSON properties are rejected. Named handler selection
+now distinguishes no match (`HANDLER_REQUERY_ROOT_NOT_FOUND`) from multiple matches.
+The HTTP test lane includes a retained helper absent from the original report roots
+and rejection of mismatched source, scan, commit and symbol identities, with unchanged input hashes.
+
+## Local-only offline SQL definition collection
+
+[SQL workspace getting started](WORKSPACE_SQL_GETTING_STARTED.md) owns the separate
+`sqlserver-local-definitions-input/1` contract and workspace V3 sidecar. Run
+`SqlServerLocalDefinitionsTests`, `WorkspaceSqlTests`, existing source/compiled
+workspace tests and the retained SQL/DNN tests after shared parser changes. The
+new local route must not weaken existing public-synthetic admission gates.
+The full Debug solution with `-warnaserror` is required for this Core/CLI change.
+
+Run `Test-WorkspaceLauncher.ps1 -WithSql` against a fresh folder after publishing
+the current launcher. It authors and builds only synthetic inputs, then collects
+source, native compiled metadata and SQL twice (both repositories, web-only).
+The opt-in public compatibility lane is:
+
+```sh
+python3 scripts/tests/Test-SqlDefinitionCorpus.py --fetch --cli artifacts/workspace-cli/Release/tracemap.dll --out /tmp/tracemap-sql-public-corpus-01
+```
+
+The script pins DNN `33b8fbe440ab665b8423599789db1f34d2a500fc` and SQL Server
+samples `3c71696a3942879f0481f3bd65fe112a40023f18`, retains licenses and exact
+input digests, and records its generator plus CLI/Core/parser hashes. Expected:
+two WWI procedures with parameter declarations and unknown complex result shapes,
+plus two explicitly selected DNN definitions under review-scenario owner/qualifier values;
+DNN unchanged template slice refused as malformed, full DNN install over the file
+limit refused, and WWI table setup with top-level EXEC refused. No SQL execution,
+implicit placeholder substitution, source-call binding or DNN/runtime acceptance. Default
+tests do not fetch these inputs.
+
+
+## Explicit SQL definition selection
+
+[Definition selection](SQL_DEFINITION_SELECTION.md) owns the separate local-only
+selection input. Run `SqlServerDefinitionSelectionTests`, `WorkspaceSqlTests`,
+existing local/public SQL tests and the full Debug `-warnaserror` solution gate.
+The added cases require exact original/projected hashes, original line mapping,
+whole-batch boundaries, settings/identity checks, refusal of literal/comment
+macros, omission of body text and original drift detection. No fake GO boundary
+inside a multiline string/comment or guessed owner/empty qualifier is accepted.
+
+The opt-in `Test-SqlDefinitionCorpus.py` v2 receipt has five cases: the first four
+retain their prior expected outcomes, and explicit selection from the unchanged
+large DNN install file now admits one table and one procedure. Original DNN
+no-settings inputs still refuse. DNN selected results remain unknown; no database,
+application execution or compiled correspondence is established. The workspace
+trial uses a fresh run and records original file hashes in its input map.
+
+
+## Conditional source-to-procedure wrapper candidate
+
+[Source-to-SQL candidate guide](SQL_SOURCE_BINDING.md) owns the separate local-only
+`sqlserver-source-binding` command. Run `SqlServerSourceBindingTests` plus retained
+local/selection/DNN lanes and the full Debug `-warnaserror` solution. Independently
+authored syntax fixtures require five role observations, conditional ordinal zero,
+explicit settings/SQL context, alias/overload/flow/formatter refusals, strict source
+and SQL hashes, embedded parent admission, BOM-safe committed-source verification,
+SQLite readback and output preservation. These are not compiled application tests.
+Replay the actual pinned DNN five-method path against the selected SQL scenario;
+all unresolved compiler, dispatch, external PetaPoco, event/hydration, result and
+runtime boundaries must remain. No SQL execution or raw index mutation.
+
+## Regular WebForms script-bundle discovery
+
+`WebFormsScriptBundleTests` covers C#/VB explicit literal `ScriptBundle.Include`
+syntax and ASPX/master server-output `Scripts.Render`, including member/source/
+declaration/render limits, malformed input, dynamic paths, wildcard refusal,
+comments, same-path declarations, VB case handling and same-line fact identity.
+The public `samples/webforms-script-bundles` fixture retains one declaration,
+two members and one reference. Its click and external function are a downstream
+coverage boundary: standalone JavaScript, registration execution, rendered bundles
+and HTTP reachability require separate evidence. The AngularJS click rule below has its own control.
+
+Run the focused bundle and LegacyWebFormsExtractorTests families, full Debug
+`-warnaserror` for this shared-core change, and the CLI against the sample. Verify
+the four new facts in both NDJSON and SQLite and run `PRAGMA integrity_check`.
+Pinned source OSS smokes are explicitly deferred for this bounded configuration
+syntax slice; no source symbol, metadata, PDB, rewrite or runtime claim is widened.
+Exact local results and any platform failures belong in
+`.kiro/specs/webforms-script-bundle-discovery/implementation-state.md`.
+
+The VB startup control in `samples/webforms-script-bundle-startup` exercises
+two local bundles in one inline ASAX method. Verify seven bundle-rule facts.
+Join the three member facts to their declaration fact IDs and check source lines
+7, 8 and 9 against ordinals 0, 0 and 1. Two independent master-page render
+references remain candidates. The focused test families also exercise refusal
+for aliases, reassignment, duplicate names, conditional use, malformed markup
+and a member count above the limit.
+
+## AngularJS click to included JavaScript method
+
+Run the WebFormsAngularClickTests, WebFormsScriptBundleTests,
+LegacyWebFormsExtractorTests and EvidenceDocsExportTests families in Debug with
+`-warnaserror`, followed by the full Debug gate for the shared Core changes.
+Scan `samples/webforms-angularjs-click` and compare the new rule’s fact IDs in
+NDJSON and SQLite. Verify the fixture README query returns its one expected
+handler and review the recorded supporting IDs and parser/input digests.
+The prior bundle fixtures retain their four- and seven-fact bundle controls.
+
+This rule is `legacy.webforms.angularjs-click.v1`, extractor
+`legacy-webforms/0.38.6`. It parses included JavaScript using pinned Acornima
+1.9.1 and markup using AngleSharp 1.10.0. An admitted WebForms inventory now
+tracks .js source changes. The explicit ownership and resource boundaries are
+in the rule catalog. General plain onclick, runtime, backend and private
+verification remain separate.
+
+The public AngularJS click fixture also requires three physical inline server
+initializer spans on Page.aspx lines 7–9. Each value stays unknown. Their IDs
+must support the same unique external handler. A genuine empty initializer,
+unsupported server output or duplicate controller must retain a typed gap.
+
+The controller-chain fixture registers three named controllers with the same
+method name. Tests select each controller in turn and check its registration
+span, method span and owner identity. Duplicate names, unknown intermediates,
+malformed syntax and chains longer than 32 keep the join unresolved.
+
+### Explicit IIS mount for a master-page script
+
+Use fresh outputs for these two static controls:
+
+```sh
+dotnet run --project src/dotnet/TraceMap.Cli -- scan --repo samples/webforms-iis-mount --out "$out/unmapped"
+dotnet run --project src/dotnet/TraceMap.Cli -- scan --repo samples/webforms-iis-mount --webforms-iis-mount '/Portal/Desk=Site' --out "$out/mapped"
+```
+
+The first scan reports UnsupportedAngularScriptPath on the content-page click.
+The second records a master-page include with resolutionSource operator-iis-mount
+and an inventoried JS target. The handler must retain the include fact ID.
+Compare receipt fingerprints, scan IDs and SQLite integrity. Relative URL
+resolution remains unchanged. No IIS process or host configuration is read.
+
+### Unknown server settings in inline JavaScript strings
+
+Scan `samples/webforms-inline-settings` with `--webforms-iis-mount /Portal/Desk=.`.
+Require one master-page server string fact with unknown value and one
+included-source-only partial click-handler candidate supporting the exact
+click, external registration, mounted script and dynamic-source gap. Require
+zero ordinary handler candidates for this fixture. An unused local data
+initializer has a positive regression; competing or unsupported registration
+syntax refuses both candidate types.
+
+### Scope assignment in a service callback
+
+Scan `samples/webforms-angularjs-then` with
+`--webforms-iis-mount /Portal/Desk=.`. Its two source clicks name the same
+method. Each partial candidate retains its own click, the same callback
+registration and method site, and separate gaps for dynamic code and callback
+invocation. Run the fixture README query; require four rows, two per click.
+
+The same fixture now ends the service call with one literal rejection callback.
+The fulfillment span remains lines 4–7. Require rejectionCallbackStartLine and
+rejectionCallbackEndLine 7 and 9 on the callback fact. The known method stays
+at line 6 and the two click identities and two gaps per click are unchanged.
+
+### AngularJS click method to injected service POST
+
+The public sample `samples/webforms-service-post` contains two clicks, a
+same-named member on a competing service, and a separate callback setup
+request. The fixture README supplies the scan mapping, expected source spans
+and exact-ID SQLite query. The focused lane is WebFormsAngularServicePostTests.
+
+The same fixture includes a factory before the selected service. Check that
+the service registration references the factory fact and that the factory
+references the module declaration. The standalone and 32-registration boundary
+cases are in WebFormsAngularServicePostTests.
+
+The 0.26.0 service fixture includes a library-style this.service call with a
+computed token. Require the source-located uncertainty gap on the member,
+request and endpoint chain. Regressions vary script order, remove the
+application registration, introduce a possible module competitor and exceed
+the 16-observation limit.
+
+For an AngularServiceModuleUnavailable gap on 0.27.0, inspect ownerFailure,
+receiverKind, tokenKind, factoryCount and the provider location. The supporting
+service call identifies the click being traced. For an inline provider the
+fact uses the call site; inlineInput and providerInputLine identify the
+separate parser input. The bundle-wide angular guard also applies to the
+controller lookup before any service-call candidate exists.
+
+On 0.28.0 verify the actual providerMember and source-located
+AngularUnboundProviderIdentity gap for the bracket-access library fixture.
+Only the unsupported-receiver predicate with an exact ThisExpression root,
+zero factories and a CallExpression token continues past the provider.
+
+For 0.29.0 the fixture has two external adapter gaps per endpoint. Verify
+both absent and computed token kinds and their distinct source spans. Both
+count toward the same 16-observation limit. Zero arguments on a known module
+or an unknown identifier do not qualify for this exception.
+
+For 0.30.0 inspect moduleContinuations on the service registration from the
+public fixture. Its four entries are filter, directive, config and run.
+Require lines 9–12 in order, the service's own span 3–8, both exact-ID POST
+rows and the inherited provider gaps. Also check the direct-service control.
+
+For 0.31.0 check all three adapter gap IDs on both candidate endpoints.
+Line 4 has receiverKind `member-expression` and tokenKind `identifier`.
+The same lookup must retain the endpoint and gaps with either source ordering.
+
+For 0.32.0 the same fixture adds a fourth unresolved provider. Check the
+line 5 gap reports receiverKind `this` and tokenKind `member-expression`
+and appears by ID on each request and endpoint. A member token on the known
+application module still blocks selection.
+
+For 0.33.0 run the service POST tests including both orderings of the
+shadowed provider. Follow observedRegistrationFactId from the blocking gap
+to the independently declared registration. Require no service member,
+Angular POST request or endpoint for the affected click.
+
+For 0.34.0 exercise 16 and 17 unresolved observations in a single lookup.
+Check the limit gap supports exactly 16 observation IDs and its own call.
+If a declaration is independently established, its ID also supports the
+limit gap. The alias gap can coexist with truncation. Neither ordering
+admits member selection or a POST on the truncated lookup.
+
+For 0.35.0 run the fixture's registration-to-member-to-POST query and
+require one shared source chain. Check the special truncation fixture
+retains the same declaration chain while both click endpoints stay absent.
+A duplicate HTTP method option must leave the definition and omit its POST.
+
+For private Windows scans, use the existing job-object guard and phase checkpoint
+described in [Bounded scan diagnostics](validation/BOUNDED_SCAN_DIAGNOSTICS.md).
+The 0.37.0 fixture also checks the registration-side handler edge by exact
+request and declaration IDs, including when click selection remains blocked.
+
+For 0.38.0 check ordinary and overflow outputs separately. The independent
+handler count is one in both. The ordinary fixture has two click-selected
+handlers. The overflow control has zero and an AngularUnboundProviderLimit
+gap. Direct local parameter rebinding is covered for a standalone function
+and a closure. Global reassignment, property mutation and a provider receiver
+that is itself a parameter remain fail-closed controls.
+
+For VB SQL source argument candidates, run
+`dotnet test src/dotnet/tests/TraceMap.Tests -c Debug -warnaserror --filter FullyQualifiedName~VisualBasicSqlArgumentTests`
+and scan `samples/vb-sql-argument`. Compare the Markdown results and SQLite
+rows against the two construction/call spans and four negative controls
+listed in the sample README. The compiled wrapper regression remains a separate
+test of command-instance binding.
+
+### Route fields in adapter artifacts
+
+The redaction check treats local-looking paths as ambiguous even in route fields.
+For Python structural HTTP bindings it recognizes a narrow set of user routes
+with a named parameter, or a separately observed FastAPI account suffix and
+matching module. The raw template, normalized template and key must agree.
+The check applies only to those three scalar values. Keys, nested values,
+other evidence and other extractors retain the normal checks. New or ambiguous
+shapes may require review. Keep rejected output local and add positive and
+filesystem controls before extending the grammar.

@@ -1041,6 +1041,102 @@ public sealed class CSharpSemanticExtractorTests
         Assert.DoesNotContain("Failed.cs", analyzedFiles);
     }
 
+    [Fact]
+    public void Scan_omits_unresolved_overload_callback_and_delegate_argument_boundaries()
+    {
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(Path.Combine(temp.Path, "src", "CallbackOverloadSample"));
+        File.WriteAllText(Path.Combine(temp.Path, "src", "CallbackOverloadSample", "CallbackOverloadSample.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <Nullable>enable</Nullable>
+                <TargetFramework>net10.0</TargetFramework>
+              </PropertyGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(temp.Path, "src", "CallbackOverloadSample", "Callbacks.cs"), """
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+            using System.Reflection;
+
+            namespace CallbackOverloadSample;
+
+            public sealed class Callbacks
+            {
+                public IEnumerable<string> Resolved(IEnumerable<string> values, int minLen)
+                {
+                    Func<int, bool> anon = delegate { return minLen > 0; };
+                    _ = anon(1);
+                    return values.Where(v => v.Length >= minLen).Select(FormatItem);
+                }
+
+                public object UnresolvedLambda(IEnumerable<FieldInfo> fields)
+                {
+                    var marker = 1;
+                    return fields.Where(f => f.FieldType == typeof(MissingExternalType) && marker > 0).ToArray();
+                }
+
+                public void UnresolvedDelegateArgument()
+                {
+                    Ambiguous(FormatItem, null);
+                    _ = new AmbiguousBox(FormatItem, null);
+                }
+
+                private static void Ambiguous(Func<string, string> projection, string? unused) { }
+                private static void Ambiguous(Func<string, string> projection, Uri? unused) { }
+                private static string FormatItem(string value) => value;
+
+                private sealed class AmbiguousBox
+                {
+                    public AmbiguousBox(Func<string, string> projection, string? unused) { }
+                    public AmbiguousBox(Func<string, string> projection, Uri? unused) { }
+                }
+            }
+            """);
+
+        var first = ScanEngine.Scan(new ScanOptions(temp.Path, Path.Combine(temp.Path, ".tracemap-1")));
+        var second = ScanEngine.Scan(new ScanOptions(temp.Path, Path.Combine(temp.Path, ".tracemap-2")));
+
+        var callbacksFirst = first.Facts
+            .Where(fact => fact.FactType == FactTypes.CallbackBoundary && fact.RuleId == RuleIds.CSharpSemanticFlowBoundary)
+            .ToArray();
+        var callbacksSecond = second.Facts
+            .Where(fact => fact.FactType == FactTypes.CallbackBoundary && fact.RuleId == RuleIds.CSharpSemanticFlowBoundary)
+            .ToArray();
+
+        // Resolved call sites retain their Tier1Semantic callback/capture/delegate-argument evidence.
+        Assert.Contains(callbacksFirst, fact =>
+            fact.Properties.GetValueOrDefault("boundaryKind") == "CallbackBoundary"
+            && fact.Properties.GetValueOrDefault("callbackBoundaryKind") == "AnonymousMethod"
+            && fact.SourceSymbol!.Contains("Resolved(", StringComparison.Ordinal)
+            && fact.Properties.GetValueOrDefault("convertedDelegateType") == "global::System.Func<int, bool>");
+        Assert.Contains(callbacksFirst, fact =>
+            fact.Properties.GetValueOrDefault("boundaryKind") == "CallbackBoundary"
+            && fact.SourceSymbol!.Contains("Resolved(", StringComparison.Ordinal)
+            && fact.Properties.GetValueOrDefault("convertedDelegateType") == "global::System.Func<string, bool>");
+        Assert.Contains(callbacksFirst, fact =>
+            fact.Properties.GetValueOrDefault("boundaryKind") == "CapturedValueCallbackBoundary"
+            && fact.SourceSymbol!.Contains("Resolved(", StringComparison.Ordinal)
+            && fact.ContractElement == "minLen");
+        Assert.Contains(callbacksFirst, fact =>
+            fact.Properties.GetValueOrDefault("boundaryKind") == "DelegateArgumentBoundary"
+            && fact.SourceSymbol!.Contains("Resolved(", StringComparison.Ordinal));
+
+        // Unresolved overloaded call sites must not emit Tier1Semantic boundaries from Roslyn's
+        // non-deterministic failed-overload candidate picks (e.g., Func<T, bool> vs Func<T, int, bool>).
+        Assert.DoesNotContain(callbacksFirst, fact =>
+            fact.SourceSymbol!.Contains("UnresolvedLambda(", StringComparison.Ordinal));
+        Assert.DoesNotContain(callbacksFirst, fact =>
+            fact.SourceSymbol!.Contains("UnresolvedDelegateArgument(", StringComparison.Ordinal));
+
+        // Deterministic across repeated scans.
+        Assert.Equal(
+            callbacksFirst.Select(OperationProjection).OrderBy(value => value, StringComparer.Ordinal),
+            callbacksSecond.Select(OperationProjection).OrderBy(value => value, StringComparer.Ordinal));
+    }
+
     private static string OperationProjection(CodeFact fact) =>
         string.Join(
             "\u001f",

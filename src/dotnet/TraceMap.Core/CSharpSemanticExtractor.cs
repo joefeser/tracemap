@@ -33,7 +33,10 @@ public sealed record SemanticExtractionResult(
     bool ScopeReduced = false,
     IReadOnlySet<string>? CompilationInputFiles = null,
     IReadOnlyList<ProtectedSourceSpan>? ProtectedSourceSpans = null,
-    IReadOnlyList<SourceMetadataIdentityCandidate>? SourceMetadataCandidates = null);
+    IReadOnlyList<SourceMetadataIdentityCandidate>? SourceMetadataCandidates = null)
+{
+    internal IReadOnlyList<CSharpProjectSnapshot> Projects { get; init; } = [];
+}
 
 public static class CSharpSemanticExtractor
 {
@@ -199,7 +202,7 @@ public static class CSharpSemanticExtractor
             return new SemanticExtractionResult(facts, gaps, Attempted: false, ReducedCoverage: false, AnalyzedFiles: analyzedFiles);
         }
 
-        if (!TryRegisterMsBuild(gaps, progress))
+        if (!TryRegisterMsBuild(repoPath, gaps, progress))
         {
             return new SemanticExtractionResult(facts, gaps, Attempted: true, ReducedCoverage: true, AnalyzedFiles: analyzedFiles);
         }
@@ -242,12 +245,18 @@ public static class CSharpSemanticExtractor
             : MSBuildWorkspace.Create(workspaceProperties);
         workspace.RegisterWorkspaceFailedHandler(args =>
         {
+            // Attribute only a unique inventoried project path. Never publish the native message.
+            var matches = projects.Where(item => args.Diagnostic.Message.Contains(
+                Path.GetFullPath(item.RelativePath, repoPath), sourcePathComparer == StringComparer.OrdinalIgnoreCase
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)).Take(2).ToArray();
+            var owner = matches.Length == 1 ? matches[0].RelativePath : null;
             gaps.Add(CreateGap(
-                ".",
+                owner ?? ".",
                 $"MSBuildWorkspace {args.Diagnostic.Kind}: {args.Diagnostic.Message}",
-                "WorkspaceDiagnostic"));
+                "WorkspaceDiagnostic", owner));
         });
 
+        var snapshots = new List<CSharpProjectSnapshot>();
         var loadedProjectPaths = new HashSet<string>(sourcePathComparer);
         var attempted = false;
 
@@ -282,6 +291,7 @@ public static class CSharpSemanticExtractor
                         analyzedFiles,
                         compilationInputFiles,
                         protectedSourceSpans,
+                        snapshots,
                         sourceMetadataCandidates,
                         options.ProjectPaths is { Count: > 0 } ? selectedProjectPaths : null,
                         cancellationToken,
@@ -329,9 +339,13 @@ public static class CSharpSemanticExtractor
                 projectOrdinal);
             try
             {
-                var project = BlockOnWorkspaceWait(
-                    workspace.OpenProjectAsync(projectPath, cancellationToken: cancellationToken),
-                    cancellationToken);
+                // Opening a referencing project can already have populated this workspace.
+                // Reuse the snapshot, but only extract projects selected by the inventory.
+                var project = workspace.CurrentSolution.Projects.FirstOrDefault(p =>
+                    p.FilePath is not null && sourcePathComparer.Equals(Path.GetFullPath(p.FilePath), Path.GetFullPath(projectPath)))
+                    ?? BlockOnWorkspaceWait(
+                        workspace.OpenProjectAsync(projectPath, cancellationToken: cancellationToken),
+                        cancellationToken);
                 var filteredSolution = RemoveExplicitlyExcludedSourceDocuments(
                     repoPath,
                     project.Solution,
@@ -350,6 +364,7 @@ public static class CSharpSemanticExtractor
                     analyzedFiles,
                     compilationInputFiles,
                     protectedSourceSpans,
+                    snapshots,
                     sourceMetadataCandidates,
                     projectOrdinal,
                     cancellationToken,
@@ -395,7 +410,7 @@ public static class CSharpSemanticExtractor
             ScopeReduced: explicitlyExcludedSourcePaths.Count > 0,
             CompilationInputFiles: compilationInputFiles,
             ProtectedSourceSpans: protectedSourceSpans,
-            SourceMetadataCandidates: sourceMetadataCandidates ?? []);
+            SourceMetadataCandidates: sourceMetadataCandidates ?? []) { Projects = snapshots };
     }
 
     public static IReadOnlyList<CodeFact> MaterializeFacts(ScanManifest manifest, IEnumerable<SemanticFactCandidate> candidates)
@@ -415,10 +430,10 @@ public static class CSharpSemanticExtractor
             .ToArray();
     }
 
-    private static bool TryRegisterMsBuild(List<SemanticFactCandidate> gaps, ScanProgressReporter? progress)
+    private static bool TryRegisterMsBuild(string repoPath, List<SemanticFactCandidate> gaps, ScanProgressReporter? progress)
     {
         progress?.StartStage(ScanProgressReporter.ScanOperation, ScanProgressStages.MsBuildRegistration);
-        if (MsBuildRuntimeRegistration.TryRegister(out var error))
+        if (MsBuildRuntimeRegistration.TryRegister(repoPath, out var error))
         {
             progress?.FinishStage(ScanProgressReporter.ScanOperation, ScanProgressStages.MsBuildRegistration, "completed");
             return true;
@@ -530,6 +545,7 @@ public static class CSharpSemanticExtractor
         HashSet<string> analyzedFiles,
         CompilationInputSet compilationInputFiles,
         List<ProtectedSourceSpan> protectedSourceSpans,
+        List<CSharpProjectSnapshot> snapshots,
         List<SourceMetadataIdentityCandidate>? sourceMetadataCandidates,
         IReadOnlySet<string>? selectedProjectPaths,
         CancellationToken cancellationToken,
@@ -562,6 +578,7 @@ public static class CSharpSemanticExtractor
                 analyzedFiles,
                 compilationInputFiles,
                 protectedSourceSpans,
+                snapshots,
                 sourceMetadataCandidates,
                 projectOrdinal: projectIndex + 1,
                 cancellationToken,
@@ -583,6 +600,7 @@ public static class CSharpSemanticExtractor
         HashSet<string> analyzedFiles,
         CompilationInputSet compilationInputFiles,
         List<ProtectedSourceSpan> protectedSourceSpans,
+        List<CSharpProjectSnapshot> snapshots,
         List<SourceMetadataIdentityCandidate>? sourceMetadataCandidates,
         int? projectOrdinal,
         CancellationToken cancellationToken,
@@ -627,13 +645,19 @@ public static class CSharpSemanticExtractor
             return;
         }
 
+        var gapsBeforeDiagnostics = gaps.Count;
         AddCompilationDiagnostics(repoPath, projectPath, compilation, gaps);
+        // Whole-compilation document scope for internal-helper caller enumeration (Fill facts of this compilation only);
+        // every compilation error the adapter reports as a CompilationDiagnostic gap makes that enumeration unknown.
+        SqlServerCompilationScopes.Register(repoPath, project, compilation, hasErrors: gaps.Count > gapsBeforeDiagnostics,
+            compilationInputPaths: compilationInputPaths);
         progress?.FinishStage(
             ScanProgressReporter.ScanOperation,
             ScanProgressStages.Compilation,
             "completed",
             ordinal: projectOrdinal);
 
+        var snapshot = new CSharpProjectSnapshot(projectPath, project);
         var unavailableCompilationInputObserved = false;
         foreach (var document in project.Documents.OrderBy(document => ToRelativePath(repoPath, document.FilePath), StringComparer.Ordinal))
         {
@@ -664,6 +688,7 @@ public static class CSharpSemanticExtractor
                 continue;
             }
 
+            var firstFact = facts.Count;
             ExtractDocument(
                 repoPath,
                 projectPath,
@@ -675,9 +700,15 @@ public static class CSharpSemanticExtractor
                 protectedSourceSpans,
                 sourceMetadataCandidates,
                 canonicalEvidencePath,
+                snapshot,
                 cancellationToken);
+            if (canonicalEvidencePath is not null)
+            {
+                snapshot.Record(canonicalEvidencePath, facts, firstFact);
+            }
         }
 
+        snapshots.Add(snapshot);
         if (unavailableCompilationInputObserved)
         {
             gaps.Add(CreateGap(
@@ -721,10 +752,15 @@ public static class CSharpSemanticExtractor
             .OrderBy(path => path, StringComparer.Ordinal)
             .ToArray();
 
-        return excludedDocuments.Length == 0
-            ? solution
-            : solution.RemoveDocuments(System.Collections.Immutable.ImmutableArray.CreateRange(
-                excludedDocuments.Select(document => document.Id)));
+        if (excludedDocuments.Length == 0)
+        {
+            return solution;
+        }
+        var filtered = solution.RemoveDocuments(System.Collections.Immutable.ImmutableArray.CreateRange(
+            excludedDocuments.Select(document => document.Id)));
+        // Internal-helper caller enumeration must not treat a compilation missing excluded documents as complete.
+        SqlServerCompilationScopes.MarkReduced(filtered, excludedDocuments.Select(document => document.Id.ProjectId));
+        return filtered;
     }
 
     private static SemanticFactCandidate CreateScanScopeExclusionGap(int excludedDocumentCount)
@@ -766,6 +802,7 @@ public static class CSharpSemanticExtractor
         List<ProtectedSourceSpan> protectedSourceSpans,
         List<SourceMetadataIdentityCandidate>? sourceMetadataCandidates,
         string? canonicalEvidencePath,
+        CSharpProjectSnapshot snapshot,
         CancellationToken cancellationToken)
     {
         if (!document.SupportsSyntaxTree || IsCompilerGeneratedDocument(document, cancellationToken))
@@ -808,11 +845,13 @@ public static class CSharpSemanticExtractor
 
         var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
         analyzedFiles.Add(filePath);
+        snapshot.Analyzed.Add(filePath);
         AddTypeDeclarationFacts(projectPath, filePath, root, model, facts);
         FrameworkMigrationEvidenceExtractor.Extract(projectPath, filePath, root, model, facts, gaps, protectedSourceSpans);
         var protectedFactStart = facts.Count;
         RazorSemanticModelBindingExtractor.Extract(projectPath, filePath, root, model, facts, gaps);
         PropertyMappingExtractor.Extract(projectPath, filePath, root, model, facts, gaps);
+        LinqPipelineEvidenceExtractor.Extract(projectPath, filePath, root, model, facts, gaps);
         AddSymbolRelationshipFacts(projectPath, filePath, root, model, facts);
         AddFieldDeclarationFacts(projectPath, filePath, root, model, facts);
         AddParameterDeclarationFacts(projectPath, filePath, root, model, facts);
@@ -1460,6 +1499,8 @@ public static class CSharpSemanticExtractor
         {
             if (model.GetSymbolInfo(invocation).Symbol is not IMethodSymbol method)
             {
+                facts.Add(CreateSemanticFact("InvocationUnresolved", CSharpProjectSnapshot.UnknownRule,
+                    projectPath, filePath, invocation) with { EvidenceTier = EvidenceTiers.Tier4Unknown });
                 continue;
             }
 
@@ -1897,7 +1938,8 @@ public static class CSharpSemanticExtractor
                 facts.Add(CreateDelegateCreationBoundaryFact(projectPath, filePath, creation, model, delegateType));
             }
 
-            if (creation.ArgumentList is not null)
+            if (creation.ArgumentList is not null
+                && model.GetSymbolInfo(creation).Symbol is not null)
             {
                 AddDelegateArgumentBoundaryFacts(projectPath, filePath, creation.ArgumentList.Arguments, model, facts);
             }
@@ -1905,7 +1947,10 @@ public static class CSharpSemanticExtractor
 
         foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
-            AddDelegateArgumentBoundaryFacts(projectPath, filePath, invocation.ArgumentList.Arguments, model, facts);
+            if (model.GetSymbolInfo(invocation).Symbol is not null)
+            {
+                AddDelegateArgumentBoundaryFacts(projectPath, filePath, invocation.ArgumentList.Arguments, model, facts);
+            }
         }
     }
 
@@ -2162,6 +2207,11 @@ public static class CSharpSemanticExtractor
         out CallbackConversionInfo conversion)
     {
         conversion = null!;
+        if (!HasResolvedCallbackCallSite(callback, model))
+        {
+            return false;
+        }
+
         if (model.GetTypeInfo(callback).ConvertedType is not INamedTypeSymbol convertedType)
         {
             return false;
@@ -2169,17 +2219,86 @@ public static class CSharpSemanticExtractor
 
         if (convertedType.TypeKind == TypeKind.Delegate)
         {
+            if (!MatchesCallbackParameterCount(callback, convertedType))
+            {
+                return false;
+            }
+
             conversion = new CallbackConversionInfo("CallbackBoundary", convertedType, null, convertedType);
             return true;
         }
 
-        if (TryGetExpressionTreeDelegateType(convertedType, out var delegateType))
+        if (TryGetExpressionTreeDelegateType(convertedType, out var delegateType)
+            && MatchesCallbackParameterCount(callback, delegateType))
         {
             conversion = new CallbackConversionInfo("ExpressionTreeBoundary", delegateType, convertedType, convertedType);
             return true;
         }
 
         return false;
+    }
+
+    // When a lambda or anonymous method is target-typed by an argument to an unresolved
+    // call site (overload resolution failure), Roslyn's ConvertedType can pick an arbitrary
+    // failed-overload candidate across runs (e.g., Func<T, bool> vs Func<T, int, bool>).
+    // Require a resolved call site before emitting Tier1Semantic callback boundaries.
+    private static bool HasResolvedCallbackCallSite(
+        AnonymousFunctionExpressionSyntax callback,
+        SemanticModel model)
+    {
+        SyntaxNode? current = callback;
+        while (current.Parent is not null)
+        {
+            if (current.Parent is ParenthesizedExpressionSyntax)
+            {
+                current = current.Parent;
+                continue;
+            }
+
+            if (current.Parent is ConditionalExpressionSyntax conditional
+                && (ReferenceEquals(conditional.WhenTrue, current) || ReferenceEquals(conditional.WhenFalse, current)))
+            {
+                current = conditional;
+                continue;
+            }
+
+            if (current.Parent is SwitchExpressionArmSyntax arm
+                && ReferenceEquals(arm.Expression, current)
+                && arm.Parent is SwitchExpressionSyntax switchExpression)
+            {
+                current = switchExpression;
+                continue;
+            }
+
+            break;
+        }
+
+        if (current.Parent is not ArgumentSyntax argument)
+        {
+            return true;
+        }
+
+        return argument.Parent?.Parent switch
+        {
+            InvocationExpressionSyntax invocation => model.GetSymbolInfo(invocation).Symbol is not null,
+            BaseObjectCreationExpressionSyntax creation => model.GetSymbolInfo(creation).Symbol is not null,
+            ElementAccessExpressionSyntax elementAccess => model.GetSymbolInfo(elementAccess).Symbol is not null,
+            ConstructorInitializerSyntax initializer => model.GetSymbolInfo(initializer).Symbol is not null,
+            _ => true
+        };
+    }
+
+    private static bool MatchesCallbackParameterCount(
+        AnonymousFunctionExpressionSyntax callback,
+        INamedTypeSymbol delegateType)
+    {
+        if (callback is AnonymousMethodExpressionSyntax { ParameterList: null })
+        {
+            return true;
+        }
+
+        return delegateType.DelegateInvokeMethod is { } invoke
+            && invoke.Parameters.Length == GetCallbackParameterCount(callback);
     }
 
     private static void AddCallbackConversionProperties(
@@ -4419,6 +4538,11 @@ public static class CSharpSemanticExtractor
         properties[$"{prefix}SymbolAssemblyPublicKeyToken"] = symbol?.ContainingAssembly is { } assembly
             ? Convert.ToHexStringLower(assembly.Identity.PublicKeyToken.ToArray()) : string.Empty;
         properties[$"{prefix}ContainingSymbolId"] = identity.ContainingSymbolId ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(identity.DeclarationSymbolId)
+            && !string.Equals(identity.DeclarationSymbolId, identity.SymbolId, StringComparison.Ordinal))
+        {
+            properties[$"{prefix}DeclarationSymbolId"] = identity.DeclarationSymbolId;
+        }
         return properties;
     }
 
@@ -5121,6 +5245,7 @@ public static class CSharpSemanticExtractor
         string? contractElement = null,
         IReadOnlyDictionary<string, string>? properties = null)
     {
+        properties = DotNetOccurrence.AttachCSharp(factType, filePath, node, properties);
         return new SemanticFactCandidate(
             factType,
             ruleId,
@@ -5406,7 +5531,7 @@ public static class CSharpSemanticExtractor
         }
     }
 
-    private static bool IsGeneratedSource(string? fullPath)
+    internal static bool IsGeneratedSource(string? fullPath)
     {
         if (string.IsNullOrWhiteSpace(fullPath))
         {

@@ -2,6 +2,7 @@ package com.tracemap.jvm.scan;
 
 import com.tracemap.jvm.extract.BuildFileExtractor;
 import com.tracemap.jvm.extract.ConfigExtractor;
+import com.tracemap.jvm.extract.DeclarativeDatabaseSettingsExtractor;
 import com.tracemap.jvm.extract.GradleLockfileExtractor;
 import com.tracemap.jvm.extract.JavaSemanticExtractor;
 import com.tracemap.jvm.extract.JavaSyntaxExtractor;
@@ -84,15 +85,18 @@ public final class ScanEngine {
         facts.addAll(GradleLockfileExtractor.extract(provisional, inventory, gaps));
         facts.addAll(ConfigExtractor.extract(provisional, inventory, gaps));
         facts.addAll(SqlResourceExtractor.extract(provisional, inventory, gaps));
+        facts.addAll(DeclarativeDatabaseSettingsExtractor.extract(provisional, repo, inventory, facts, gaps));
         facts.addAll(JavaSyntaxExtractor.extract(provisional, inventory));
         facts.addAll(KotlinSyntaxExtractor.extract(provisional, inventory));
 
         boolean semanticAttempted = options.semantic() && inventory.stream().anyMatch(file -> "Java".equals(file.kind()) && !file.skipped());
-        boolean semanticProduced = false;
-        if (semanticAttempted) {
-            List<CodeFact> semanticFacts = JavaSemanticExtractor.extract(provisional, repo, inventory, gaps);
-            semanticProduced = !semanticFacts.isEmpty();
-            facts.addAll(semanticFacts);
+        var semantic = semanticAttempted
+            ? JavaSemanticExtractor.analyze(provisional, repo, inventory, gaps)
+            : JavaSemanticExtractor.Result.EMPTY;
+        facts.addAll(semantic.facts());
+        facts.addAll(membershipFacts(provisional, inventory, options.semantic(), semantic.visitedFiles()));
+        if (inventory.stream().anyMatch(file -> "Java".equals(file.kind()))) {
+            gaps.add("JavaBuildMembershipUnknown: Maven and Gradle compile sets were not evaluated.");
         }
         boolean hasKotlin = inventory.stream().anyMatch(file -> ("Kotlin".equals(file.kind()) || "KotlinScript".equals(file.kind())) && !file.skipped());
         if (hasKotlin) {
@@ -101,15 +105,13 @@ public final class ScanEngine {
 
         String analysisLevel;
         String buildStatus;
-        if (!semanticAttempted || !semanticProduced) {
+        if (semantic.facts().isEmpty()) {
             analysisLevel = "Level3SyntaxAnalysis";
             buildStatus = "NotRun";
-        } else if (gaps.hasGaps()) {
+        } else {
+            // javac sees a scanner-selected file set, never a verified project build.
             analysisLevel = "Level1SemanticAnalysisReduced";
             buildStatus = "FailedOrPartial";
-        } else {
-            analysisLevel = "Level1SemanticAnalysis";
-            buildStatus = "Succeeded";
         }
 
         ScanManifest manifest = manifest(options, git, inventory, sourceSnapshotDigest, gaps.gaps(), analysisLevel, buildStatus);
@@ -276,13 +278,25 @@ public final class ScanEngine {
 
     private static String sourceSnapshotDigest(List<FileInventoryItem> inventory) throws Exception {
         MessageDigest snapshot = MessageDigest.getInstance("SHA-256");
-        snapshot.update("scan-truth-source-snapshot/v1\0".getBytes(StandardCharsets.UTF_8));
+        snapshot.update("scan-truth-source-snapshot/v2\0".getBytes(StandardCharsets.UTF_8));
         for (FileInventoryItem item : inventory.stream().sorted(Comparator.comparing(FileInventoryItem::relativePath)).toList()) {
+            boolean secretBearingDbConfig = DeclarativeDatabaseSettingsExtractor.isDeclarativeDbConfigFile(item.relativePath());
             if (item.skipped()) {
                 updateSnapshotSegment(snapshot, item.relativePath());
                 updateSnapshotSegment(snapshot, item.kind());
-                updateSnapshotSegment(snapshot, Long.toString(item.sizeBytes()));
+                if (!secretBearingDbConfig) {
+                    updateSnapshotSegment(snapshot, Long.toString(item.sizeBytes()));
+                }
                 updateSnapshotSegment(snapshot, "skipped-before-analysis");
+                continue;
+            }
+            if (secretBearingDbConfig) {
+                byte[] rawBytes = Files.readAllBytes(item.absolutePath());
+                String safeProjection = DeclarativeDatabaseSettingsExtractor.declarativeConfigSnapshotProjection(item.relativePath(), rawBytes);
+                updateSnapshotSegment(snapshot, item.relativePath());
+                updateSnapshotSegment(snapshot, item.kind());
+                updateSnapshotSegment(snapshot, "secret-safe-projection");
+                updateSnapshotSegment(snapshot, Hashes.sha256(safeProjection, 64));
                 continue;
             }
             MessageDigest content = MessageDigest.getInstance("SHA-256");
@@ -337,9 +351,47 @@ public final class ScanEngine {
             props("analysisLevel", manifest.analysisLevel(), "buildStatus", manifest.buildStatus()));
     }
 
+    private static List<CodeFact> membershipFacts(ScanManifest manifest, List<FileInventoryItem> inventory,
+                                                   boolean semantic, Set<String> visited) {
+        List<CodeFact> facts = new ArrayList<>();
+        for (var item : inventory) {
+            boolean java = "Java".equals(item.kind());
+            if (!java && !"Kotlin".equals(item.kind()) && !"KotlinScript".equals(item.kind())) continue;
+            boolean analyzed = java && visited.contains(item.relativePath());
+            String analysis = item.skipped() ? "omitted" : analyzed ? "javac-visited" : "syntax-only";
+            String reason = item.skipped() ? "file-size-limit"
+                : !java ? "kotlin-semantic-unsupported"
+                : !semantic ? "semantic-disabled"
+                : analyzed ? "scanner-selected-input" : "javac-visit-unverified";
+            facts.add(FactFactory.create(manifest, FactTypes.COMPILATION_MEMBERSHIP,
+                RuleIds.COMPILATION_MEMBERSHIP, EvidenceTiers.TIER4_UNKNOWN,
+                FactFactory.evidence(item.relativePath(), 1, 1, "JvmProject", ScannerVersions.COMPILATION_MEMBERSHIP),
+                null, null, item.relativePath(), null,
+                props("kind", item.kind(), "membership", java ? "unknown" : "outside-scope",
+                    "analysis", analysis, "reason", reason)));
+        }
+        return facts;
+    }
+
     private static List<CodeFact> fileFacts(ScanManifest manifest, List<FileInventoryItem> inventory) {
         List<CodeFact> facts = new ArrayList<>();
         for (FileInventoryItem item : inventory) {
+            boolean secretBearingDbConfig = DeclarativeDatabaseSettingsExtractor.isDeclarativeDbConfigFile(item.relativePath());
+            Map<String, String> fileProps = secretBearingDbConfig
+                ? props(
+                    "path", item.relativePath(),
+                    "kind", item.kind(),
+                    "sizeBytesRedacted", "true",
+                    "skipped", String.valueOf(item.skipped()),
+                    "skipReason", item.skipReason(),
+                    "name", item.relativePath())
+                : props(
+                    "path", item.relativePath(),
+                    "kind", item.kind(),
+                    "sizeBytes", String.valueOf(item.sizeBytes()),
+                    "skipped", String.valueOf(item.skipped()),
+                    "skipReason", item.skipReason(),
+                    "name", item.relativePath());
             facts.add(FactFactory.create(
                 manifest,
                 FactTypes.FILE_INVENTORIED,
@@ -350,13 +402,7 @@ public final class ScanEngine {
                 null,
                 item.relativePath(),
                 null,
-                props(
-                    "path", item.relativePath(),
-                    "kind", item.kind(),
-                    "sizeBytes", String.valueOf(item.sizeBytes()),
-                    "skipped", String.valueOf(item.skipped()),
-                    "skipReason", item.skipReason(),
-                    "name", item.relativePath())));
+                fileProps));
         }
         return facts;
     }
@@ -400,6 +446,24 @@ public final class ScanEngine {
         Map<String, CodeFact> bySite = new LinkedHashMap<>();
         for (CodeFact fact : facts) {
             String key = fact.factType() + "|" + fact.evidence().filePath() + "|" + fact.evidence().startLine() + "|" + fact.evidence().endLine() + "|" + fact.targetSymbol() + "|" + fact.properties().getOrDefault("methodName", "") + "|" + fact.properties().getOrDefault("memberName", "") + "|" + fact.properties().getOrDefault("typeName", "");
+            if (fact.properties().containsKey("occurrenceId")) {
+                key += "|" + fact.evidenceTier() + "|" + fact.properties().get("occurrenceId");
+            }
+            if (fact.properties().containsKey("declarationRole") || fact.properties().containsKey("declarationOrdinal")) {
+                key += "|" + fact.properties().getOrDefault("declarationRole", "")
+                    + "|" + fact.properties().getOrDefault("sectionPath", "")
+                    + "|" + fact.properties().getOrDefault("profileId", "")
+                    + "|" + fact.properties().getOrDefault("declarationOrdinal", "");
+            }
+            if (RuleIds.DECLARATIVE_DB_SETTINGS.equals(fact.ruleId())
+                || RuleIds.DATABASE_SQL_RESOURCE.equals(fact.ruleId())
+                || RuleIds.DECLARATIVE_DB_SETTINGS_GAP.equals(fact.ruleId())) {
+                key += "|" + fact.ruleId()
+                    + "|" + fact.properties().getOrDefault("configurationKey", "")
+                    + "|" + fact.properties().getOrDefault("gapKind", "")
+                    + "|" + fact.properties().getOrDefault("modulePath", "")
+                    + "|" + fact.properties().getOrDefault("settingSource", "");
+            }
             CodeFact existing = bySite.get(key);
             if (existing == null || tierRank(fact.evidenceTier()) < tierRank(existing.evidenceTier())) {
                 bySite.put(key, fact);

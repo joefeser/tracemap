@@ -56,7 +56,7 @@ public static partial class CombinedDependencyPathReporter
                 options.MaxDepth,
                 options.MaxFrontier,
                 options.MaxTraversalWork);
-            var endpoints = CombinedDependencyReporter.MatchEndpoints(read.Sources, read.Facts);
+            var endpoints = CombinedDependencyReporter.EnumerateEndpoints(read.Sources, read.Facts, expandAmbiguity: true);
             var surfaces = CombinedDependencyReporter.BuildSurfaces(read.Facts, read.Sources);
             var graph = BuildGraph(read, endpoints, surfaces, null, includeLegacyRoots: true, budget);
             return BuildReportWithTraversalObservations(options, read, graph, null);
@@ -248,9 +248,11 @@ public static partial class CombinedDependencyPathReporter
                                'targetMetadataIdentity', coalesce(cast(json_extract(properties_json, '$.targetMetadataIdentity') as text), ''),
                                'referenceDispatch', coalesce(cast(json_extract(properties_json, '$.referenceDispatch') as text), ''),
                                'sourceSymbolId', coalesce(cast(json_extract(properties_json, '$.sourceSymbolId') as text), ''),
+                               'sourceDeclarationSymbolId', coalesce(cast(json_extract(properties_json, '$.sourceDeclarationSymbolId') as text), ''),
                                'receiverName', coalesce(cast(json_extract(properties_json, '$.receiverName') as text), ''),
                                'receiverTypeResolution', coalesce(cast(json_extract(properties_json, '$.receiverTypeResolution') as text), ''),
                                'targetSymbolId', coalesce(cast(json_extract(properties_json, '$.targetSymbolId') as text), ''),
+                               'targetDeclarationSymbolId', coalesce(cast(json_extract(properties_json, '$.targetDeclarationSymbolId') as text), ''),
                                'targetContainingSymbolId', coalesce(cast(json_extract(properties_json, '$.targetContainingSymbolId') as text), '')),
                                case when json_type(properties_json, '$.receiverType') is not null
                                     then json_object('receiverType', cast(json_extract(properties_json, '$.receiverType') as text))
@@ -326,7 +328,12 @@ public static partial class CombinedDependencyPathReporter
                 from projected
             )
             select *, {{TextByteCountSql("fact_id", "scan_id", "repo", "commit_sha", "fact_type", "rule_id", "evidence_tier", "source_symbol", "target_symbol", "contract_element", "file_path", "properties_json", "version", "extractor_id")}}
-            from input order by fact_id collate binary;
+            from input order by case
+                when {{TextByteCountSql("fact_id", "scan_id", "repo", "commit_sha", "fact_type", "rule_id", "evidence_tier", "source_symbol", "target_symbol", "contract_element", "file_path", "properties_json", "version", "extractor_id")}} > {{ReportInputBudget.MaxRowTextBytes}}
+                    then ''
+                else representative_evidence_key(fact_type,rule_id,evidence_tier,file_path,
+                    start_line,end_line,source_symbol,target_symbol)
+                end collate representative_ordinal, fact_id collate binary;
             """;
     }
 
@@ -338,6 +345,9 @@ public static partial class CombinedDependencyPathReporter
         int maxFrontier = 10000,
         int maxTraversalWork = 100_000)
     {
+        // Compaction must choose the same display witness as the full reader
+        // before dropping redundant symbol-only rows.
+        RegisterRepresentativeEvidenceOrder(connection);
         var rows = new List<CombinedFactRow>();
         var symbols = new HashSet<string>(StringComparer.Ordinal);
         var retainedIds = new HashSet<string>(StringComparer.Ordinal);

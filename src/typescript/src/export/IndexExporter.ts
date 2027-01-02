@@ -36,6 +36,8 @@ interface RelationshipRow {
 }
 
 interface CallEdgeRow {
+  factId: string;
+  occurrenceId: string | null;
   callerSymbol: string | null;
   calleeSymbol: string;
   calleeContainingType: string | null;
@@ -144,9 +146,11 @@ function readCallEdges(db: initSqlJs.Database): CallEdgeRow[] {
            evidence_tier,
            file_path,
            start_line,
-           end_line
+           end_line,
+           fact_id,
+           (select json_extract(f.properties_json, '$.occurrenceId') from facts f where f.fact_id = call_edges.fact_id)
     from call_edges
-    order by coalesce(caller_symbol, ''), callee_symbol, file_path, start_line;
+    order by coalesce(caller_symbol, ''), callee_symbol, file_path, start_line, fact_id;
   `)[0];
   return (result?.values ?? []).map((row) => ({
     callerSymbol: row[0] === null ? null : String(row[0]),
@@ -157,7 +161,9 @@ function readCallEdges(db: initSqlJs.Database): CallEdgeRow[] {
     evidenceTier: String(row[5]),
     filePath: String(row[6]),
     startLine: Number(row[7]),
-    endLine: Number(row[8])
+    endLine: Number(row[8]),
+    factId: String(row[9]),
+    occurrenceId: row[10] === null ? null : String(row[10])
   }));
 }
 
@@ -173,6 +179,7 @@ function renderMermaid(document: ExportDocument): string {
     const callerKey = row.callerSymbol ?? "(unknown caller)";
     const caller = nodeId(ids, callerKey);
     const callee = nodeId(ids, row.calleeSymbol);
+    lines.push(`  %% witness ${row.factId.replace(/[^a-zA-Z0-9_-]/g, "_")}`);
     lines.push(`  ${caller}["${escapeLabel(callerKey)}"] -.->|calls| ${callee}["${escapeLabel(row.calleeSymbol)}"]`);
   }
   if (lines.length === 1) {

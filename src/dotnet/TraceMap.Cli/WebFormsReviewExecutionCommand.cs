@@ -264,7 +264,7 @@ public static partial class WebFormsReviewExecutionCommand
         Add("--compiled-max-file-bytes", budget.MaxAssemblyBytes);
         Add("--compiled-max-text", budget.MetadataMaxText);
         Add("--compiled-max-work", budget.MetadataMaxWork);
-        Add("--pdb-max-artifacts", budget.MaxInputFiles);
+        Add("--pdb-max-artifacts", WebFormsReviewPreflightCommand.PdbArtifactLimit(budget));
         Add("--pdb-max-file-bytes", budget.MaxAssemblyBytes);
         Add("--il-max-text", budget.IlMaxText);
         if (budget.IlMaxBodies is { } bodies) Add("--il-max-bodies", bodies);
@@ -407,7 +407,7 @@ public static partial class WebFormsReviewExecutionCommand
 
     private static async Task<ScanManifest> ReadScanManifestAsync(string root, CancellationToken token)
     {
-        var bytes = await WebFormsReviewPreflightCommand.ReadSmallAsync(Path.Combine(root, "scan-manifest.json"), 4_194_304, token);
+        var bytes = await WebFormsReviewPreflightCommand.ReadSmallAsync(Path.Combine(root, "scan-manifest.json"), ScanManifest.MaxReviewBytes, token);
         WebFormsReviewPreflightCommand.RejectDuplicateProperties(bytes);
         return JsonSerializer.Deserialize<ScanManifest>(bytes, JsonOptions) ?? throw Fail("SCAN_MANIFEST_INVALID");
     }

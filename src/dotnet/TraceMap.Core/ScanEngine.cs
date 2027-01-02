@@ -27,6 +27,15 @@ public static class ScanEngine
             throw new DirectoryNotFoundException($"Repository path does not exist: {repoPath}");
         }
 
+        if (options.CompiledOnly && ((options.CompiledInputPaths?.Count ?? 0) == 0
+            || options.Restore || options.ExactSourceScope
+            || options.SolutionPaths is { Count: > 0 } || options.ProjectPaths is { Count: > 0 }
+            || options.IncludeGlobs is { Count: > 0 } || options.ExcludeGlobs is { Count: > 0 }
+            || options.TargetFramework is not null || options.BinlogPaths is { Count: > 0 }
+            || options.WebFormsVbImportContextPath is not null || options.VisualBasicCompilationContextPath is not null
+            || options.IndexCiProducers || options.IndexDepsJson || options.WebFormsIisMount is not null))
+            throw new ArgumentException("CompiledOnlyRequiresInputsAndNoSourceAnalysisOptions", nameof(options));
+
         GitMetadata git;
         IReadOnlyList<FileInventoryItem> fullInventory;
         IReadOnlyList<FileInventoryItem> inventory;
@@ -47,7 +56,7 @@ public static class ScanEngine
                 MsBuildBinlogExtractor.ValidateCommitBinding(git.CommitSha, options.BinlogPaths, options.BinlogCommitSha);
                 progress?.StartStage(ScanProgressReporter.ScanOperation, ScanProgressStages.Inventory);
                 var sourcePathComparer = CSharpSemanticExtractor.CreateSourcePathComparer(repoPath);
-                fullInventory = FileInventory.Collect(
+                fullInventory = options.CompiledOnly ? [] : FileInventory.Collect(
                     repoPath,
                     outputPath,
                     options.ExcludeGlobs,
@@ -104,10 +113,13 @@ public static class ScanEngine
                 ScanProgressStages.ProjectSelection,
                 "completed",
                 counts: ProjectSelectionCounts(inventory));
+            progress?.StartStage(ScanProgressReporter.ScanOperation, ScanProgressStages.SourceSemanticAnalysis);
             using (var semanticOperation = TraceMapDiagnostics.StartPhase("scan", TraceMapDiagnosticPhases.SemanticAnalysis, cancellationToken))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                csharpSemanticResult = CSharpSemanticExtractor.Extract(
+                csharpSemanticResult = options.CompiledOnly
+                    ? new SemanticExtractionResult([], [], false, true)
+                    : CSharpSemanticExtractor.Extract(
                     repoPath,
                     inventory,
                     options,
@@ -118,7 +130,9 @@ public static class ScanEngine
                 // A C# restore does not establish coverage of independent VB targets.
                 // Preserve the explicit restore request; repeated solution restores are
                 // preferable to silently omitting an unproven target.
-                var visualBasicSemanticResult = VisualBasicSemanticExtractor.Extract(
+                var visualBasicSemanticResult = options.CompiledOnly
+                    ? new SemanticExtractionResult([], [], false, true)
+                    : VisualBasicSemanticExtractor.Extract(
                     repoPath,
                     inventory,
                     options,
@@ -126,7 +140,7 @@ public static class ScanEngine
                     cancellationToken,
                     progress);
                 semanticResult = SemanticExtractionResultMerge.Merge(semanticResult, visualBasicSemanticResult);
-                semanticToolchainReducedCoverage = HasToolchainSemanticReduction(semanticResult);
+                semanticToolchainReducedCoverage = options.CompiledOnly || HasToolchainSemanticReduction(semanticResult);
                 var semanticStageCoverage = semanticResult.Attempted
                     ? semanticToolchainReducedCoverage ? "semantic-reduced" : "semantic"
                     : semanticToolchainReducedCoverage ? "syntax-reduced" : "syntax";
@@ -145,6 +159,8 @@ public static class ScanEngine
                     "semantic-input-snapshot-verified",
                     retryability: SemanticRetryability(semanticToolchainReducedCoverage, semanticResult.GapFacts),
                     nextAction: semanticToolchainReducedCoverage ? "review-analysis-gaps" : "continue");
+                progress?.FinishStage(ScanProgressReporter.ScanOperation, ScanProgressStages.SourceSemanticAnalysis,
+                    semanticToolchainReducedCoverage ? "partial" : "completed");
             }
         }
         catch (Exception ex)
@@ -172,7 +188,7 @@ public static class ScanEngine
         {
             progress?.StartStage(ScanProgressReporter.ScanOperation, ScanProgressStages.SourceVerification);
             var sourcePathComparer = CSharpSemanticExtractor.CreateSourcePathComparer(repoPath);
-            var refreshedFullInventory = FileInventory.Collect(
+            var refreshedFullInventory = options.CompiledOnly ? Array.Empty<FileInventoryItem>() : FileInventory.Collect(
                 repoPath,
                 outputPath,
                 options.ExcludeGlobs,
@@ -231,9 +247,11 @@ public static class ScanEngine
             .Select(item => item.RelativePath)
             .OrderBy(path => path, StringComparer.Ordinal)
             .ToArray();
-        var compiledEvaluation = ManagedMetadataExtractor.Evaluate(repoPath, git.CommitSha, options, cancellationToken);
+        var compiledEvaluation = ScanProgressAmbient.Observe(ScanProgressStages.CompiledMetadata,
+            () => ManagedMetadataExtractor.Evaluate(repoPath, git.CommitSha, options, cancellationToken));
         var pdbEvaluation = PortablePdbExtractor.Evaluate(repoPath, options, compiledEvaluation, cancellationToken);
-        var ilEvaluation = IlBodyEvidenceExtractor.Evaluate(options, compiledEvaluation, cancellationToken);
+        var ilEvaluation = ScanProgressAmbient.Observe(ScanProgressStages.IlDecode,
+            () => IlBodyEvidenceExtractor.Evaluate(options, compiledEvaluation, cancellationToken));
         var ilRewriteEvaluation = IlRewriteEvidenceExtractor.Evaluate(options, cancellationToken);
         var ilRewritePdbEvaluation = IlRewritePdbEvidenceExtractor.Evaluate(options, ilRewriteEvaluation, cancellationToken);
         var webFormsPublishEvaluation = WebFormsPublishMapExtractor.Evaluate(repoPath, git.CommitSha, options, cancellationToken);
@@ -257,6 +275,7 @@ public static class ScanEngine
             .Select(GetGapMessage)
             .ToArray();
         var semanticKnownGaps = git.KnownGaps
+            .Concat(options.CompiledOnly ? ["SourceAnalysisExcludedByCompiledOnly: source inventory, MSBuild, semantic and syntax analysis were explicitly excluded; source snapshot covers zero files."] : [])
             .Concat(semanticResult.GapFacts.Select(GetGapMessage))
             .Concat(migrationFallbackGaps)
             .Concat(compiledEvaluation.KnownGaps)
@@ -264,13 +283,20 @@ public static class ScanEngine
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         var depsJson = options.IndexDepsJson ? DepsJsonExtractor.Read(options, cancellationToken) : null;
-        var producedPackages = ProjectFileReader.ReadProducedPackages(repoPath, inventory);
+        var producerReadGaps = new List<ProducedPackageReadGap>();
+        var producedPackages = ProjectFileReader.ReadProducedPackages(repoPath, inventory, producerReadGaps);
         var ciProducers = options.IndexCiProducers
-            ? CiWorkflowProducerExtractor.Read(options, producedPackages, cancellationToken)
+            ? CiWorkflowProducerExtractor.Read(options, producedPackages, inventory, cancellationToken)
             : null;
         var nugetLockfiles = ProjectFileReader.ReadNuGetLockfiles(repoPath, inventory);
+        var packageSites = ProjectFileReader.ReadPackageSites(repoPath, inventory);
         var packageManifestGaps = nugetLockfiles.Gaps
             .Select(gap => $"NuGet lockfile analysis reported `{gap.Category}`.")
+            .Concat(packageSites.Where(site => site.Reason != null)
+                .Select(site => $"NuGet declaration analysis reported `{site.Reason}`."))
+            .Concat(producerReadGaps.Select(gap => $"Package producer file analysis reported `{gap.Kind}`."))
+            .Concat(producedPackages.Any(ProjectFileReader.HasDependencyProjectionGap)
+                ? ["Package producer dependency analysis reported partial coverage."] : [])
             .Concat(depsJson?.Gaps.Select(gap => $"Build-output dependency analysis reported `{gap.Kind}`.") ?? [])
             .Concat(ciProducers?.Gaps.Select(gap => $"CI workflow producer analysis reported `{gap.Kind}`.") ?? [])
             .OrderBy(gap => gap, StringComparer.Ordinal)
@@ -279,14 +305,16 @@ public static class ScanEngine
         var packageManifestReducedCoverage = packageManifestGaps.Length > 0;
         var migrationFallbackReducedCoverage = migrationFallbackGaps.Length > 0;
         var semanticBuildReducedCoverage = semanticResult.GapFacts.Any(gap =>
-            gap.RuleId != RuleIds.DatabaseFrameworkMigrationGap
+            gap.RuleId is not (RuleIds.DatabaseFrameworkMigrationGap
+                or RuleIds.DatabaseFrameworkMigrationContextLink
+                or RuleIds.DatabaseEfCoreProviderConfig)
             && !IsProducerLocalSemanticGap(gap));
         var semanticBuildStatus = semanticResult.Attempted
             ? semanticBuildReducedCoverage ? "FailedOrPartial" : "Succeeded"
             : "NotRun";
         var semanticAnalysisLevel = semanticResult.Attempted
             ? semanticToolchainReducedCoverage || migrationFallbackReducedCoverage || packageManifestReducedCoverage ? "Level1SemanticAnalysisReduced" : "Level1SemanticAnalysis"
-            : migrationFallbackReducedCoverage || packageManifestReducedCoverage ? "Level3SyntaxAnalysisReduced" : "Level3SyntaxAnalysis";
+            : options.CompiledOnly || migrationFallbackReducedCoverage || packageManifestReducedCoverage ? "Level3SyntaxAnalysisReduced" : "Level3SyntaxAnalysis";
         var provisionalBuildStatus = packageManifestReducedCoverage ? "FailedOrPartial" : semanticBuildStatus;
         var provisionalKnownGaps = semanticKnownGaps
             .Concat(packageManifestGaps)
@@ -376,9 +404,10 @@ public static class ScanEngine
                     manifest,
                     inventory,
                     targetFrameworkInfos,
-                    ProjectFileReader.ReadPackageReferences(repoPath, inventory),
+                    packageSites,
                     ProjectFileReader.ReadCentralPackageVersions(repoPath, inventory),
                     producedPackages,
+                    producerReadGaps,
                     nugetLockfiles,
                     depsJson,
                     ciProducers,
@@ -424,7 +453,7 @@ public static class ScanEngine
         {
             progress?.StartStage(ScanProgressReporter.ScanOperation, ScanProgressStages.SourceVerification);
             var sourcePathComparer = CSharpSemanticExtractor.CreateSourcePathComparer(repoPath);
-            var verificationFullInventory = FileInventory.Collect(
+            var verificationFullInventory = options.CompiledOnly ? Array.Empty<FileInventoryItem>() : FileInventory.Collect(
                 repoPath,
                 outputPath,
                 options.ExcludeGlobs,
@@ -551,8 +580,12 @@ public static class ScanEngine
             $"ilrewrite={ilRewriteBoundedInputSha256 ?? string.Empty}",
             $"ilrewritepdb={ilRewritePdbBoundedInputSha256 ?? string.Empty}",
             $"webformspublish={webFormsPublishBoundedInputSha256 ?? string.Empty}");
+        if (options.CompiledOnly) optionSignature += "|compiledonly=1";
+        if (options.WebFormsIisMount is { } mount) optionSignature += $"|iisMount={FrameValues([mount.UrlPrefix, mount.WebRoot])}";
         if (options.IndexDepsJson) optionSignature += $"|depsjson={depsJsonInputSignature}";
         if (options.IndexCiProducers) optionSignature += $"|ciproducers={ciProducersInputSignature}";
+        if (options.CiHintWorkflows is { Count: > 0 }) optionSignature += $"|cihints={FrameValues(options.CiHintWorkflows)}";
+        if (options.CiHintConfigurations is { Count: > 0 }) optionSignature += $"|cihintconfigs={FrameValues(options.CiHintConfigurations.Select(kv => $"{kv.Key}={kv.Value}"))}";
         var repoIdentity = string.IsNullOrWhiteSpace(git.RemoteUrl) ? git.RepoName : git.RemoteUrl;
         return "scan-" + FactFactory.Hash($"{repoIdentity}|{git.CommitSha}|{sourceSnapshotDigest}|{signature}|{optionSignature}|{binlogSignature}", 20);
     }
@@ -863,6 +896,7 @@ public static class ScanEngine
         IReadOnlyList<PackageReferenceInfo> packageReferences,
         IReadOnlyList<CentralPackageVersionInfo> centralPackageVersions,
         IReadOnlyList<ProducedPackageInfo> producedPackages,
+        IReadOnlyList<ProducedPackageReadGap> producerReadGaps,
         NuGetLockfileReadResult nugetLockfiles,
         DepsJsonResult? depsJson,
         CiWorkflowResult? ciProducers,
@@ -939,7 +973,8 @@ public static class ScanEngine
         var compiledFacts = ManagedMetadataExtractor.MaterializeFacts(manifest, compiledEvaluation);
         facts.AddRange(compiledFacts);
         facts.AddRange(PortablePdbExtractor.MaterializeFacts(repoPath, manifest, pdbEvaluation, compiledFacts, inventory, cancellationToken));
-        facts.AddRange(IlBodyEvidenceExtractor.MaterializeFacts(manifest, ilEvaluation, compiledFacts, cancellationToken));
+        facts.AddRange(ScanProgressAmbient.Observe(ScanProgressStages.IlMaterialization,
+            () => IlBodyEvidenceExtractor.MaterializeFacts(manifest, ilEvaluation, compiledFacts, cancellationToken)));
         var ilRewriteFacts = IlRewriteEvidenceExtractor.MaterializeFacts(manifest, ilRewriteEvaluation, cancellationToken);
         facts.AddRange(ilRewriteFacts);
         facts.AddRange(IlRewritePdbEvidenceExtractor.MaterializeFacts(manifest, ilRewritePdbEvaluation, ilRewriteFacts, cancellationToken));
@@ -1054,17 +1089,32 @@ public static class ScanEngine
                 // derivation, never asserted here (rule limitation, rule-catalog project.file.v1).
                 AddSafeVersionProperties(packageProperties, item.VersionOverride, "versionOverride", "unsafe-version-override");
             }
-            facts.Add(FactFactory.Create(
-                manifest,
-                FactTypes.PackageReferenced,
-                RuleIds.ProjectFile,
-                EvidenceTiers.Tier2Structural,
-                new EvidenceSpan(item.ProjectPath, item.Line, item.EndLine ?? item.Line, null, "ProjectFileExtractor", ScannerVersions.ProjectFileExtractor),
-                projectPath: item.ProjectPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
-                    || item.ProjectPath.EndsWith(".vbproj", StringComparison.OrdinalIgnoreCase)
-                    ? item.ProjectPath
-                    : null,
-                targetSymbol: item.PackageName,
+            var span = new EvidenceSpan(item.Origin ?? item.ProjectPath, item.Line, item.EndLine ?? item.Line,
+                null, "ProjectFileExtractor", ScannerVersions.ProjectFileExtractor);
+            if (item.Origin != null)
+            {
+                foreach (var pair in item.Metadata) packageProperties[pair.Key] = pair.Value;
+                packageProperties["declarationEligibility"] = item.Reason == null ? "declared" : "unqualified";
+                packageProperties["effectiveVersionStatus"] = "unknown";
+                packageProperties["editAuthority"] = "unknown";
+            }
+            if (item.Reason != null)
+            {
+                packageProperties.Remove("surfaceKind");
+                packageProperties["reason"] = item.Reason;
+                facts.Add(FactFactory.Create(manifest, FactTypes.AnalysisGap, RuleIds.ProjectFile, EvidenceTiers.Tier4Unknown,
+                    span, projectPath: item.ProjectPath, properties: new Dictionary<string, string>
+                    {
+                        ["gapKind"] = "nuget-declaration-" + item.Reason,
+                        ["operationOrder"] = item.Metadata["operationOrder"],
+                        ["message"] = "NuGet operation retained as audit evidence only. Declaration coverage is partial."
+                    }));
+            }
+            facts.Add(FactFactory.Create(manifest,
+                item.Reason == null ? FactTypes.PackageReferenced : FactTypes.NuGetPackageOperation,
+                RuleIds.ProjectFile, EvidenceTiers.Tier2Structural, span,
+                projectPath: item.Origin == null ? null : item.ProjectPath,
+                targetSymbol: item.Reason == null ? item.PackageName : null,
                 properties: packageProperties));
         }
 
@@ -1095,6 +1145,17 @@ public static class ScanEngine
                 properties: pinProperties));
         }
 
+        foreach (var gap in producerReadGaps)
+            facts.Add(FactFactory.Create(manifest, FactTypes.AnalysisGap, RuleIds.ProjectFile,
+                EvidenceTiers.Tier4Unknown,
+                new EvidenceSpan(gap.ProjectPath, 1, 1, null, "ProjectFileExtractor", ScannerVersions.ProjectFileExtractor),
+                projectPath: gap.ProjectPath,
+                properties: new SortedDictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["gapKind"] = gap.Kind,
+                    ["message"] = "Producer XML was unreadable or exceeded the 1 MiB input bound; producer coverage is partial."
+                }));
+
         foreach (var produced in producedPackages)
         {
             var producedProperties = new SortedDictionary<string, string>(StringComparer.Ordinal)
@@ -1110,8 +1171,80 @@ public static class ScanEngine
                 ["surfaceKind"] = "package-config",
                 ["targetFramework"] = string.Empty
             };
+            producedProperties["packageIdProvenance"] = produced.PackageIdProvenance; // declared | interpolated | derived-default — a derived default must never be presented as declared
             if (!produced.ExplicitPackageId)
-                producedProperties["packageIdSource"] = "AssemblyName"; // fallback id — a weaker claim, visible to consumers
+                producedProperties["packageIdSource"] = produced.PackageIdSource; // non-literal id — a weaker claim, visible to consumers
+            if (produced.PackSignals is not null)
+                producedProperties["packSignals"] = produced.PackSignals; // derived-default only: the pack signals that justified the producer claim
+            if (produced.PackDependencies.Count > 0)
+            {
+                producedProperties["packDependencyCount"] = produced.PackDependencies.Count.ToString();
+                var packDependencies = string.Join(',', produced.PackDependencies);
+                if (packDependencies.Length <= 256)
+                    producedProperties["packDependencies"] = packDependencies; // bounded like lockfile dependencyNames
+                else
+                {
+                    producedProperties["packDependenciesOmittedCount"] = produced.PackDependencies.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    producedProperties["packDependenciesTruncated"] = "true";
+                }
+            }
+            if (produced.UnresolvedPackDependencyCount > 0)
+                producedProperties["packDependencyUnresolvedCount"] = produced.UnresolvedPackDependencyCount.ToString();
+            if (produced.DependencyEvidence.Count > 0)
+            {
+                var projection = ProjectFileReader.ProjectDependencyEvidence(produced);
+                producedProperties["packDependencyEvidence"] = projection.Json;
+                producedProperties["packDependencyEvidenceCount"] = produced.DependencyEvidence.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (projection.Omitted > 0)
+                    producedProperties["packDependencyEvidenceOmittedCount"] = projection.Omitted.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (ProjectFileReader.HasDependencyProjectionGap(produced))
+                    producedProperties["packDependencyCoverage"] = "partial";
+
+                // The reader retains at most 256 entries. Every retained edge omitted from the
+                // JSON summary keeps line-attributed evidence, without an unbounded fact loop.
+                var projectedCount = produced.DependencyEvidence.Count - projection.Omitted;
+                for (var index = 0; index < produced.DependencyEvidence.Count; index++)
+                {
+                    var edge = produced.DependencyEvidence[index];
+                    if (edge.PackageId is null)
+                        AddDependencyGap(edge.Line, "package-producer-dependency-unresolved", edge.IncludeHash);
+                    else if (index >= projectedCount)
+                        AddDependencyGap(edge.Line, "package-producer-dependency-evidence-omitted", edge.IncludeHash, edge);
+                }
+                if (produced.OmittedReferenceCount > 0)
+                {
+                    producedProperties["packDependencyReferenceOmittedCount"] = produced.OmittedReferenceCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    AddDependencyGap(produced.ReferenceLimitLine, "package-producer-reference-limit", null);
+                }
+                if (projection.Omitted > 0 || producedProperties.ContainsKey("packDependenciesTruncated"))
+                    AddDependencyGap(produced.SpanStart, "package-producer-dependency-projection-limit", null);
+            }
+
+            void AddDependencyGap(int line, string kind, string? includeHash, PackDependencyEvidence? edge = null)
+            {
+                var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["gapKind"] = kind,
+                    ["message"] = "Static ProjectReference package dependency evidence is incomplete; no restore or pack was evaluated.",
+                    ["producerPackageId"] = produced.PackageId
+                };
+                if (includeHash is not null) properties["includeHash"] = includeHash;
+                if (kind == "package-producer-reference-limit")
+                    properties["omittedReferenceCount"] = produced.OmittedReferenceCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (edge is not null)
+                {
+                    properties["targetProjectPath"] = edge.TargetProjectPath!;
+                    properties["targetPackageId"] = edge.PackageId!;
+                    properties["targetPackageIdSource"] = edge.PackageIdSource!;
+                    properties["targetPackageIdProvenance"] = edge.PackageIdProvenance!;
+                    properties["targetStartLine"] = edge.TargetStartLine!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    properties["targetEndLine"] = edge.TargetEndLine!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+                facts.Add(FactFactory.Create(manifest, FactTypes.AnalysisGap, RuleIds.ProjectFile,
+                    EvidenceTiers.Tier4Unknown,
+                    new EvidenceSpan(produced.ProjectPath, line, line, null, "ProjectFileExtractor", ScannerVersions.ProjectFileExtractor),
+                    projectPath: produced.ProjectPath, properties: properties));
+            }
             if (produced.ProjectPath.EndsWith(".vbproj", StringComparison.OrdinalIgnoreCase))
                 producedProperties["manifestKind"] = "vbproj";
             AddSafeVersionProperties(producedProperties, produced.Version);
@@ -1204,8 +1337,15 @@ public static class ScanEngine
             .ToArray();
         var protectedLineRanges = BuildProtectedLineRanges(repoPath, protectedSourceSpans);
         facts.AddRange(CSharpSemanticExtractor.MaterializeFacts(manifest, migrationSyntaxFallback.Gaps));
+        if (migrationSyntaxFallback.Facts is { Count: > 0 })
+        {
+            facts.AddRange(CSharpSemanticExtractor.MaterializeFacts(manifest, migrationSyntaxFallback.Facts));
+        }
         progress?.StartStage(ScanProgressReporter.ScanOperation, ScanProgressStages.SyntaxFallback);
-        facts.AddRange(CSharpSyntaxExtractor.Extract(repoPath, manifest, inventory, protectedSourceSpans));
+        var syntax = CSharpSyntaxExtractor.Extract(repoPath, manifest, inventory, protectedSourceSpans);
+        facts.AddRange(syntax);
+        facts.AddRange(CSharpProjectSnapshot.Summarize(manifest, inventory, csharpSemanticResult, syntax,
+            CSharpSemanticExtractor.CreateSourcePathComparer(repoPath)));
         facts.AddRange(VisualBasicSyntaxExtractor.Extract(repoPath, manifest, inventory, semanticallyAnalyzedFiles, protectedSourceSpans,
             options.WebFormsVbImportContextPath));
         progress?.FinishStage(ScanProgressReporter.ScanOperation, ScanProgressStages.SyntaxFallback, "completed");
@@ -1257,12 +1397,21 @@ public static class ScanEngine
                 manifest,
                 inventory,
                 includeUnreferencedLogGaps: options.ProjectPaths is null || options.ProjectPaths.Count == 0)));
+        facts.AddRange(Observe(
+            ScanPerformanceExtractors.ProjectOwnership,
+            () => ProjectOwnershipExtractor.Extract(repoPath, manifest, inventory, facts)));
+        facts.AddRange(Observe(
+            ScanPerformanceExtractors.SqlProviderAttribution,
+            () => SqlProviderAttributionExtractor.Extract(manifest, facts)));
         facts.AddRange(binlogFacts);
         facts.AddRange(Observe(
             ScanPerformanceExtractors.Config,
             () => ConfigExtractor.Extract(repoPath, manifest, inventory)));
         facts.AddRange(CSharpSemanticExtractor.MaterializeFacts(manifest, semanticResult.GapFacts));
         facts.AddRange(materializedSemanticFacts);
+        facts.AddRange(Observe(
+            ScanPerformanceExtractors.EfCoreMigrationContextLink,
+            () => EfCoreMigrationContextLinkExtractor.Link(manifest, facts)));
         facts.AddRange(SourceMetadataReconciler.Reconcile(
             manifest,
             semanticResult.SourceMetadataCandidates,
@@ -1278,7 +1427,7 @@ public static class ScanEngine
                 protectedLineRanges).ToArray()));
         facts.AddRange(Observe(
             ScanPerformanceExtractors.LegacyWebForms,
-            () => FilterProtectedEvidence(LegacyWebFormsExtractor.Extract(repoPath, manifest, inventory, facts), protectedLineRanges).ToArray()));
+            () => FilterProtectedEvidence(LegacyWebFormsExtractor.Extract(repoPath, manifest, inventory, facts, options.WebFormsIisMount), protectedLineRanges).ToArray()));
         facts.AddRange(Observe(
             ScanPerformanceExtractors.LegacyWinForms,
             () => FilterProtectedEvidence(LegacyWinFormsExtractor.Extract(repoPath, manifest, inventory, facts), protectedLineRanges).ToArray()));
@@ -1374,7 +1523,9 @@ public static class ScanEngine
         {
             return message;
         }
-        if (gap.RuleId == RuleIds.DatabaseFrameworkMigrationGap)
+        if (gap.RuleId is RuleIds.DatabaseFrameworkMigrationGap
+            or RuleIds.DatabaseFrameworkMigrationContextLink
+            or RuleIds.DatabaseEfCoreProviderConfig)
         {
             var gapKind = gap.Properties?.GetValueOrDefault("gapKind") ?? gap.ContractElement ?? "UnknownMigrationGap";
             return $"Framework migration coverage reduced: {gapKind}.";
@@ -1445,6 +1596,8 @@ public static class ScanEngine
 
         if (knownGaps.Any(gap => (gap.StartsWith("NuGet lockfile analysis reported", StringComparison.Ordinal)
             || gap.StartsWith("Build-output dependency analysis reported", StringComparison.Ordinal)
+            || gap.StartsWith("Package producer file analysis reported", StringComparison.Ordinal)
+            || gap.StartsWith("Package producer dependency analysis reported", StringComparison.Ordinal)
             || gap.StartsWith("CI workflow producer analysis reported", StringComparison.Ordinal))))
             return "Package/dependency evidence coverage is partial; inspect package manifest gaps and any separate semantic diagnostics.";
 

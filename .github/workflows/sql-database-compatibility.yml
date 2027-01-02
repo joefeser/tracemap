@@ -1,30 +1,115 @@
 name: SQL database public compatibility
 on:
   push:
-    branches: [dev, main, codex/sql-database-matrix-864]
-    paths: ['src/dotnet/**', 'samples/sql-database-matrix/**', 'samples/*migration*/**', 'samples/projectless-sql-parameter-association/**', 'scripts/diagnostics/SqlReferenceMatrix/**', 'scripts/diagnostics/RecoverSqlCommandText/**', 'scripts/validation/*sql*', 'scripts/sql-wrapper-report.py', 'scripts/validate-adapter-artifacts.py', 'scripts/test_validate_adapter_artifacts.py', 'rules/**', 'prompts/*sql*', 'prompts/accept-integrated-migration-report.md', 'prompts/plan-backend-api-extraction.md', 'docs/validation/SQL_DATABASE_MATRIX.md', 'docs/validation/MIGRATION_REGRESSION_COVERAGE.md', '.github/workflows/sql-database-compatibility.yml']
+    branches: [dev, main]
+    paths: ['.gitattributes', 'scripts/sqlserver-*-evidence/**', 'samples/sqlserver-*-evidence/**', 'scripts/dnn-sql-validation/**', 'src/dotnet/**', 'samples/sql-database-matrix/**', 'samples/*migration*/**', 'samples/projectless-sql-parameter-association/**', 'scripts/diagnostics/SqlReferenceMatrix/**', 'scripts/diagnostics/RecoverSqlCommandText/**', 'scripts/validation/*sql*', 'scripts/run_dotnet_sdk_groups.py', 'scripts/test_run_dotnet_sdk_groups.py', 'scripts/sql-wrapper-report.py', 'scripts/validate-adapter-artifacts.py', 'scripts/test_validate_adapter_artifacts.py', 'rules/**', 'prompts/*sql*', 'prompts/accept-integrated-migration-report.md', 'prompts/plan-backend-api-extraction.md', 'docs/validation/SQL_DATABASE_MATRIX.md', 'docs/validation/MIGRATION_REGRESSION_COVERAGE.md', '.github/workflows/sql-database-compatibility.yml']
   pull_request:
-    paths: ['src/dotnet/**', 'samples/sql-database-matrix/**', 'samples/*migration*/**', 'samples/projectless-sql-parameter-association/**', 'scripts/diagnostics/SqlReferenceMatrix/**', 'scripts/diagnostics/RecoverSqlCommandText/**', 'scripts/validation/*sql*', 'scripts/sql-wrapper-report.py', 'scripts/validate-adapter-artifacts.py', 'scripts/test_validate_adapter_artifacts.py', 'rules/**', 'prompts/*sql*', 'prompts/accept-integrated-migration-report.md', 'prompts/plan-backend-api-extraction.md', 'docs/validation/SQL_DATABASE_MATRIX.md', 'docs/validation/MIGRATION_REGRESSION_COVERAGE.md', '.github/workflows/sql-database-compatibility.yml']
+    paths:
+      - '.gitattributes'
+      - 'scripts/sqlserver-*-evidence/**'
+      - 'samples/sqlserver-*-evidence/**'
+      - 'scripts/dnn-sql-validation/**'
+      - 'global.json'
+      - 'src/dotnet/Directory.Build.props'
+      - 'src/dotnet/TraceMap.sln'
+      - 'src/dotnet/TraceMap.SqlValidation/**'
+      - 'src/dotnet/TraceMap.SqlValidation.Cli/**'
+      - 'src/dotnet/TraceMap.Core/ScanEngine.cs'
+      - 'src/dotnet/TraceMap.Core/CompilationInputSet.cs'
+      - 'src/dotnet/TraceMap.Core/*Sql*'
+      - 'src/dotnet/TraceMap.Core/*Database*'
+      - 'src/dotnet/TraceMap.Core/CSharpSemanticExtractor.cs'
+      - 'src/dotnet/TraceMap.Core/CSharpSyntaxExtractor.cs'
+      - 'src/dotnet/TraceMap.Core/CSharpIntegrationSyntaxExtractor.cs'
+      - 'src/dotnet/TraceMap.Core/VisualBasic*'
+      - 'src/dotnet/TraceMap.Core/CombinedSurfaceProjection.cs'
+      - 'src/dotnet/TraceMap.Core/Il*'
+      - 'src/dotnet/TraceMap.Core/ManagedMetadata*'
+      - 'src/dotnet/TraceMap.Core/*WebForms*'
+      - 'src/dotnet/TraceMap.Cli/Program.cs'
+      - 'src/dotnet/TraceMap.Cli/*Sql*'
+      - 'src/dotnet/TraceMap.Cli/WorkspaceCommand.Sql.cs'
+      - 'src/dotnet/TraceMap.Reporting/*Sql*'
+      - 'src/dotnet/TraceMap.Reporting/*Database*'
+      - 'src/dotnet/TraceMap.Reporting/GroupedCompiledPath*'
+      - 'src/dotnet/TraceMap.Reporting/CombinedDependencyPaths*'
+      - 'src/dotnet/TraceMap.Reporting/IntegratedMigrationReport.cs'
+      - 'src/dotnet/TraceMap.Reporting/MarkdownReportWriter.cs'
+      - 'src/dotnet/TraceMap.Reporting/BackendExtractionInventory.cs'
+      - 'src/dotnet/TraceMap.Reporting/RetainedMethodGraph*'
+      - 'src/dotnet/tests/TraceMap.Tests/*Sql*'
+      - 'src/dotnet/tests/TraceMap.Tests/*Database*'
+      - 'src/dotnet/tests/TraceMap.Tests/*Migration*'
+      - 'src/dotnet/tests/TraceMap.Tests/ProjectlessParameterCandidateTests.cs'
+      - 'src/dotnet/tests/TraceMap.Tests/GroupedCompiledPathHandoffTests.cs'
+      - 'src/dotnet/tests/TraceMap.Tests/BackendExtractionSampleTests.cs'
+      - 'src/dotnet/tests/TraceMap.Tests/VisualBasic*'
+      - 'src/dotnet/tests/TraceMap.Tests/FrameworkSignatureCandidateTests.cs'
+      - 'src/dotnet/tests/TraceMap.Tests/MarkdownReportWriterTests.cs'
+      - 'samples/sql-database-matrix/**'
+      - 'samples/*migration*/**'
+      - 'samples/projectless-sql-parameter-association/**'
+      - 'scripts/diagnostics/SqlReferenceMatrix/**'
+      - 'scripts/diagnostics/RecoverSqlCommandText/**'
+      - 'scripts/validation/*sql*'
+      - 'scripts/run_dotnet_sdk_groups.py'
+      - 'scripts/test_run_dotnet_sdk_groups.py'
+      - 'scripts/sql-wrapper-report.py'
+      - 'scripts/validate-adapter-artifacts.py'
+      - 'scripts/test_validate_adapter_artifacts.py'
+      - 'rules/**'
+      - 'prompts/*sql*'
+      - 'prompts/accept-integrated-migration-report.md'
+      - 'prompts/plan-backend-api-extraction.md'
+      - 'docs/validation/SQL_DATABASE_MATRIX.md'
+      - 'docs/validation/MIGRATION_REGRESSION_COVERAGE.md'
+      - '.github/workflows/sql-database-compatibility.yml'
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: sql-database-compatibility-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  public-static-validation:
+  # Split the former 36-minute serial Windows job into parallel lanes (all pinned by
+  # 40-char action SHAs). HTTP CLI matrix coverage remains in outbound-http-compatibility.yml.
+  sdk-and-regression-guards:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        # Canonical blob hashes require LF checkout bytes on Windows as well.
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
         with:
           fetch-depth: 0
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: 10.0.302
+          dotnet-version: |
+            10.0.302
+            10.0.x
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
-      - name: Compile public fixtures and validate each source, IL and report case
-        run: dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj --filter "FullyQualifiedName~ProjectlessParameterCandidateTests|FullyQualifiedName~SqlDatabaseMatrixTests|FullyQualifiedName~SqlWrapperRouteTests|FullyQualifiedName~ProjectlessSqlReportingTests|FullyQualifiedName~DatabaseCommandStateTests|FullyQualifiedName~GroupedCompiledPathHandoffTests|FullyQualifiedName~BackendExtractionSampleTests|FullyQualifiedName~VisualBasicExternalBoundaryTests|FullyQualifiedName~VisualBasicDataBoundaryTests|FullyQualifiedName~FrameworkSignatureCandidateTests" -warnaserror
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/dotnet/**/*.csproj', 'src/dotnet/**/*.vbproj', 'src/dotnet/**/Directory.*.props', 'samples/**/*.csproj', 'samples/**/*.vbproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+      - name: Build public fixtures and check SDK partition guards
+        run: |
+          python scripts/test_run_dotnet_sdk_groups.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build src/dotnet/TraceMap.sln -warnaserror
+      - name: Validate each source, IL and report case in isolated SDK hosts
+        run: python scripts/run_dotnet_sdk_groups.py --require-both --filter "FullyQualifiedName~ProjectlessParameterCandidateTests|FullyQualifiedName~SqlDatabaseMatrixTests|FullyQualifiedName~SqlWrapperRouteTests|FullyQualifiedName~ProjectlessSqlReportingTests|FullyQualifiedName~DatabaseCommandStateTests|FullyQualifiedName~GroupedCompiledPathHandoffTests|FullyQualifiedName~BackendExtractionSampleTests|FullyQualifiedName~VisualBasicExternalBoundaryTests|FullyQualifiedName~VisualBasicDataBoundaryTests|FullyQualifiedName~FrameworkSignatureCandidateTests"
       - name: Independent named oracle mutation guards
         run: python scripts/validation/test_sql_matrix_expectations.py
+      - name: Independent public acceptance per-case guards
+        run: python -m unittest discover -s scripts/validation -p test_sql_public_acceptance.py -v
       - name: Report projection and review regression guards
         run: dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj --no-build --filter "FullyQualifiedName~MarkdownReportWriterTests|FullyQualifiedName~SqlReviewRegressionTests" -warnaserror
       - name: Integrated WebForms SQL and HTTP boundary acceptance
@@ -33,6 +118,87 @@ jobs:
         run: dotnet test src/dotnet/tests/TraceMap.Tests/TraceMap.Tests.csproj --no-build --filter FullyQualifiedName~VisualBasicSyntaxTypeLookupTests --logger "console;verbosity=detailed"
       - name: Selected-root SQL report guards
         run: python scripts/validation/test_sql_wrapper_report.py
+      - name: Independent HTTP oracle guards
+        run: python scripts/validation/test_http_matrix_expectations.py
+
+  native-compatibility:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        gates: ['parameter,reader', 'helper,field']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        # Canonical blob hashes require LF checkout bytes on Windows as well.
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: |
+            10.0.302
+            10.0.x
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/dotnet/**/*.csproj', 'src/dotnet/**/*.vbproj', 'src/dotnet/**/Directory.*.props', 'samples/**/*.csproj', 'samples/**/*.vbproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+      - name: Build native CLI for SQL acceptance producers
+        run: dotnet build src/dotnet/TraceMap.Cli/TraceMap.Cli.csproj -c Debug -warnaserror
+      - name: Native SQL producer and acceptance compatibility (no SQL execution)
+        timeout-minutes: 20
+        shell: pwsh
+        run: python scripts/dnn-sql-validation/native_compatibility.py --output "$env:RUNNER_TEMP/sql-native-acceptance" --gates "${{ matrix.gates }}"
+
+  sql-cli-matrix:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: |
+            10.0.302
+            10.0.x
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/dotnet/**/*.csproj', 'src/dotnet/**/*.vbproj', 'src/dotnet/**/Directory.*.props', 'samples/**/*.csproj', 'samples/**/*.vbproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+      - name: Build native CLI and public SQL fixtures
+        shell: pwsh
+        run: |
+          dotnet build src/dotnet/TraceMap.Cli/TraceMap.Cli.csproj -c Debug -warnaserror
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build samples/sql-database-matrix/wrapper-build/SyntheticWebsite.vbproj -c Debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location samples/sql-database-matrix
+          try {
+            foreach ($proj in Get-ChildItem -Path 'net*/*/SqlMatrix.*proj' | Sort-Object FullName) {
+              dotnet build $proj.FullName -c Debug --nologo
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } finally {
+            Pop-Location
+          }
       - name: Large retained index admission (public padded SQLite, no graph-scale claim)
         shell: pwsh
         run: python scripts/validation/sql-wrapper-large-index-smoke.py --cli src/dotnet/TraceMap.Cli/bin/Debug/net10.0/tracemap.dll --out "$env:RUNNER_TEMP/sql-wrapper-large-index"
@@ -44,9 +210,4 @@ jobs:
           python scripts/validation/test_sql_command_text.py --tool scripts/diagnostics/RecoverSqlCommandText/bin/Debug/net10.0/RecoverSqlCommandText.dll --paths "$env:RUNNER_TEMP/sql-wrapper-large-index/accepted/root-001/paths-report.json" --assembly samples/sql-database-matrix/wrapper-build/bin/Debug/net472/SyntheticWebsite.dll
       - name: Deterministic native CLI matrix (no fixture execution)
         shell: pwsh
-        run: python scripts/validation/sql-coverage-smoke.py --output "$env:RUNNER_TEMP/sql-matrix"
-      - name: Independent HTTP oracle guards
-        run: python scripts/validation/test_http_matrix_expectations.py
-      - name: Deterministic HTTP matrix (no fixture execution)
-        shell: pwsh
-        run: python scripts/validation/http-coverage-smoke.py --output "$env:RUNNER_TEMP/integrated-http-matrix"
+        run: python scripts/validation/sql-coverage-smoke.py --output "$env:RUNNER_TEMP/sql-matrix" --jobs 4

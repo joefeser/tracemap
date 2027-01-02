@@ -5,6 +5,23 @@ namespace TraceMap.Tests;
 public sealed class VisualBasicDocumentRollbackTests
 {
     [Fact]
+    public void Coverage_survives_a_later_workspace_failure()
+    {
+        var scan = new HashSet<string>();
+        var project = new HashSet<string>();
+        var gaps = new List<SemanticFactCandidate>();
+        VisualBasicSemanticExtractor.ExtractDocumentAtomically(
+            "Good.vb", "App.vbproj", [], gaps, null, scan, () => { }, project);
+        Assert.Contains("Good.vb", scan);
+        Assert.Contains("Good.vb", project);
+        VisualBasicSemanticExtractor.ExtractDocumentAtomically(
+            "Bad.vb", "App.vbproj", [], gaps, null, scan, () => throw new InvalidOperationException(), project);
+        Assert.Equal("Good.vb", Assert.Single(scan));
+        Assert.Equal("Good.vb", Assert.Single(project));
+        Assert.Single(gaps);
+    }
+
+    [Fact]
     public void Owner_cancellation_is_not_reclassified_as_an_extractor_defect()
     {
         var gaps = new List<SemanticFactCandidate>();

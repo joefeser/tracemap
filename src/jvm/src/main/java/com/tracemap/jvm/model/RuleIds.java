@@ -4,6 +4,7 @@ public final class RuleIds {
     private RuleIds() {
     }
 
+    public static final String COMPILATION_MEMBERSHIP = "jvm.project.membership.v1";
     public static final String REPO_MANIFEST = "repo.manifest.v1";
     public static final String FILE_INVENTORY = "jvm.file.inventory.v1";
     public static final String BUILD_FILE = "jvm.buildfile.v1";
@@ -28,4 +29,7 @@ public final class RuleIds {
     public static final String JPA = "jvm.integration.jpa.v1";
     public static final String SERIALIZER = "jvm.integration.serializer.v1";
     public static final String CONFIG_USE = "jvm.integration.configuse.v1";
+    public static final String DECLARATIVE_DB_SETTINGS = "jvm.database.declarative-settings.v1";
+    public static final String DATABASE_SQL_RESOURCE = "jvm.database.sql-resource.v1";
+    public static final String DECLARATIVE_DB_SETTINGS_GAP = "jvm.database.declarative-settings.gap.v1";
 }

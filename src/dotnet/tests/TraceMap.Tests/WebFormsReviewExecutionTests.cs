@@ -106,10 +106,12 @@ internal static class WebFormsReviewExecutionShared
             Config = Config with { PrimaryAssemblies = mutation == "undeclared-dll" ? ["Public.dll"] : ["bin/Public.dll"],
                 PageMaps = ["Pages/Lookup.aspx.compiled"], PublishReceiptRelativePath = "receipts/publish.json" };
         }
-        public void AddPublicEventFixture(string sourceFolder = "Pages")
+        public void AddPublicEventFixture(string sourceFolder = "Pages", bool http = false)
         {
             File.WriteAllText(Path.Combine(Source, "Pages", "Lookup.aspx"), "<%@ Page Language=\"VB\" CodeFile=\"Lookup.aspx.vb\" Inherits=\"Lookup\" %>\n<asp:DropDownList ID=\"Names\" runat=\"server\" OnInit=\"Names_Init\" />");
             File.WriteAllText(Path.Combine(Source, "Pages", "Lookup.aspx.vb"), "Public Class Lookup\n Protected Sub Names_Init(sender As Object, e As System.EventArgs)\n  System.Console.WriteLine(\"public fixture\")\n End Sub\nEnd Class\n");
+            if (http)
+                File.WriteAllText(Path.Combine(Source, "Pages", "Lookup.aspx.vb"), "Public Class Lookup\n Protected Sub Names_Init(sender As Object, e As System.EventArgs)\n  SendRequest()\n End Sub\n Private Sub SendRequest()\n  Dim client As New System.Net.WebClient()\n  client.UploadString(\"https://example.invalid/test\", \"public fixture\")\n End Sub\nEnd Class\n");
             if (sourceFolder != "Pages")
             {
                 Directory.Move(Path.Combine(Source, "Pages"), Path.Combine(Source, sourceFolder));
@@ -144,11 +146,37 @@ internal static class WebFormsReviewExecutionShared
                 (_, _, _, _) => throw new InvalidOperationException("must not source scan"),
                 WebFormsReviewAttachmentExecution.WriteAsync, runner, token);
         }
-        public async Task<string> PreflightAttachment()
+        public async Task<string> PreflightAttachment(int? manifestBytes = null)
         {
             var parent = Path.Combine(Root, "retained-parent");
             Assert.Equal(0, await TraceMapCommand.RunAsync(["scan", "--repo", Source, "--out", parent,
                 "--include", "Pages/**", "--exclude", "**/*.vbproj", "--retain-source-snapshot"], TextWriter.Null, TextWriter.Null));
+            if (manifestBytes is int size)
+            {
+                var path = Path.Combine(parent, "scan-manifest.json");
+                var manifest = JsonSerializer.Deserialize<ScanManifest>(File.ReadAllText(path), JsonOptions)!
+                    with { TargetFrameworks = Enumerable.Repeat("", 64).ToArray() };
+                var baseBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, JsonOptions).Length;
+                // Keep each modeled JSON string within the evidence index token budget.
+                var contentBytes = size - baseBytes;
+                var frameworks = Enumerable.Range(0, 64).Select(i =>
+                    new string('a', contentBytes / 64 + (i < contentBytes % 64 ? 1 : 0))).ToArray();
+                var json = JsonSerializer.Serialize(manifest with { TargetFrameworks = frameworks }, JsonOptions);
+                File.WriteAllText(path, json);
+                using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+                { DataSource = Path.Combine(parent, "index.sqlite"), Pooling = false }.ToString());
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "update scan_manifest set manifest_json=$json";
+                command.Parameters.AddWithValue("$json", json);
+                command.ExecuteNonQuery();
+
+                var retentionPath = Path.Combine(parent, SourceSnapshotRetention.ManifestName);
+                var retained = JsonSerializer.Deserialize<SourceSnapshotRetentionManifest>(File.ReadAllText(retentionPath), JsonOptions)!
+                    with { ScanManifestSha256 = Hash(path) };
+                retained = retained with { BoundedInputSha256 = SourceSnapshotRetention.InputDigest(retained) };
+                File.WriteAllText(retentionPath, JsonSerializer.Serialize(retained, JsonOptions));
+            }
             Config = Config with { Operation = "attach", ParentScanRoot = parent };
             await Preflight();
             return parent;
@@ -175,6 +203,57 @@ internal static class WebFormsReviewExecutionShared
 
 public sealed class WebFormsReviewExecutionTests
 {
+    [Fact]
+    public async Task Render_sorts_pages_by_normalized_folder_and_filename_and_controls_by_identifier()
+    {
+        using var fixture = new Fixture();
+        fixture.AddPublicEventFixture();
+        await fixture.Preflight();
+        Assert.Equal(0, await fixture.Execute("run", Scan));
+        Assert.Equal(0, await fixture.ExecuteReports("resume", WebFormsReviewReportExecution.WriteAsync));
+
+        var checkpoint = fixture.LastCheckpoint();
+        var reportPath = Path.Combine(fixture.Run, checkpoint.Reports!.ReportAttempt);
+        var handoff = JsonSerializer.Deserialize<NativeWebFormsReviewHandoff>(
+            File.ReadAllText(Path.Combine(reportPath, "handoff.local.json")), JsonOptions)!;
+        var original = handoff.Packet.Surfaces.First(surface => surface.Controls.Count > 0);
+        var controls = new[]
+        {
+            original.Controls[0] with { DeclaredId = "z" },
+            original.Controls[0] with { DeclaredId = "a" },
+            original.Controls[0] with { DeclaredId = "A" }
+        };
+        var shuffledPaths = new[] { "folder/b.aspx", "z.aspx", "Folder\\a.aspx", "A.aspx", "Folder/A.aspx" };
+        var surfaces = shuffledPaths.Select(path => original with
+        {
+            Evidence = original.Evidence with { FilePath = path },
+            Controls = controls
+        }).ToArray();
+        var renderedHandoff = handoff with
+        {
+            Packet = handoff.Packet with { Surfaces = surfaces }
+        };
+        using var writer = new StringWriter();
+        WebFormsReviewReportExecution.Render(writer, renderedHandoff, 0, 0, 0, CancellationToken.None);
+        var html = writer.ToString();
+
+        var expectedPageOrder = new[] { "A.aspx", "z.aspx", "Folder/A.aspx", "Folder\\a.aspx", "folder/b.aspx" };
+        var pagePositions = expectedPageOrder.Select(path => html.IndexOf(path, StringComparison.Ordinal)).ToArray();
+        Assert.All(pagePositions, position => Assert.True(position >= 0));
+        Assert.Equal(pagePositions.Order().ToArray(), pagePositions);
+        Assert.Contains("Folder\\a.aspx", html, StringComparison.Ordinal);
+        Assert.Contains("folder/b.aspx", html, StringComparison.Ordinal);
+
+        var firstRowStart = html.IndexOf("<tr><td data-label=\"Page / controls\">A.aspx", StringComparison.Ordinal);
+        var nextRowStart = html.IndexOf("<tr><td data-label=\"Page / controls\">z.aspx", StringComparison.Ordinal);
+        Assert.True(firstRowStart >= 0);
+        Assert.True(nextRowStart > firstRowStart);
+        var firstRow = html[firstRowStart..nextRowStart];
+        var controlPositions = new[] { "<li>A (", "<li>a (", "<li>z (" }
+            .Select(identifier => firstRow.IndexOf(identifier, StringComparison.Ordinal)).ToArray();
+        Assert.All(controlPositions, position => Assert.True(position >= 0));
+        Assert.Equal(controlPositions.Order().ToArray(), controlPositions);
+    }
     [Fact]
     public async Task Fresh_executes_one_normal_scan_and_resume_keeps_retained_evidence_unchanged()
     {
@@ -1181,6 +1260,160 @@ public sealed class WebFormsReviewExecutionTestsRelocation
     }
 }
 
+public sealed class WebFormsReviewExecutionTestsHandlerHttp
+{
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("scan")]
+    [InlineData("source")]
+    [InlineData("commit")]
+    [InlineData("symbol")]
+    public async Task Explicit_source_root_selects_method_outside_previous_report_roots_and_checks_identity(string scenario)
+    {
+        using var fixture = new Fixture();
+        fixture.AddPublicEventFixture(http: true);
+        await fixture.Preflight();
+        Assert.Equal(0, await fixture.Execute("run", Scan));
+        Assert.Equal(0, await fixture.ExecuteReports("resume", WebFormsReviewReportExecution.WriteAsync));
+        var bundle = Path.Combine(fixture.Run, fixture.LastCheckpoint().Reports!.ReportAttempt);
+        var before = Directory.GetFiles(fixture.Run, "*", SearchOption.AllDirectories).ToDictionary(path => path, Hash);
+        using var error = new StringWriter();
+        var destination = Path.Combine(fixture.Root, "source-http-query");
+        Assert.Equal(1, await TraceMapCommand.RunAsync(["webforms-review", "requery-handler", "--run", fixture.Run,
+            "--bundle", bundle, "--handler", "SendRequest", "--out", destination, "--surface", "http-client"], TextWriter.Null, error));
+        Assert.Contains("HANDLER_REQUERY_ROOT_NOT_FOUND", error.ToString(), StringComparison.Ordinal);
+        CombinedPathSymbolRoot root;
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = Path.Combine(bundle, "combined.sqlite"), Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT s.source_index_id,s.scan_id,s.commit_sha,f.target_symbol FROM combined_facts f JOIN index_sources s ON s.source_index_id=f.source_index_id WHERE f.fact_type='MethodDeclared' AND f.target_symbol LIKE '%SendRequest%'";
+            using var reader = command.ExecuteReader();
+            Assert.True(reader.Read());
+            root = new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3));
+            Assert.False(reader.Read());
+        }
+        root = scenario switch
+        {
+            "scan" => root with { ScanId = "missing" },
+            "source" => root with { SourceIndexId = "missing" },
+            "commit" => root with { CommitSha = "missing" },
+            "symbol" => root with { SymbolId = "missing" },
+            _ => root
+        };
+        var selector = Path.Combine(fixture.Root, "source-root.json");
+        File.WriteAllText(selector, JsonSerializer.Serialize(root, JsonOptions));
+        var result = await TraceMapCommand.RunAsync(["webforms-review", "requery-handler", "--run", fixture.Run,
+            "--bundle", bundle, "--source-root", selector, "--out", destination, "--surface", "http-client"], TextWriter.Null, error);
+        Assert.True(result == (scenario == "valid" ? 0 : 1), error.ToString());
+        if (scenario != "valid")
+        {
+            Assert.Contains("SOURCE_ROOT_NOT_FOUND", error.ToString(), StringComparison.Ordinal);
+            Assert.False(Directory.Exists(destination));
+        }
+        else
+        {
+            var receipt = JsonSerializer.Deserialize<WebFormsHandlerRequeryReceipt>(File.ReadAllText(Path.Combine(destination,
+                WebFormsReviewExecutionCommand.HandlerRequeryName)), JsonOptions)!;
+            Assert.True(receipt.ExactChains > 0);
+            Assert.Equal("http-client", receipt.Query.ToSurface);
+            Assert.Equal("single-source-method-retained-static-review-not-parity", receipt.ClaimLevel);
+            Assert.Equal("exact-source-method", receipt.RootSelectionKind);
+            Assert.Contains(receipt.Limitations, limitation => limitation.Contains("runtime HTTP execution", StringComparison.Ordinal));
+            Assert.Equal(WebFormsReviewExecutionCommand.HandlerRequeryHash(receipt), receipt.BoundedInputSha256);
+            var report = JsonSerializer.Deserialize<GroupedCompiledPathHandoff>(File.ReadAllText(Path.Combine(destination,
+                GroupedCompiledPathReportWriter.HandoffName)), JsonOptions)!;
+            Assert.NotEmpty(report.Variants);
+            Assert.All(report.Variants, variant =>
+            {
+                var nodes = variant.NodeReferences.Select(id => report.Nodes[id]).ToArray();
+                Assert.Contains(nodes, node => node.SymbolId == root.SymbolId);
+                Assert.Equal("http-client", nodes[^1].SurfaceKind);
+                Assert.Equal(EvidenceTiers.Tier3SyntaxOrTextual, nodes[^1].EvidenceTier);
+                Assert.Equal(RuleIds.VisualBasicSyntaxHttpCandidate, nodes[^1].RuleId);
+                Assert.NotEmpty(variant.Path.SupportingFactIds);
+            });
+        }
+        foreach (var (path, hash) in before) Assert.Equal(hash, Hash(path));
+    }
+
+    [Theory]
+    [InlineData("--surface-name", "DbDataAdapter.Fill")]
+    [InlineData("--traversal-scope", "compiled-il")]
+    [InlineData("--view", "method-graph")]
+    [InlineData("--surface", "http-client")]
+    [InlineData("--surface", "unknown")]
+    public async Task Http_rejects_incompatible_or_duplicate_options(string key, string value)
+    {
+        using var error = new StringWriter();
+        Assert.Equal(1, await TraceMapCommand.RunAsync(["webforms-review", "requery-handler", "--run", Path.GetTempPath(),
+            "--bundle", Path.GetTempPath(), "--handler", "Handler", "--out", Path.GetTempPath(),
+            "--surface", "http-client", key, value], TextWriter.Null, error));
+        Assert.Contains("HANDLER_REQUERY_SURFACE_OR_SCOPE_INVALID", error.ToString());
+    }
+
+    [Fact]
+    public async Task Http_rejects_compiled_root_before_opening_selector()
+    {
+        using var error = new StringWriter();
+        Assert.Equal(1, await TraceMapCommand.RunAsync(["webforms-review", "requery-handler", "--run", Path.GetTempPath(),
+            "--bundle", Path.GetTempPath(), "--compiled-root", "not-a-selector", "--out", Path.GetTempPath(),
+            "--surface", "http-client"], TextWriter.Null, error));
+        Assert.Contains("HANDLER_REQUERY_SURFACE_OR_SCOPE_INVALID", error.ToString());
+    }
+
+    [Fact]
+    public async Task Http_returns_retained_caller_to_terminal_path_without_upgrading_syntax_evidence()
+    {
+        using var fixture = new Fixture();
+        fixture.AddPublicEventFixture(http: true);
+        await fixture.Preflight();
+        Assert.True(await fixture.Execute("run", Scan) == 0, fixture.Error.ToString());
+        Assert.True(await fixture.ExecuteReports("resume", WebFormsReviewReportExecution.WriteAsync) == 0, fixture.Error.ToString());
+        var bundle = Path.Combine(fixture.Run, fixture.LastCheckpoint().Reports!.ReportAttempt);
+        var before = Directory.GetFiles(fixture.Run, "*", SearchOption.AllDirectories).ToDictionary(path => path, Hash);
+        using var error = new StringWriter();
+        using var output = new StringWriter();
+        var destination = Path.Combine(fixture.Root, "http-query");
+        Assert.True(await TraceMapCommand.RunAsync(["webforms-review", "requery-handler", "--run", fixture.Run,
+            "--bundle", bundle, "--handler", "Names_Init", "--out", destination, "--surface", "http-client"], output, error) == 0, error.ToString());
+        var receipt = JsonSerializer.Deserialize<WebFormsHandlerRequeryReceipt>(File.ReadAllText(Path.Combine(destination,
+            WebFormsReviewExecutionCommand.HandlerRequeryName)), JsonOptions)!;
+        Assert.Equal("http-client", receipt.Query.ToSurface);
+        Assert.Null(receipt.Query.SurfaceName);
+        Assert.True(receipt.PathEnumerationPerformed);
+        Assert.True(receipt.ExactChains > 0);
+        Assert.Equal(WebFormsReviewExecutionCommand.HandlerRequeryHash(receipt), receipt.BoundedInputSha256);
+        var report = JsonSerializer.Deserialize<GroupedCompiledPathHandoff>(File.ReadAllText(Path.Combine(destination,
+            GroupedCompiledPathReportWriter.HandoffName)), JsonOptions)!;
+        Assert.NotEmpty(report.Variants);
+        Assert.All(report.Variants, variant =>
+        {
+            var nodes = variant.NodeReferences.Select(id => report.Nodes[id]).ToArray();
+            Assert.Equal("http-client", nodes[^1].SurfaceKind);
+            Assert.Contains(nodes, node => node.SymbolId?.Contains("Names_Init", StringComparison.Ordinal) == true);
+            Assert.Contains(nodes, node => node.SymbolId?.Contains("SendRequest", StringComparison.Ordinal) == true);
+            Assert.Equal(EvidenceTiers.Tier3SyntaxOrTextual, nodes[^1].EvidenceTier);
+            Assert.Equal(RuleIds.VisualBasicSyntaxHttpCandidate, nodes[^1].RuleId);
+            Assert.Equal("Pages/Lookup.aspx.vb", nodes[^1].FilePath);
+            Assert.Equal(7, nodes[^1].StartLine);
+            Assert.NotEmpty(variant.Path.SupportingFactIds);
+            Assert.NotEmpty(variant.EdgeReferences);
+        });
+        var dbDestination = Path.Combine(fixture.Root, "database-query");
+        Assert.Equal(0, await TraceMapCommand.RunAsync(["webforms-review", "requery-handler", "--run", fixture.Run,
+            "--bundle", bundle, "--handler", "Names_Init", "--out", dbDestination], output, error));
+        var db = JsonSerializer.Deserialize<WebFormsHandlerRequeryReceipt>(File.ReadAllText(Path.Combine(dbDestination,
+            WebFormsReviewExecutionCommand.HandlerRequeryName)), JsonOptions)!;
+        Assert.Equal("database-operations", db.Query.ToSurface);
+        Assert.Equal(0, db.ExactChains);
+        Assert.Equal(receipt.CombinedIndexSha256, db.CombinedIndexSha256);
+        Assert.NotEqual(receipt.BoundedInputSha256, db.BoundedInputSha256);
+        foreach (var (path, hash) in before) Assert.Equal(hash, Hash(path));
+    }
+}
+
 public sealed class WebFormsReviewExecutionTestsReportsAndRecovery
 {
     [Theory]
@@ -1317,7 +1550,8 @@ public sealed class WebFormsReviewExecutionTestsReportsAndRecovery
     public async Task Native_attachment_reports_pin_parent_and_generated_view_without_source_scan()
     {
         using var fixture = new Fixture();
-        var parent = await fixture.PreflightAttachment();
+        fixture.Config = fixture.Config with { Budgets = fixture.Config.Budgets with { Reports = new(MaxProjectionInputBytes: 1_048_576) } };
+        var parent = await fixture.PreflightAttachment(manifestBytes: ScanManifest.MaxReviewBytes);
         var parentHash = Hash(Path.Combine(parent, "index.sqlite"));
         Assert.Equal(0, await fixture.ExecuteReports("run", WebFormsReviewReportExecution.WriteAsync));
         var checkpoint = fixture.LastCheckpoint();
@@ -1334,6 +1568,21 @@ public sealed class WebFormsReviewExecutionTestsReportsAndRecovery
         Assert.Equal(0, await fixture.ExecuteReports("resume", (_, _, _, _) => throw new InvalidOperationException("must not rerender")));
         Assert.Equal(checkpoint.Sequence, fixture.LastCheckpoint().Sequence);
     }
+    [Fact]
+    public async Task Report_recovery_verifies_large_attachment_manifest_content()
+    {
+        using var fixture = new Fixture();
+        fixture.Config = fixture.Config with { Budgets = fixture.Config.Budgets with { Reports = new(MaxProjectionInputBytes: 1_048_576) { MaxEvidenceNodes = 2 } } };
+        await fixture.PreflightAttachment(manifestBytes: ScanManifest.MaxReviewBytes);
+        Assert.Equal(1, await fixture.ExecuteReports("run", WebFormsReviewReportExecution.WriteAsync));
+        Assert.Contains("WEBFORMS_EVIDENCE_NODE_LIMIT", fixture.LastCheckpoint().Gaps);
+
+        using var error = new StringWriter();
+        var exit = await TraceMapCommand.RunAsync(["webforms-review", "recover-reports", "--run", fixture.Run,
+            "--out", Path.Combine(fixture.Root, "recovered")], TextWriter.Null, error);
+        Assert.True(exit == 0, error.ToString());
+    }
+
     [Fact]
     public async Task Report_policy_tampering_is_rejected_even_with_a_recomputed_payload_hash()
     {
@@ -1542,6 +1791,7 @@ public sealed class WebFormsReviewExecutionTestsReportsAndRecovery
         var receipt = JsonSerializer.Deserialize<WebFormsHandlerRequeryReceipt>(File.ReadAllText(Path.Combine(destination,
             WebFormsReviewExecutionCommand.HandlerRequeryName)), JsonOptions)!;
         Assert.Equal(depth, receipt.Query.MaxDepth);
+        Assert.Null(receipt.RootSelectionKind);
         Assert.Equal("database-operations", receipt.Query.ToSurface);
         Assert.Equal(0, receipt.ExactChains);
         Assert.Equal(TraceMap.Reporting.RetainedMethodGraphWriter.JsonName, receipt.ZeroPathDiagnosticReport);
