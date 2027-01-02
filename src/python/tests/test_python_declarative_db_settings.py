@@ -1479,3 +1479,133 @@ def test_fx14b_class_body_execution_order_global_reads_fail_closed(tmp_path: Pat
     assert r1.evidence_tier == EvidenceTiers.TIER4
     assert r1.properties["resolvedProviderFamily"] == "unknown"
     assert r1.properties["resolvedProviderBasis"] == "conflicting-inference"
+
+
+def test_fx14b_function_parameter_and_signature_annotations_fail_closed(tmp_path: Path) -> None:
+    """PR #1068 regression: mutations/escapes in parameter annotations (all kinds) and signature dynamic ns fail closed."""
+    repo = _init_repo(
+        tmp_path,
+        "fx14b-param-annotations",
+        {
+            # 1. Regular parameter annotation mutates DATABASES
+            "apps/ann_regular/pyproject.toml": '[project]\nname = "ann-regular"\nversion = "1.0.0"\n',
+            "apps/ann_regular/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def f(x: DATABASES.clear()):\n"
+                "    pass\n"
+            ),
+            "apps/ann_regular/sql/001.sql": "CREATE TABLE t1 (id INT);\n",
+            "apps/ann_regular/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 2. Positional-only parameter annotation
+            "apps/ann_posonly/pyproject.toml": '[project]\nname = "ann-posonly"\nversion = "1.0.0"\n',
+            "apps/ann_posonly/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def f(a: DATABASES.clear(), /):\n"
+                "    pass\n"
+            ),
+            # 3. Keyword-only parameter annotation
+            "apps/ann_kwonly/pyproject.toml": '[project]\nname = "ann-kwonly"\nversion = "1.0.0"\n',
+            "apps/ann_kwonly/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def f(*, k: DATABASES.clear()):\n"
+                "    pass\n"
+            ),
+            # 4. *args (vararg) annotation
+            "apps/ann_vararg/pyproject.toml": '[project]\nname = "ann-vararg"\nversion = "1.0.0"\n',
+            "apps/ann_vararg/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def f(*args: DATABASES.clear()):\n"
+                "    pass\n"
+            ),
+            # 5. **kwargs (kwarg) annotation
+            "apps/ann_kwarg/pyproject.toml": '[project]\nname = "ann-kwarg"\nversion = "1.0.0"\n',
+            "apps/ann_kwarg/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def f(**kwargs: DATABASES.clear()):\n"
+                "    pass\n"
+            ),
+            # 6. async def parameter annotation & parameter named DATABASES (annotation evaluates in enclosing scope!)
+            "apps/ann_async_self_param/pyproject.toml": '[project]\nname = "ann-async-self"\nversion = "1.0.0"\n',
+            "apps/ann_async_self_param/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "async def f(DATABASES: DATABASES.clear()):\n"
+                "    pass\n"
+            ),
+            # 7. Dynamic namespace mutation inside parameter annotation (no literal DATABASES name)
+            "apps/ann_exec/pyproject.toml": '[project]\nname = "ann-exec"\nversion = "1.0.0"\n',
+            "apps/ann_exec/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                'def f(x: exec("DATABASES = {}")):\n'
+                "    pass\n"
+            ),
+            # 8. Dynamic namespace mutation inside return annotation (no literal DATABASES name)
+            "apps/ann_return_globals/pyproject.toml": '[project]\nname = "ann-ret-globals"\nversion = "1.0.0"\n',
+            "apps/ann_return_globals/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def f() -> globals().clear():\n"
+                "    pass\n"
+            ),
+            # 9. Split-settings override via parameter annotation in prod.py
+            "apps/split_ann/pyproject.toml": '[project]\nname = "split-ann"\nversion = "1.0.0"\n',
+            "apps/split_ann/settings/base.py": 'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n',
+            "apps/split_ann/settings/prod.py": "def f(x: DATABASES.clear()):\n    pass\n",
+            "apps/split_ann/sql/001.sql": "CREATE TABLE t2 (id INT);\n",
+            "apps/split_ann/sql/001.sql.tracemap-sql-ownership.json": json.dumps(
+                {"schemaVersion": "sql-ownership/v1", "ownerProject": "../pyproject.toml"}
+            ),
+            # 10. Positive control: outer function parameter shadows DATABASES for inner function's annotation
+            "apps/safe_shadowed_ann/pyproject.toml": '[project]\nname = "safe-shadowed-ann"\nversion = "1.0.0"\n',
+            "apps/safe_shadowed_ann/settings.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def outer(DATABASES: dict[str, str]):\n"
+                "    def inner(x: DATABASES.clear()) -> int:\n"
+                "        return 1\n"
+                "    return inner\n"
+            ),
+        },
+    )
+
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    resources = {r.evidence.file_path: r for r in _sql_resources(facts)}
+    gaps = _db_gaps(facts)
+
+    # Among single-file settings modules, only safe_shadowed_ann may emit DatabaseSettingDeclared!
+    # (split_ann/settings/base.py emits its own declaration, while split_ann/settings/prod.py emits a gap
+    # that makes the module ambiguous for SQL resource attribution.)
+    settings = _db_settings(facts)
+    assert [s.properties["module"] for s in settings if s.properties["module"] != "apps/split_ann"] == [
+        "apps/safe_shadowed_ann"
+    ]
+    safe_setting = next(s for s in settings if s.properties["module"] == "apps/safe_shadowed_ann")
+    assert safe_setting.properties["providerFamily"] == "postgresql"
+    assert any(
+        g.evidence.file_path == "apps/split_ann/settings/prod.py"
+        and g.properties.get("gapKind") == "dynamic-database-setting"
+        for g in gaps
+    )
+
+    for mod in (
+        "apps/ann_regular",
+        "apps/ann_posonly",
+        "apps/ann_kwonly",
+        "apps/ann_vararg",
+        "apps/ann_kwarg",
+        "apps/ann_async_self_param",
+        "apps/ann_exec",
+        "apps/ann_return_globals",
+    ):
+        assert any(
+            g.properties.get("module") == mod and g.properties.get("gapKind") == "dynamic-database-setting"
+            for g in gaps
+        ), f"expected dynamic gap for {mod}"
+
+    r1 = resources["apps/ann_regular/sql/001.sql"]
+    assert r1.evidence_tier == EvidenceTiers.TIER4
+    assert r1.properties["resolvedProviderFamily"] == "unknown"
+
+    r2 = resources["apps/split_ann/sql/001.sql"]
+    assert r2.evidence_tier == EvidenceTiers.TIER4
+    assert r2.properties["configuredSettingStatus"] == "ambiguous"
+    assert r2.properties["resolvedProviderFamily"] == "unknown"

@@ -94,6 +94,17 @@ public static class Program
         }
     }
 
+    internal static string ComputeVersionsGeneratorSha256()
+    {
+        var generatorPath = typeof(Program).Assembly.Location;
+        if (string.IsNullOrWhiteSpace(generatorPath))
+            generatorPath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(generatorPath) || !File.Exists(generatorPath))
+            throw new InvalidOperationException("Unable to locate TraceMap.Cli binary to compute versions manifest generatorSha256.");
+        using var stream = File.OpenRead(generatorPath);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)).ToLowerInvariant();
+    }
+
     internal static int RunVersions(TextWriter output)
     {
         // Stable extractor-version manifest (ordinal-sorted JSON). Consumers key scan caches on
@@ -108,7 +119,7 @@ public static class Program
         var setJson = "{\n" + string.Join(",\n", fields.Select(f => $"  \"{f.Name}\": \"{f.Value}\"")) + "\n}";
         var generator = "tracemap-versions-manifest/1";
         var setSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(setJson))).ToLowerInvariant();
-        var generatorSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(generator))).ToLowerInvariant();
+        var generatorSha256 = ComputeVersionsGeneratorSha256();
         var sb = new StringBuilder().AppendLine("{");
         for (var i = 0; i < fields.Count; i++)
             sb.Append("  \"").Append(fields[i].Name).Append("\": \"").Append(fields[i].Value).AppendLine("\",");

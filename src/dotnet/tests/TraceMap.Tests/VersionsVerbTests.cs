@@ -59,13 +59,25 @@ public class VersionsVerbTests
     }
 
     [Fact]
-    public void Generator_provenance_is_self_consistent()
+    public void Generator_provenance_hashes_the_actual_generator_binary_independently_of_setSha256()
     {
         var (_, doc) = Run();
         var generator = doc.RootElement.GetProperty("generator").GetString();
         Assert.Equal("tracemap-versions-manifest/1", generator);
-        var expected = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(generator!))).ToLowerInvariant();
-        Assert.Equal(expected, doc.RootElement.GetProperty("generatorSha256").GetString());
+
+        var generatorPath = typeof(Program).Assembly.Location;
+        Assert.False(string.IsNullOrWhiteSpace(generatorPath));
+        Assert.True(File.Exists(generatorPath));
+        var expectedBinaryHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(generatorPath))).ToLowerInvariant();
+        var literalLabelHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(generator!))).ToLowerInvariant();
+
+        var actualGeneratorSha256 = doc.RootElement.GetProperty("generatorSha256").GetString();
+        var actualSetSha256 = doc.RootElement.GetProperty("setSha256").GetString();
+
+        Assert.Equal(expectedBinaryHash, actualGeneratorSha256);
+        Assert.Equal(Program.ComputeVersionsGeneratorSha256(), actualGeneratorSha256);
+        Assert.NotEqual(literalLabelHash, actualGeneratorSha256);
+        Assert.NotEqual(actualSetSha256, actualGeneratorSha256);
     }
 
     [Fact] // review: a misspelled option must FAIL, never silently print the manifest (automation cannot detect typos)

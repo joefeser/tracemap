@@ -444,21 +444,51 @@ def _iter_exprs_in_same_scope(node: ast.AST):
         yield from _iter_exprs_in_same_scope(child)
 
 
+def _iter_function_parameter_annotations(args: ast.arguments):
+    """Yield every non-None parameter annotation expression across all parameter kinds."""
+    for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+        if arg.annotation is not None:
+            yield arg.annotation
+    if args.vararg is not None and args.vararg.annotation is not None:
+        yield args.vararg.annotation
+    if args.kwarg is not None and args.kwarg.annotation is not None:
+        yield args.kwarg.annotation
+
+
+def _iter_type_param_exprs(node: ast.AST):
+    """Yield PEP 695 type-parameter bound/default expressions evaluated in the enclosing scope."""
+    for tp in getattr(node, "type_params", ()):
+        bound = getattr(tp, "bound", None)
+        if bound is not None:
+            yield bound
+        default_value = getattr(tp, "default_value", None)
+        if default_value is not None:
+            yield default_value
+
+
 def _iter_module_scope_nodes(stmts: list[ast.stmt]):
     """Yield all expressions/patterns/handlers executing directly in module scope."""
     for stmt in _iter_module_scope_stmts(stmts):
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in stmt.decorator_list:
                 yield from _iter_exprs_in_same_scope(dec)
+            for tp_expr in _iter_type_param_exprs(stmt):
+                yield from _iter_exprs_in_same_scope(tp_expr)
             for default in stmt.args.defaults:
                 yield from _iter_exprs_in_same_scope(default)
             for default in stmt.args.kw_defaults:
                 if default is not None:
                     yield from _iter_exprs_in_same_scope(default)
+            for ann in _iter_function_parameter_annotations(stmt.args):
+                yield from _iter_exprs_in_same_scope(ann)
+            if stmt.returns is not None:
+                yield from _iter_exprs_in_same_scope(stmt.returns)
             continue
         if isinstance(stmt, ast.ClassDef):
             for dec in stmt.decorator_list:
                 yield from _iter_exprs_in_same_scope(dec)
+            for tp_expr in _iter_type_param_exprs(stmt):
+                yield from _iter_exprs_in_same_scope(tp_expr)
             for base in stmt.bases:
                 yield from _iter_exprs_in_same_scope(base)
             for kw in stmt.keywords:
@@ -664,10 +694,14 @@ def _collect_unshadowed_databases_lines(
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for dec in stmt.decorator_list:
                     visit_expr(dec, is_shadowed)
+                for tp_expr in _iter_type_param_exprs(stmt):
+                    visit_expr(tp_expr, is_shadowed)
                 for default in stmt.args.defaults:
                     visit_expr(default, is_shadowed)
                 for default in stmt.args.kw_defaults:
                     visit_expr(default, is_shadowed)
+                for ann in _iter_function_parameter_annotations(stmt.args):
+                    visit_expr(ann, is_shadowed)
                 visit_expr(stmt.returns, is_shadowed)
                 if _function_declares_global_databases(stmt):
                     next_shadowed = False
@@ -678,6 +712,8 @@ def _collect_unshadowed_databases_lines(
             if isinstance(stmt, ast.ClassDef):
                 for dec in stmt.decorator_list:
                     visit_expr(dec, is_shadowed)
+                for tp_expr in _iter_type_param_exprs(stmt):
+                    visit_expr(tp_expr, is_shadowed)
                 for base in stmt.bases:
                     visit_expr(base, is_shadowed)
                 for kw in stmt.keywords:
