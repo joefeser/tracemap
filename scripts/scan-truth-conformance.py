@@ -35,7 +35,7 @@ CAPABILITIES = (
     "malformed-schema-fail-closed",
     "repository-relative-evidence",
 )
-ALL_ADAPTERS = ("dotnet", "jvm", "python", "typescript", "swift")
+ALL_ADAPTERS = ("dotnet", "jvm", "python", "typescript", "swift", "go")
 
 
 def root() -> Path:
@@ -86,6 +86,11 @@ DEFINITIONS = {
     "swift": AdapterDefinition(
         "swift", "Sources/App/main.swift", 'print("hello")\n', 'print("jello")\n',
         {"Package.swift": '// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(name: "Fixture", targets: [.executableTarget(name: "App")])\n'},
+    ),
+    "go": AdapterDefinition(
+        "go", "main.go", "package main\n\nconst value = 1\n\nfunc main() { _ = value }\n",
+        "package main\n\nconst value = 2\n\nfunc main() { _ = value }\n",
+        {"go.mod": "module example.com/fixture\n\ngo 1.26.0\n"},
     ),
 }
 
@@ -138,6 +143,9 @@ def prepare(adapter: str, repo_root: Path) -> None:
     elif adapter == "swift":
         run(["swift", "run", "--package-path", "src/swift", "tracemap-swift-smoke-tests"], cwd=repo_root)
         run(["swift", "build", "--package-path", "src/swift", "--product", "tracemap-swift"], cwd=repo_root)
+    elif adapter == "go":
+        run(["go", "test", "./internal/engine", "-run", "TestScanMidScanMutationAndStagedWriteFailurePreservePriorOutput"], cwd=repo_root / "src/go")
+        run(["go", "build", "-o", str(Path(tempfile.gettempdir()) / "tracemap-go-conformance"), "./cmd/tracemap-go"], cwd=repo_root / "src/go")
 
 
 def java_environment() -> dict[str, str]:
@@ -171,6 +179,11 @@ def scan_command(adapter: str, repo: Path, output: Path, repo_root: Path, extra:
         return (["node", str(repo_root / "src/typescript/dist/src/cli.js"), "scan", "--repo", str(repo), "--out", str(output), *extra], None)
     if adapter == "swift":
         return (["swift", "run", "--skip-build", "--package-path", str(repo_root / "src/swift"), "tracemap-swift", "scan", "--repo", str(repo), "--out", str(output), *extra], None)
+    if adapter == "go":
+        binary = Path(tempfile.gettempdir()) / "tracemap-go-conformance"
+        if binary.is_file():
+            return ([str(binary), "scan", "--repo", str(repo), "--out", str(output), *extra], None)
+        return (["go", "run", "-C", str(repo_root / "src/go"), "./cmd/tracemap-go", "scan", "--repo", str(repo), "--out", str(output), *extra], None)
     raise ValueError(adapter)
 
 
@@ -212,11 +225,12 @@ def invalid_source(adapter: str) -> str:
         "python": "def broken(:\n    pass\n",
         "typescript": "export const = ;\n",
         "swift": "func broken( {\n",
+        "go": "package main\n\nfunc broken( {\n",
     }[adapter]
 
 
 def unicode_exclusion_fixture(adapter: str) -> tuple[str, str, str]:
-    extension = {"dotnet": "cs", "jvm": "java", "python": "py", "typescript": "ts", "swift": "swift"}[adapter]
+    extension = {"dotnet": "cs", "jvm": "java", "python": "py", "typescript": "ts", "swift": "swift", "go": "go"}[adapter]
     relative_nfd = f"Generated/Cafe\u0301.{extension}"
     pattern_nfc = f"Generated/Café.{extension}"
     content = {
@@ -225,6 +239,7 @@ def unicode_exclusion_fixture(adapter: str) -> tuple[str, str, str]:
         "python": "must_remain_excluded = True\n",
         "typescript": "export const mustRemainExcluded = true;\n",
         "swift": "let mustRemainExcluded = true\n",
+        "go": "package generated\n\nconst mustRemainExcluded = true\n",
     }[adapter]
     return relative_nfd, pattern_nfc, content
 

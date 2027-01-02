@@ -321,7 +321,8 @@ Examples:
 
 - .NET: assembly name/version plus fully qualified symbol signature.
 - TypeScript: package name/version or `HEAD`, module path, descriptor, overload/local span.
-- Future JVM: Gradle/Maven module, group/artifact/version when available, package/class/member descriptor, JVM signature.
+- JVM: Gradle/Maven module, group/artifact/version when available, package/class/member descriptor, JVM signature.
+- Go: full module-qualified Go import path (`go::<importPath>#...`) with pointer/value receiver qualification (`(<Receiver>).<Method>`) and separate external `_test` package identity (`go::<importPath>::test`).
 
 Raw symbol equality across languages must not imply identity. Cross-language relationships should be derived from explicit boundary facts, package dependencies, endpoints, schemas, or future combine rules.
 

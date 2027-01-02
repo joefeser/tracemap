@@ -1900,6 +1900,16 @@ public static class ApiDtoContractDiffReporter
             return "jvm";
         }
 
+        if (value.Contains("swift", StringComparison.Ordinal))
+        {
+            return "swift";
+        }
+
+        if (value.Contains("tracemap-go", StringComparison.Ordinal))
+        {
+            return "go";
+        }
+
         return value.Contains("tracemap", StringComparison.Ordinal) || value.Contains("csharp", StringComparison.Ordinal) ? "csharp" : null;
     }
 

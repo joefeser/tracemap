@@ -3647,6 +3647,11 @@ public static partial class EvidenceDocsExporter
             return "swift";
         }
 
+        if (scannerVersion.Contains("tracemap-go", StringComparison.OrdinalIgnoreCase))
+        {
+            return "go";
+        }
+
         return "csharp";
     }
 

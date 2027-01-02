@@ -3183,6 +3183,16 @@ public static class ReleaseReviewReporter
             return "jvm";
         }
 
+        if (scannerVersion.Contains("swift", StringComparison.OrdinalIgnoreCase))
+        {
+            return "swift";
+        }
+
+        if (scannerVersion.Contains("tracemap-go", StringComparison.OrdinalIgnoreCase))
+        {
+            return "go";
+        }
+
         return "csharp";
     }
 

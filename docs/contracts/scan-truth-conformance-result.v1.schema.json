@@ -16,7 +16,7 @@
         "additionalProperties": false,
         "required": ["adapter", "status", "capabilities", "limitations"],
         "properties": {
-          "adapter": { "enum": ["dotnet", "jvm", "python", "typescript", "swift"] },
+          "adapter": { "enum": ["dotnet", "jvm", "python", "typescript", "swift", "go"] },
           "status": { "enum": ["supported", "reduced", "unsupported", "not-run"] },
           "capabilities": {
             "type": "array",

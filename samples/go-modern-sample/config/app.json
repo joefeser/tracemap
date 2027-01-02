@@ -1,0 +1,10 @@
+{
+  "service": {
+    "name": "orders-api",
+    "port": 8080
+  },
+  "database": {
+    "poolSize": 10,
+    "password": "SYNTHETIC_CONFIG_SECRET_SENTINEL_4422"
+  }
+}

@@ -377,26 +377,31 @@ class AdapterSelectionTests(unittest.TestCase):
             (PR, [f"docs/file-{i}.md" for i in range(MODULE.LARGE_CHANGE_SET)]),
         ]:
             selected = MODULE.select_adapters(paths, event)
-            self.assertEqual((True, True, True, True, True),
-                             (selected.typescript, selected.python, selected.jvm, selected.swift, selected.combine))
+            self.assertEqual((True, True, True, True, True, True),
+                             (selected.typescript, selected.python, selected.jvm, selected.swift, selected.go, selected.combine))
 
     def test_dotnet_only_pr_skips_untouched_non_dotnet_adapters(self) -> None:
         selected = MODULE.select_adapters(["src/dotnet/TraceMap.Core/CSharpSemanticExtractor.cs"], PR)
-        self.assertEqual((False, False, False, False, False),
-                         (selected.typescript, selected.python, selected.jvm, selected.swift, selected.combine))
+        self.assertEqual((False, False, False, False, False, False),
+                         (selected.typescript, selected.python, selected.jvm, selected.swift, selected.go, selected.combine))
 
     def test_single_adapter_pr_triggers_only_that_adapter(self) -> None:
         ts = MODULE.select_adapters(["src/typescript/src/index.ts"], PR)
-        self.assertEqual((True, False, False, False, False), (ts.typescript, ts.python, ts.jvm, ts.swift, ts.combine))
+        self.assertEqual((True, False, False, False, False, False), (ts.typescript, ts.python, ts.jvm, ts.swift, ts.go, ts.combine))
         ts_schema = MODULE.select_adapters(["docs/contracts/base44-static-evidence.v1.schema.json"], PR)
-        self.assertEqual((True, False, False, False, False),
-                         (ts_schema.typescript, ts_schema.python, ts_schema.jvm, ts_schema.swift, ts_schema.combine))
+        self.assertEqual((True, False, False, False, False, False),
+                         (ts_schema.typescript, ts_schema.python, ts_schema.jvm, ts_schema.swift, ts_schema.go, ts_schema.combine))
         py = MODULE.select_adapters(["samples/python-fastapi-sample/app.py"], PR)
-        self.assertEqual((False, True, False, False, False), (py.typescript, py.python, py.jvm, py.swift, py.combine))
+        self.assertEqual((False, True, False, False, False, False), (py.typescript, py.python, py.jvm, py.swift, py.go, py.combine))
         jvm = MODULE.select_adapters(["src/jvm/src/main/java/App.java"], PR)
-        self.assertEqual((False, False, True, False, False), (jvm.typescript, jvm.python, jvm.jvm, jvm.swift, jvm.combine))
+        self.assertEqual((False, False, True, False, False, False), (jvm.typescript, jvm.python, jvm.jvm, jvm.swift, jvm.go, jvm.combine))
         swift = MODULE.select_adapters(["src/swift/Sources/main.swift"], PR)
-        self.assertEqual((False, False, False, True, False), (swift.typescript, swift.python, swift.jvm, swift.swift, swift.combine))
+        self.assertEqual((False, False, False, True, False, False), (swift.typescript, swift.python, swift.jvm, swift.swift, swift.go, swift.combine))
+        go = MODULE.select_adapters(["src/go/cmd/tracemap-go/main.go"], PR)
+        self.assertEqual((False, False, False, False, True, False), (go.typescript, go.python, go.jvm, go.swift, go.go, go.combine))
+        go_sample = MODULE.select_adapters(["samples/go-modern-sample/go.mod"], PR)
+        self.assertEqual((False, False, False, False, True, False),
+                         (go_sample.typescript, go_sample.python, go_sample.jvm, go_sample.swift, go_sample.go, go_sample.combine))
 
     def test_cross_adapter_contract_change_triggers_every_adapter_and_combine(self) -> None:
         for path in [
@@ -412,16 +417,16 @@ class AdapterSelectionTests(unittest.TestCase):
             ".github/workflows/adapter-validation.yml",
         ]:
             selected = MODULE.select_adapters([path], PR)
-            self.assertEqual((True, True, True, True, True),
-                             (selected.typescript, selected.python, selected.jvm, selected.swift, selected.combine), path)
+            self.assertEqual((True, True, True, True, True, True),
+                             (selected.typescript, selected.python, selected.jvm, selected.swift, selected.go, selected.combine), path)
 
     def test_multi_adapter_pr_triggers_every_adapter_and_combine(self) -> None:
         selected = MODULE.select_adapters(
             ["src/typescript/src/index.ts", "src/python/tracemap_py/cli.py"],
             PR,
         )
-        self.assertEqual((True, True, True, True, True),
-                         (selected.typescript, selected.python, selected.jvm, selected.swift, selected.combine))
+        self.assertEqual((True, True, True, True, True, True),
+                         (selected.typescript, selected.python, selected.jvm, selected.swift, selected.go, selected.combine))
 
 
 if __name__ == "__main__":

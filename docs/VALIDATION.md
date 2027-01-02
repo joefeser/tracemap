@@ -595,6 +595,7 @@ python3 -m venv /tmp/tracemap-python-venv
 /tmp/tracemap-python-venv/bin/python -m pip install -e "src/python[dev]"
 /tmp/tracemap-python-venv/bin/python -m pytest src/python/tests
 PYTHON_BIN=/tmp/tracemap-python-venv/bin/python ./scripts/smoke-python-endpoints.sh
+(cd src/go && go vet ./... && go test -race ./...)
 python3 scripts/test_validate_adapter_artifacts.py
 ./scripts/check-private-paths.sh
 ```
