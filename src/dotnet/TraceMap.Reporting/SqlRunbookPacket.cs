@@ -44,7 +44,18 @@ public static class SqlRunbookPacketBuilder
     {
         validationComposition ??= SqlValidationComposition.Empty;
         var commitSha = result.Manifest.CommitSha ?? "unknown";
-        var sqlFacts = result.Facts.Where(IsSqlFact).ToArray();
+        var rejectedDeclarativeDbFacts = result.Facts
+            .Where(f => DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(f.RuleId)
+                && !DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(result.Manifest, f))
+            .OrderBy(f => f.Evidence?.FilePath ?? string.Empty, StringComparer.Ordinal)
+            .ThenBy(f => f.Evidence?.StartLine ?? 0)
+            .ThenBy(f => f.FactId, StringComparer.Ordinal)
+            .ToArray();
+        var sqlFacts = result.Facts
+            .Where(f => IsSqlFact(f)
+                && (!DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(f.RuleId)
+                    || DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(result.Manifest, f)))
+            .ToArray();
         var contexts = sqlFacts
             .Where(f => f.FactType is FactTypes.SqlExecutionContextDeclared or FactTypes.SqlExecutionContextCandidate)
             .Where(f => f.Evidence is not null)
@@ -110,7 +121,11 @@ public static class SqlRunbookPacketBuilder
             .Select(f => new SqlRunbookCleanup(Ordinal(f), "intended-by-script", Evidence(f, commitSha))).ToArray();
         var staticGaps = sqlFacts.Where(f => f.FactType == FactTypes.AnalysisGap && f.Evidence is not null)
             .OrderBy(FactOrder).Select(f => new SqlRunbookGap(
-                Value(f, "gapKind", Value(f, "classification", "unknown-static-gap")), GapCategory(f.RuleId), Evidence(f, commitSha)))
+                Value(f, "gapKind", Value(f, "category", Value(f, "classification", "unknown-static-gap"))), GapCategory(f.RuleId), Evidence(f, commitSha)))
+            .Concat(rejectedDeclarativeDbFacts.Select(f => new SqlRunbookGap(
+                "DeclarativeDatabaseSettingsProvenanceUnavailable",
+                "declarative-database-settings",
+                DeclarativeDatabaseSettingsContract.CreateSanitizedRejectedEvidence(f, commitSha))))
             .ToArray();
         var gaps = staticGaps
             .Concat(validationComposition.Gaps.Select(gap => new SqlRunbookGap(
@@ -186,7 +201,8 @@ public static class SqlRunbookPacketBuilder
 
     private static bool IsSqlFact(CodeFact f) => f.RuleId.StartsWith("database.sql.", StringComparison.Ordinal)
         || f.RuleId.StartsWith("database.postgres.", StringComparison.Ordinal)
-        || f.RuleId is RuleIds.DatabaseSqlProjectRefactorIntent or RuleIds.DatabaseSqlProjectRefactorIntentGap;
+        || f.RuleId is RuleIds.DatabaseSqlProjectRefactorIntent or RuleIds.DatabaseSqlProjectRefactorIntentGap
+        || DeclarativeDatabaseSettingsContract.IsDeclarativeDbGapRule(f.RuleId);
     private static string ContextKey(CodeFact f) => string.Join('|', Value(f, "engineFamily", "unknown"), Value(f, "serverRole", "unknown"), Value(f, "databaseRole", "unknown"), Value(f, "schemaRole", "unspecified"), Value(f, "executionMode", "unknown"));
     private static string? ContextSourcePath(CodeFact fact)
     {
@@ -199,17 +215,22 @@ public static class SqlRunbookPacketBuilder
     private static int Ordinal(CodeFact f) => int.TryParse(Value(f, "statementOrdinal", "0"), out var value) ? value : int.MaxValue;
     private static string FactOrder(CodeFact f) => $"{f.Evidence.FilePath}\u001f{f.Evidence.StartLine:D10}\u001f{f.FactId}";
     private static IReadOnlyList<string> Codes(string value) => value.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Order(StringComparer.Ordinal).ToArray();
-    internal static SqlRunbookEvidence ProjectFactEvidence(CodeFact fact, string commitSha) => new(
-        fact.RuleId,
-        fact.EvidenceTier,
-        commitSha,
-        CombinedReportHelpers.SafePath(fact.Evidence.FilePath),
-        new SqlRunbookLineSpan(fact.Evidence.StartLine, fact.Evidence.EndLine),
-        fact.Evidence.ExtractorId,
-        fact.Evidence.ExtractorVersion,
-        Value(fact, "coverageLabel", Value(fact, "coverage", "reduced")),
-        [fact.FactId],
-        FactLimitations(fact));
+    internal static SqlRunbookEvidence ProjectFactEvidence(CodeFact fact, string commitSha)
+    {
+        var isDeclarativeDb = DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(fact.RuleId);
+        var coverage = Value(fact, "coverageLabel", Value(fact, "coverage", "reduced"));
+        return new(
+            fact.RuleId,
+            fact.EvidenceTier,
+            commitSha,
+            CombinedReportHelpers.SafePath(fact.Evidence.FilePath),
+            new SqlRunbookLineSpan(fact.Evidence.StartLine, fact.Evidence.EndLine),
+            fact.Evidence.ExtractorId,
+            fact.Evidence.ExtractorVersion,
+            isDeclarativeDb ? DeclarativeDatabaseSettingsContract.SafeDisplayValue(coverage, "reduced") : coverage,
+            [fact.FactId],
+            FactLimitations(fact));
+    }
     private static SqlRunbookEvidence Evidence(CodeFact f, string commitSha) => ProjectFactEvidence(f, commitSha);
     private static SqlRunbookEvidence DerivedEvidence(CodeFact source, string commitSha) => new(RuleIds.DatabaseSqlOperatorRunbookPacket, EvidenceTiers.Tier4Unknown, commitSha, CombinedReportHelpers.SafePath(source.Evidence.FilePath), new SqlRunbookLineSpan(source.Evidence.StartLine, source.Evidence.EndLine), nameof(SqlRunbookPacketBuilder), "sql-runbook-packet/0.1.0", "reduced", [source.FactId], ["Runbook-derived stop and owner-review evidence is bounded by its supporting upstream fact."]);
     private static SqlRunbookEvidence ValidationGapEvidence(SqlValidationIngestionGap gap, string commitSha) => new(
@@ -226,23 +247,50 @@ public static class SqlRunbookPacketBuilder
             .Distinct().OrderBy(context => context.Engine, StringComparer.Ordinal).ThenBy(context => context.ServerRole, StringComparer.Ordinal)
             .ThenBy(context => context.DatabaseRole, StringComparer.Ordinal).ThenBy(context => context.SchemaRole, StringComparer.Ordinal)
             .ThenBy(context => context.ExecutionMode, StringComparer.Ordinal).ToArray());
-    private static IReadOnlyList<string> FactLimitations(CodeFact fact) => new[]
-        {
-            fact.Properties.GetValueOrDefault("ruleLimitations"),
-            fact.Properties.GetValueOrDefault("limitation"),
-            fact.Properties.GetValueOrDefault("limitations")
-        }
-        .Where(value => !string.IsNullOrWhiteSpace(value))
-        .Select(value => value!)
-        .Distinct(StringComparer.Ordinal)
-        .OrderBy(value => value, StringComparer.Ordinal)
-        .ToArray();
+    private static IReadOnlyList<string> FactLimitations(CodeFact fact)
+    {
+        var raw = DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(fact.RuleId)
+            ? new[] { fact.Properties.GetValueOrDefault("limitations") }
+            : new[]
+            {
+                fact.Properties.GetValueOrDefault("ruleLimitations"),
+                fact.Properties.GetValueOrDefault("limitation"),
+                fact.Properties.GetValueOrDefault("limitations")
+            };
+        return raw
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Select(value => value!)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+    }
     private static bool IsKnownCommit(string? value) => !string.IsNullOrWhiteSpace(value)
         && !value.Equals("unknown", StringComparison.OrdinalIgnoreCase)
         && value.Trim('0').Length > 0;
     private static string MilestoneKind(string kind) => kind switch { "extension" => "extension", "foreign-server" => "foreign-server", "server-grant" => "permission", "user-mapping" => "user-mapping", "schema-import" or "foreign-table" => "schema-import-or-foreign-table", "publication" => "publication", "subscription" => "subscription", "scheduled-operation" => "scheduled-job", _ => "unknown" };
-    private static string GapCategory(string rule) => rule switch { RuleIds.DatabaseSqlContextGap => "context", RuleIds.DatabaseSqlSecretSafetyGap => "protected-material", RuleIds.DatabasePostgresPermissionGap or RuleIds.DatabaseSqlPermissionGap => "permission", RuleIds.DatabasePostgresArchiveLinkGap => "archive-link", RuleIds.DatabasePostgresSchemaMigrationGap or RuleIds.DatabaseSqlSchemaMigrationGap => "schema-migration", RuleIds.DatabaseSqlOwnershipGap => "sql-ownership", _ => "coverage" };
-    private static string Question(string category) => category switch { "context" => "Who will verify the active categorical context before manual execution?", "protected-material" => "Who owns the approved handling process for protected material?", "permission" => "Who owns validation of unresolved permission prerequisite candidates?", "archive-link" => "Who owns review of incomplete archive-link evidence?", "schema-migration" => "Who owns review of incomplete schema and migration evidence?", "sql-ownership" => "Who owns confirmation of SQL project ownership and layered provider attribution?", "observed-validation" => "Who owns correction or replacement of the rejected validation summary?", _ => "Who owns resolution of reduced static-analysis coverage?" };
+    private static string GapCategory(string rule) => rule switch
+    {
+        RuleIds.DatabaseSqlContextGap => "context",
+        RuleIds.DatabaseSqlSecretSafetyGap => "protected-material",
+        RuleIds.DatabasePostgresPermissionGap or RuleIds.DatabaseSqlPermissionGap => "permission",
+        RuleIds.DatabasePostgresArchiveLinkGap => "archive-link",
+        RuleIds.DatabasePostgresSchemaMigrationGap or RuleIds.DatabaseSqlSchemaMigrationGap => "schema-migration",
+        RuleIds.DatabaseSqlOwnershipGap => "sql-ownership",
+        _ when DeclarativeDatabaseSettingsContract.IsDeclarativeDbGapRule(rule) => "declarative-database-settings",
+        _ => "coverage"
+    };
+    private static string Question(string category) => category switch
+    {
+        "context" => "Who will verify the active categorical context before manual execution?",
+        "protected-material" => "Who owns the approved handling process for protected material?",
+        "permission" => "Who owns validation of unresolved permission prerequisite candidates?",
+        "archive-link" => "Who owns review of incomplete archive-link evidence?",
+        "schema-migration" => "Who owns review of incomplete schema and migration evidence?",
+        "sql-ownership" => "Who owns confirmation of SQL project ownership and layered provider attribution?",
+        "declarative-database-settings" => "Who owns confirmation of declarative database settings and standalone SQL resource attribution?",
+        "observed-validation" => "Who owns correction or replacement of the rejected validation summary?",
+        _ => "Who owns resolution of reduced static-analysis coverage?"
+    };
 }
 
 public static class SqlRunbookPacketWriter

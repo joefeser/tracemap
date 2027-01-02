@@ -118,21 +118,74 @@ Unmapped `.sql` files — even when placed inside a package directory — stay `
 
 ---
 
-### 2. Follow-Up Adapter Slices (One Adapter Per Review)
+### 2. Python Adapter (`FX-14b`, Implemented — `python-adapter/0.6.0`, `python-declarative-db-settings/0.1.0`)
 
-Future PRs plug into this exact schema without changing fact types or required properties:
+- Rules: `python.database.declarative-settings.v1`, `python.database.sql-resource.v1`, `python.database.declarative-settings.gap.v1` (`adapter="python"`).
+- **Django `DATABASES['<alias>']['ENGINE']` (`DJANGO_ENGINE_ALLOWLIST`, `configurationKey="django.databases.<alias>.engine"`):**
+  - `postgresql`: `django.db.backends.postgresql`, `django.db.backends.postgresql_psycopg2`, `django.contrib.gis.db.backends.postgis`
+  - `mysql`: `django.db.backends.mysql`, `django.contrib.gis.db.backends.mysql`
+  - `sqlite`: `django.db.backends.sqlite3`, `django.contrib.gis.db.backends.spatialite`
+  - `oracle`: `django.db.backends.oracle`, `django.contrib.gis.db.backends.oracle`
+  - `sqlserver`: `mssql`, `sql_server.pyodbc`
+- **Module-local direct runtime driver hints (`PYTHON_PROVIDER_PACKAGES`, PEP 503 normalized):**
+  - `postgresql`: `psycopg`, `psycopg2`, `psycopg2-binary`, `psycopg-c`, `psycopg-binary`, `asyncpg`, `pg8000`, `py-postgresql`, `aiopg`
+  - `mysql`: `mysqlclient`, `pymysql`, `mysql-connector-python`, `aiomysql`, `asyncmy`, `mariadb`, `cymysql`
+  - `sqlite`: `aiosqlite`, `pysqlite3`, `pysqlite3-binary`, `apsw`, `libsql-client`, `sqlcipher3`
+  - `sqlserver`: `mssql-django`, `django-mssql-backend`, `pymssql`, `pytds`, `python-tds`
+  - `oracle`: `oracledb`, `cx-oracle`
+  - Multi-engine ORMs (`django`, `sqlalchemy`, `alembic`, `sqlmodel`, `peewee`, `tortoise-orm`, `databases`), generic bridges (`pyodbc`, `dj-database-url`, `django-environ`), dev/test/lint/docs/optional requirements, constraint files, and lockfiles NEVER establish a production provider hint.
+- **Secret-safety & explicit SQL linkage:** parses settings modules strictly via bounded static Python AST without executing or importing modules; never inspects `NAME`, `USER`, `PASSWORD`, `HOST`, `PORT`, `OPTIONS`, `DATABASE_URL`, SQLAlchemy/psycopg URLs or prefixes, or `.env` files. Standalone `.sql` files require explicit `sql-ownership/v1` manifests or sidecars targeting an inventoried Python manifest (`pyproject.toml`, `setup.cfg`, `setup.py`, `requirements.txt`).
 
-- **Python (`FX-14b`, coordinated with `#1028`):**
-  - `adapter="python"`, rules `python.database.declarative-settings.v1`, `python.database.sql-resource.v1`, `python.database.declarative-settings.gap.v1`.
-  - Extracts static literal Django `DATABASES['<alias>']['ENGINE']` allowlisted tokens (`configurationKey="django.databases.<alias>.engine"`) while isolating dev/test requirement files and never inspecting SQLAlchemy/psycopg URLs or prefixes.
-- **JVM (`FX-13`, coordinated with `#1027`):**
-  - `adapter="jvm"`, rules `jvm.database.declarative-settings.v1`, `jvm.database.sql-resource.v1`, `jvm.database.declarative-settings.gap.v1`.
-  - Extracts module-local literal JDBC driver class names and ORM dialect tokens without inspecting `jdbc:*` URLs or prefixes.
-- **Swift (`FX-14c`):**
-  - `adapter="swift"`, rules `swift.database.declarative-settings.v1`, `swift.database.sql-resource.v1`, `swift.database.declarative-settings.gap.v1`.
-  - Keeps Swift Vapor SQL resources neutral (`Tier4Unknown`) whenever target-specific declarative evidence is absent.
+---
+
+### 3. JVM Adapter (`FX-13`, Implemented — `tracemap-jvm/0.2.0`, `jvm-declarative-db-settings/0.1.0`)
+
+- Rules: `jvm.database.declarative-settings.v1`, `jvm.database.sql-resource.v1`, `jvm.database.declarative-settings.gap.v1` (`adapter="jvm"`).
+- **Supported static configuration sources (`settingSource`):** `jvm-properties`, `jvm-yaml`, `jpa-persistence-xml`, `hibernate-cfg-xml` (excluding test resource trees such as `src/test/**`).
+- **Closed allowlists:**
+  - **JDBC driver class names (`JDBC_DRIVER_ALLOWLIST`):** `org.postgresql.Driver` -> `postgresql`; `com.mysql.cj.jdbc.Driver`, `com.mysql.jdbc.Driver`, `org.mariadb.jdbc.Driver` -> `mysql`; `com.microsoft.sqlserver.jdbc.SQLServerDriver` -> `sqlserver`; `org.sqlite.JDBC` -> `sqlite`; `oracle.jdbc.OracleDriver`, `oracle.jdbc.driver.OracleDriver` -> `oracle` (for keys such as `spring.datasource.driver-class-name`, `spring.datasource.hikari.driver-class-name`, `jakarta.persistence.jdbc.driver`, `javax.persistence.jdbc.driver`, `hibernate.connection.driver_class`).
+  - **Quarkus `db-kind` (`QUARKUS_DB_KIND_ALLOWLIST`):** `postgresql`/`pgsql` -> `postgresql`, `mysql`/`mariadb` -> `mysql`, `mssql` -> `sqlserver`, `sqlite` -> `sqlite`, `oracle` -> `oracle`.
+  - **Spring JPA `Database` enum (`SPRING_JPA_DATABASE_ALLOWLIST`):** `POSTGRESQL`, `MYSQL`, `SQL_SERVER`, `ORACLE` (case-normalized variants).
+  - **Hibernate / JPA ORM dialect classes (`HIBERNATE_DIALECT_ALLOWLIST`):** allowlisted `org.hibernate.dialect.*` and `org.hibernate.community.dialect.SQLiteDialect` class tokens for `spring.jpa.database-platform` / `hibernate.dialect`.
+- **Secret-safety & explicit SQL linkage:** never inspects `jdbc:*` URLs or prefixes, credentials, hosts, or environment placeholders (`${...}`, `#{...}`, `$(...)`, `@...@`); rejects XXE/entity declarations, profile-specific keys/files, multi-document YAML conflicts, and duplicate keys to `Tier4Unknown` gaps. Standalone `.sql` files require explicit `sql-ownership/v1` linkage to an inventoried module (`pom.xml`, `build.gradle`, `build.gradle.kts`).
+
+---
+
+### 4. Swift Adapter (`FX-14c`, Implemented — `tracemap-swift/0.3.0`, `swift-declarative-db-settings`, extractor version `0.1.0`)
+
+- Rules: `swift.database.declarative-settings.v1`, `swift.database.sql-resource.v1`, `swift.database.declarative-settings.gap.v1` (`adapter="swift"`).
+- **Vapor Fluent `databases.use(...)` dialect factories (`fluentDialectAllowlist`, `settingSource="vapor-fluent"`):**
+  - `postgres` -> `postgresql`
+  - `mysql` -> `mysql`
+  - `sqlite` -> `sqlite`
+  - `mongo` -> `mongodb`
+  - Safe alias allowlist: `psql`, `postgres`, `mysql`, `sqlite`, `mongo`, `default` (`configurationKey="vapor.fluent.databases.<alias>"`).
+- **Target-scoped SwiftPM driver product hints (`swiftDriverProducts`):** `FluentPostgresDriver`/`PostgresNIO` -> `postgresql`, `FluentMySQLDriver`/`MySQLNIO` -> `mysql`, `FluentSQLiteDriver`/`SQLiteNIO` -> `sqlite`, `FluentMongoDriver` -> `mongodb`. Multi-engine ORMs (`Fluent`, `FluentKit`, `SQLKit`, `Vapor`) and test targets NEVER establish a production provider hint.
+- **Secret-safety & explicit SQL linkage:** parses Swift configuration files strictly via SwiftSyntax without building or executing Swift code, redacts configuration call arguments and comments before downstream passes so connection arguments/URLs are never stored or hashed, and keeps unmapped Vapor SQL resources neutral (`Tier4Unknown`, `resolvedProviderFamily="unknown"`) whenever explicit `sql-ownership/v1` linkage is absent.
+
+---
+
+## .NET Combine & Reporting Integration
+
+The `.NET` core, combine, and reporting layers consume verified cross-adapter `DatabaseSettingDeclared`, `SqlResourceDeclared`, and `*.database.declarative-settings.gap.v1` facts without introducing LLM inference, parser switching, or secret exposure:
+
+- **Canonical Constants (`src/dotnet/TraceMap.Core/Models.cs`):** registers `FactTypes.DatabaseSettingDeclared`, `FactTypes.SqlResourceDeclared`, and all 12 adapter rule IDs (`TypeScript*`, `Python*`, `Jvm*`, `Swift*` declarative settings, SQL resource, and gap rules).
+- **Polyglot Index Combination (`src/dotnet/TraceMap.Combine/CombinedIndexBuilder.cs`):** preserves all `DatabaseSettingDeclared`, `SqlResourceDeclared`, and `*.database.declarative-settings.gap.v1` facts, properties, `extractor_id`, `extractor_version`, and deterministic ordering across combined TypeScript, Python, JVM, Swift, and `.NET` indexes.
+- **Strict Provenance & Secret-Safety Verification (`src/dotnet/TraceMap.Reporting/DeclarativeDatabaseSettingsContract.cs`):** every `.NET` reporting consumer verifies:
+  1. Exact adapter `(ruleId, factType, evidenceTier)` consistency and `adapter` property match.
+  2. Matching known hex `commitSha` between manifest and fact.
+  3. Minimum `#1031`-capable producer `manifest.ScannerVersion` (`tracemap-typescript >= 0.3.0`, `python-adapter >= 0.6.0`, `tracemap-jvm >= 0.2.0`, `tracemap-swift >= 0.3.0`) plus exact adapter `ExtractorId` and `ExtractorVersion`.
+  4. `evidence.snippetHash` is `null`/empty, `runtimeUseProven="false"`, `useProven="false"`, `parserSwitchAllowed="false"`, `providerFamily` is in the closed allowlist, and unowned/competing SQL resources remain `Tier4Unknown` with `resolvedProviderFamily="unknown"`.
+  5. Only closed, allowlisted metadata keys are projected; secret-looking strings, URL schemes, and connection-string key/value patterns are rejected and never rendered.
+- **Reporting Consumers:**
+  - `DatabaseDesignReviewReport.cs`: projects verified settings (`declarative-database-setting`) and standalone SQL resources (`standalone-sql-resource`) into `GlobalObjects` alongside `.NET` `sql-ownership` / `sql-provider-attribution` evidence, projects verified adapter gaps into `Gaps`, and emits `DeclarativeDatabaseSettingsProvenanceUnavailable` for any unverified/legacy/spoofed row.
+  - `ReleaseReviewReport.cs`: widens `ReadSqlEvidenceInputsAsync` / `SqlRunwayRuleIds` to include all 12 adapter rules, projects verified settings and standalone SQL resources into `SqlEvidence.Findings`, surfaces verified gaps cleanly, and rejects unverified rows with `DeclarativeDatabaseSettingsProvenanceUnavailable` (or `ExtractorProvenanceUnavailable` on commit mismatch).
+  - `MarkdownReportWriter.cs`: renders secret-safe `## Declarative Database Settings` and `## Standalone SQL Resources` tables when verified facts are present, and produces zero output change when absent.
+  - `SqlRunbookPacket.cs`: categorizes verified `*.database.declarative-settings.gap.v1` gaps under `declarative-database-settings` cleanly alongside `sql-ownership` without altering existing categories.
+  - `StaticHtmlEvidenceExplorer.cs`: validates declarative DB facts before projecting evidence rows, attaches bounded static-boundary limitations (`limitation:declarative-db-settings-static-boundary`, `limitation:standalone-sql-resource-static-boundary`, `limitation:declarative-db-settings-gap-static-boundary`), omits raw fact properties, and rejects unverified rows under `explorer.input.declarative-db-settings-metadata-unavailable.v1`.
 
 ## Historical & Mixed-Version Compatibility
 
-- Legacy indexes produced by `tracemap-typescript/0.1.0` or `tracemap-typescript/0.2.0` retain all original rows and hashes and never manufacture `DatabaseSettingDeclared` or `SqlResourceDeclared` facts on read or combine.
-- Repositories with no Prisma schemas, Drizzle configs, ownership manifests, or standalone `.sql` files emit zero declarative database setting facts and preserve existing `analysisLevel` and `buildStatus`.
+- Legacy pre-`#1031` indexes produced by `tracemap-typescript/0.1.0`–`0.2.0`, `python-adapter/0.5.0` (and earlier), `tracemap-jvm/0.1.0`, or `tracemap-swift/0.1.0`–`0.2.0` retain all original rows and hashes on combine/read and never manufacture `DatabaseSettingDeclared` or `SqlResourceDeclared` facts.
+- Any spoofed or tampered declarative DB fact carrying a legacy pre-`#1031` scanner version, wrong `ExtractorId` / `ExtractorVersion`, mismatched `CommitSha`, non-null `SnippetHash`, or violated invariant (`runtimeUseProven != "false"`, unowned resource claiming a provider) is rejected fail-closed across every `.NET` reporting consumer with an explicit provenance or metadata gap.
+- Repositories with no Prisma schemas, Drizzle configs, Django `DATABASES` settings, JVM JDBC/ORM configs, Vapor Fluent configs, ownership manifests, or standalone `.sql` files emit zero declarative database setting facts and produce identical reports (`analysisLevel`, `buildStatus`, Markdown, JSON, and HTML explorer outputs).

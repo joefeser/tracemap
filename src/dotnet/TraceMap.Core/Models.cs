@@ -251,6 +251,8 @@ public static class FactTypes
     public const string ProjectPurposeDeclared = nameof(ProjectPurposeDeclared);
     public const string SqlFileOwnershipResolved = nameof(SqlFileOwnershipResolved);
     public const string SqlProviderAttributionResolved = nameof(SqlProviderAttributionResolved);
+    public const string DatabaseSettingDeclared = nameof(DatabaseSettingDeclared);
+    public const string SqlResourceDeclared = nameof(SqlResourceDeclared);
     public const string PackageReferenced = nameof(PackageReferenced);
     public const string NuGetPackageOperation = nameof(NuGetPackageOperation);
     public const string CentralPackageVersionDeclared = nameof(CentralPackageVersionDeclared);
@@ -636,6 +638,18 @@ public static class RuleIds
     public const string DatabaseSqlOwnership = "database.sql.ownership.v1";
     public const string DatabaseSqlOwnershipGap = "database.sql.ownership.gap.v1";
     public const string DatabaseSqlProviderAttribution = "database.sql.provider-attribution.v1";
+    public const string TypeScriptDeclarativeDbSettings = "typescript.database.declarative-settings.v1";
+    public const string TypeScriptDatabaseSqlResource = "typescript.database.sql-resource.v1";
+    public const string TypeScriptDeclarativeDbSettingsGap = "typescript.database.declarative-settings.gap.v1";
+    public const string PythonDeclarativeDbSettings = "python.database.declarative-settings.v1";
+    public const string PythonDatabaseSqlResource = "python.database.sql-resource.v1";
+    public const string PythonDeclarativeDbSettingsGap = "python.database.declarative-settings.gap.v1";
+    public const string JvmDeclarativeDbSettings = "jvm.database.declarative-settings.v1";
+    public const string JvmDatabaseSqlResource = "jvm.database.sql-resource.v1";
+    public const string JvmDeclarativeDbSettingsGap = "jvm.database.declarative-settings.gap.v1";
+    public const string SwiftDeclarativeDbSettings = "swift.database.declarative-settings.v1";
+    public const string SwiftDatabaseSqlResource = "swift.database.sql-resource.v1";
+    public const string SwiftDeclarativeDbSettingsGap = "swift.database.declarative-settings.gap.v1";
     public const string BuildMsBuildBinlogObservation = "build.msbuild-binlog.observation.v1";
     public const string BuildMsBuildBinlogGap = "build.msbuild-binlog.gap.v1";
     public const string DatabaseSqlOperatorRunbookPacket = "database.sql.operator-runbook-packet.v1";
