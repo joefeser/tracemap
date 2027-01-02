@@ -949,13 +949,63 @@ public static class WebFormsModernizationPacketReporter
             AddGeneratedGap(gaps, options.MaxGaps, snapshot, "WebFormsModernizationBoundaryLimitReached", "packet", null, omittedBoundarySupport);
 
         var retainedPathIds = chains.Select(chain => chain.LegacyPathId).Where(id => id is not null).Cast<string>().ToHashSet(StringComparer.Ordinal);
-        foreach (var pathGap in legacyFlow.Gaps.Where(gap =>
-                     gap.RuleId?.StartsWith("legacy.webforms.", StringComparison.Ordinal) == true
-                     || gap.GapKind == "GraphInputLimitReached"
-                     || gap.GapKind.Contains("Truncat", StringComparison.OrdinalIgnoreCase)
-                     || gap.EffectiveSupportingFactIds.Any(id => chains.Any(chain => chain.SupportingFactIds.Contains(id, StringComparer.Ordinal)))
-                     || (gap.NodeId is not null && retainedPathIds.Contains(gap.NodeId))))
-            AddPathGap(gaps, options.MaxGaps, snapshot, pathGap);
+        var chainIdsByGraphFactId = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        var chainIdsByReachedNodeId = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        void RecordChainFact(string factId, string chainId)
+        {
+            if (string.IsNullOrWhiteSpace(factId)) return;
+            foreach (var candidateId in new[] { factId, GraphFactId(snapshot, factId) })
+            {
+                if (!chainIdsByGraphFactId.TryGetValue(candidateId, out var set))
+                {
+                    set = new SortedSet<string>(StringComparer.Ordinal);
+                    chainIdsByGraphFactId[candidateId] = set;
+                }
+                set.Add(chainId);
+            }
+        }
+        foreach (var chain in chains)
+        {
+            foreach (var factId in chain.SupportingFactIds.Concat(chain.CallEvidence.Select(c => c.CallEvidenceId)))
+            {
+                RecordChainFact(factId, chain.ChainId);
+            }
+            if (chain.HandlerFactId is not null
+                && traversalByStartingFactId?.TryGetValue(GraphFactId(snapshot, chain.HandlerFactId), out var rawObservation) == true)
+            {
+                foreach (var reachedNodeId in rawObservation.ReachedNodeIds)
+                {
+                    if (!chainIdsByReachedNodeId.TryGetValue(reachedNodeId, out var set))
+                    {
+                        set = new SortedSet<string>(StringComparer.Ordinal);
+                        chainIdsByReachedNodeId[reachedNodeId] = set;
+                    }
+                    set.Add(chain.ChainId);
+                }
+            }
+        }
+        foreach (var pathGap in legacyFlow.Gaps)
+        {
+            var matchedChainIds = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var factId in pathGap.EffectiveSupportingFactIds)
+            {
+                if (chainIdsByGraphFactId.TryGetValue(factId, out var factChains))
+                {
+                    matchedChainIds.UnionWith(factChains);
+                }
+            }
+            if (pathGap.NodeId is not null && chainIdsByReachedNodeId.TryGetValue(pathGap.NodeId, out var nodeChains))
+            {
+                matchedChainIds.UnionWith(nodeChains);
+            }
+            var includePathGap = pathGap.RuleId?.StartsWith("legacy.webforms.", StringComparison.Ordinal) == true
+                || pathGap.GapKind == "GraphInputLimitReached"
+                || pathGap.GapKind.Contains("Truncat", StringComparison.OrdinalIgnoreCase)
+                || matchedChainIds.Count > 0
+                || (pathGap.NodeId is not null && retainedPathIds.Contains(pathGap.NodeId));
+            if (!includePathGap) continue;
+            AddPathGap(gaps, options.MaxGaps, snapshot, pathGap, matchedChainIds);
+        }
 
         var candidates = BuildCandidates(surfaces, compositionFacts, factsById, options.MaxCandidates, ref truncated, gaps, options.MaxGaps, snapshot);
         var identityFacts = facts.Where(fact => fact.FactType == FactTypes.AspNetIdentityStateDeclared)
@@ -1437,12 +1487,22 @@ public static class WebFormsModernizationPacketReporter
         });
     }
 
-    private static void AddPathGap(List<WebFormsModernizationGap> gaps, int maxGaps, Snapshot snapshot, CombinedPathGap gap)
+    private static void AddPathGap(
+        List<WebFormsModernizationGap> gaps,
+        int maxGaps,
+        Snapshot snapshot,
+        CombinedPathGap gap,
+        IReadOnlyCollection<string>? associatedChainIds = null)
     {
         if (gaps.Count >= maxGaps)
         {
             AddGeneratedGap(gaps, maxGaps, snapshot, "WebFormsModernizationGapLimitReached", "packet", null, gap.EffectiveSupportingFactIds);
             return;
+        }
+        var safeMetadata = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        if (associatedChainIds is { Count: > 0 })
+        {
+            safeMetadata["chainIds"] = string.Join(";", associatedChainIds.OrderBy(id => id, StringComparer.Ordinal).Take(64));
         }
         gaps.Add(new(
             HashId("gap", [gap.GapId]),
@@ -1461,7 +1521,10 @@ public static class WebFormsModernizationPacketReporter
             gap.EffectiveSupportingFactIds.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
             ["The legacy-flow gap preserves incomplete static path coverage and does not prove absence."],
             gap.GapKind == "TruncatedByLimit" && gap.Reason is "depth" or "frontier" or "path" or "cycle" or "work"
-                ? gap.Reason : null));
+                ? gap.Reason : null)
+        {
+            SafeMetadata = safeMetadata
+        });
     }
 
     private static void AddGeneratedGap(List<WebFormsModernizationGap> gaps, int maxGaps, Snapshot snapshot, string classification, string scopeKind, string? scopeId, IEnumerable<string> support)

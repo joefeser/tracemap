@@ -228,7 +228,7 @@ public static partial class CombinedDependencyPathReporter
                 select fact_id, scan_id, repo, commit_sha, fact_type, rule_id, evidence_tier,
                        source_symbol, target_symbol, contract_element, file_path, start_line, end_line,
                        case when fact_type = '{{FactTypes.CallEdge}}' and projection_safe then
-                           json_patch(json_object(
+                           json_patch(json_patch(json_object(
                                'argumentCount', coalesce(cast(json_extract(properties_json, '$.argumentCount') as text), ''),
                                'argumentTypes', coalesce(cast(json_extract(properties_json, '$.argumentTypes') as text), ''),
                                'argumentTypeResolution', coalesce(cast(json_extract(properties_json, '$.argumentTypeResolution') as text), ''),
@@ -256,6 +256,12 @@ public static partial class CombinedDependencyPathReporter
                                'targetContainingSymbolId', coalesce(cast(json_extract(properties_json, '$.targetContainingSymbolId') as text), '')),
                                case when json_type(properties_json, '$.receiverType') is not null
                                     then json_object('receiverType', cast(json_extract(properties_json, '$.receiverType') as text))
+                                    else json('{}') end),
+                               case when json_type(properties_json, '$.lexicalScopeStartLine') is not null
+                                      or json_type(properties_json, '$.lexicalScopeEndLine') is not null
+                                    then json_object(
+                                        'lexicalScopeStartLine', coalesce(cast(json_extract(properties_json, '$.lexicalScopeStartLine') as text), ''),
+                                        'lexicalScopeEndLine', coalesce(cast(json_extract(properties_json, '$.lexicalScopeEndLine') as text), ''))
                                     else json('{}') end)
                             when fact_type = '{{FactTypes.MethodDeclared}}'
                                 and rule_id = '{{RuleIds.VisualBasicSemanticDeclarations}}'
@@ -320,7 +326,10 @@ public static partial class CombinedDependencyPathReporter
                             json_object(
                                 'name', coalesce(cast(json_extract(properties_json, '$.name') as text), ''),
                                 'qualifiedName', coalesce(cast(json_extract(properties_json, '$.qualifiedName') as text), ''),
-                                'baseTypes', coalesce(cast(json_extract(properties_json, '$.baseTypes') as text), ''))
+                                'namespace', coalesce(cast(json_extract(properties_json, '$.namespace') as text), ''),
+                                'importedNamespaces', coalesce(cast(json_extract(properties_json, '$.importedNamespaces') as text), ''),
+                                'baseTypes', coalesce(cast(json_extract(properties_json, '$.baseTypes') as text), ''),
+                                'implementedInterfaces', coalesce(cast(json_extract(properties_json, '$.implementedInterfaces') as text), ''))
                             when symbol_only then '{}'
                             else properties_json end as properties_json,
                        {{(hasExtractorVersion ? "extractor_version" : "null")}} as version, symbol_only,
@@ -350,6 +359,8 @@ public static partial class CombinedDependencyPathReporter
         RegisterRepresentativeEvidenceOrder(connection);
         var rows = new List<CombinedFactRow>();
         var symbols = new HashSet<string>(StringComparer.Ordinal);
+        var bodyEvidenceSourceSymbols = new HashSet<string>(StringComparer.Ordinal);
+        var methodInvocationSourceSymbols = new HashSet<string>(StringComparer.Ordinal);
         var retainedIds = new HashSet<string>(StringComparer.Ordinal);
         var supportIds = new HashSet<string>(StringComparer.Ordinal);
         await using (var command = connection.CreateCommand())
@@ -384,8 +395,12 @@ public static partial class CombinedDependencyPathReporter
                 var targetSymbol = reader.IsDBNull(8) ? null : reader.GetString(8);
                 var factType = reader.GetString(4);
                 var symbolOnly = reader.GetBoolean(15);
+                var needsBodyWitness = !string.IsNullOrWhiteSpace(sourceSymbol)
+                    && ((factType == FactTypes.MethodInvoked && !methodInvocationSourceSymbols.Contains(sourceSymbol))
+                        || (IsCompactBodyEvidenceFactType(factType) && !bodyEvidenceSourceSymbols.Contains(sourceSymbol)));
                 if (symbolOnly
                     && (!targeted || factType != FactTypes.MethodDeclared)
+                    && !needsBodyWitness
                     && !NewSymbol(sourceSymbol)
                     && !NewSymbol(targetSymbol)) continue;
                 budget.Retain(bytes);
@@ -422,6 +437,7 @@ public static partial class CombinedDependencyPathReporter
         // metadata needed to prove a typed field and its bounded base chain.
         // The graph rule still requires unique receiver and target identities.
         var inspectedContextCallIds = new HashSet<string>(StringComparer.Ordinal);
+        var inspectedContextCallCreationIds = new HashSet<string>(StringComparer.Ordinal);
         var inspectedContextCreationIds = new HashSet<string>(StringComparer.Ordinal);
         var inspectedContextTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var syntaxClosureWork = 0;
@@ -449,6 +465,12 @@ public static partial class CombinedDependencyPathReporter
                 AddType(call.Properties.GetValueOrDefault("receiverType"));
                 AddType(call.Properties.GetValueOrDefault("calleeContainingType"));
                 AddType(call.Properties.GetValueOrDefault("createdType"));
+                foreach (var argType in SplitVisualBasicSignatureTypes(call.Properties.GetValueOrDefault("argumentTypes")))
+                {
+                    if (argType.Equals("unavailable", StringComparison.OrdinalIgnoreCase)) continue;
+                    var elementType = argType.EndsWith("()", StringComparison.Ordinal) ? argType[..^2].Trim() : argType;
+                    if (!elementType.Contains('(')) AddType(elementType);
+                }
             }
             while (true)
             {
@@ -482,10 +504,27 @@ public static partial class CombinedDependencyPathReporter
                     var row = ReadProjectedFact(contextReader, source);
                     budget.Retain(bytes);
                     rows.Add(row);
-                    if (row.FactType == FactTypes.TypeDeclared)
+                    if (row.FactType == FactTypes.FieldDeclared)
                     {
-                        foreach (var baseType in SplitVisualBasicBaseTypes(row.Properties.GetValueOrDefault("baseTypes")))
-                            AddType(baseType);
+                        AddType(CombinedDependencyReporter.FirstValue(row.Properties, "fieldType", "declaredType"));
+                    }
+                    else if (row.FactType == FactTypes.TypeDeclared)
+                    {
+                        AddType(row.Properties.GetValueOrDefault("qualifiedName"));
+                        AddType(row.Properties.GetValueOrDefault("name"));
+                        var prefixes = CollectVisualBasicQualificationPrefixes([row]).ToArray();
+                        foreach (var supertype in SplitVisualBasicBaseTypes(row.Properties.GetValueOrDefault("baseTypes"))
+                            .Concat(SplitVisualBasicBaseTypes(row.Properties.GetValueOrDefault("implementedInterfaces"))))
+                        {
+                            AddType(supertype);
+                            if (supertype.Contains('.'))
+                            {
+                                foreach (var prefix in prefixes)
+                                {
+                                    AddType($"{prefix}.{supertype}");
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -498,6 +537,11 @@ public static partial class CombinedDependencyPathReporter
                     && string.Equals(row.Properties.GetValueOrDefault("callKind"), "SyntaxInvocation", StringComparison.Ordinal)
                     && !string.IsNullOrWhiteSpace(row.Properties.GetValueOrDefault("calleeName"))
                     && inspectedContextCallIds.Add(row.OriginalFactId))
+                .ToArray();
+            var pendingCallCreations = rows
+                .Where(row => row.FactType == FactTypes.CallEdge
+                    && IsSupportedVisualBasicReceiverCreation(row)
+                    && inspectedContextCallCreationIds.Add(row.OriginalFactId))
                 .ToArray();
             var pendingCreations = rows
                 .Where(row => row.FactType == FactTypes.ObjectCreated
@@ -517,12 +561,21 @@ public static partial class CombinedDependencyPathReporter
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
-            if (pendingCalls.Length == 0 && pendingCreations.Length == 0) break;
-            await AdmitSyntaxTypeContextAsync([.. pendingCalls, .. pendingCreations]);
+            if (pendingCalls.Length == 0 && pendingCallCreations.Length == 0 && pendingCreations.Length == 0) break;
+            await AdmitSyntaxTypeContextAsync([.. pendingCalls, .. pendingCallCreations, .. pendingCreations]);
             if (bridgeMethodNames.Length == 0) continue;
             if (bridgeMethodNames.Length > maxFrontier)
                 throw new ReportInputLimitException("handler-call-target-frontier");
             foreach (var _ in bridgeMethodNames) CountSyntaxClosureWork();
+            var waveArities = pendingCalls
+                .Select(row => row.Properties.GetValueOrDefault("argumentCount"))
+                .Concat(pendingCreations.Select(row => row.Properties.GetValueOrDefault("argumentCount")))
+                .ToArray();
+            var hasCompleteWaveArities = waveArities.All(value => int.TryParse(value, out _));
+            var orderedContextTypes = inspectedContextTypes.OrderBy(type => type, StringComparer.OrdinalIgnoreCase).ToArray();
+            var simpleContextTypes = orderedContextTypes
+                .Where(type => !type.Contains('.') && !type.Contains('+'))
+                .ToArray();
             await using var command = connection.CreateCommand();
             command.CommandText = CompactFactQuery(hasExtractorVersion, hasExtractorId, $$"""
                 json_valid(properties_json) and (
@@ -530,21 +583,46 @@ public static partial class CombinedDependencyPathReporter
                         and rule_id = '{{RuleIds.VisualBasicSemanticDeclarations}}'
                         and evidence_tier = '{{EvidenceTiers.Tier1Semantic}}'
                         and cast(json_extract(properties_json, '$.methodName') as text) collate nocase
-                            in (select value from json_each($method_names)))
+                            in (select value from json_each($method_names))
+                        and ($enforce_arities = 0
+                            or cast(json_extract(properties_json, '$.parameterCount') as text)
+                                in (select value from json_each($arities))))
                     or (rule_id = '{{RuleIds.VisualBasicSyntaxDeclarations}}'
                         and fact_type = '{{FactTypes.MethodDeclared}}'
                         and coalesce(
-                            cast(json_extract(properties_json, '$.methodName') as text),
+                            nullif(cast(json_extract(properties_json, '$.methodName') as text), ''),
                             cast(json_extract(properties_json, '$.name') as text)) collate nocase
-                            in (select value from json_each($method_names)))
-                ) and coalesce(
-                    cast(json_extract(properties_json, '$.qualifiedContainingType') as text),
-                    cast(json_extract(properties_json, '$.containingType') as text)) collate nocase
-                    in (select value from json_each($context_types))
+                            in (select value from json_each($method_names))
+                        and ($enforce_arities = 0
+                            or coalesce(trim(cast(json_extract(properties_json, '$.parameterCount') as text)), '') = ''
+                            or trim(cast(json_extract(properties_json, '$.parameterCount') as text))
+                                in (select value from json_each($arities))))
+                ) and (
+                    nullif(cast(json_extract(properties_json, '$.qualifiedContainingType') as text), '') collate nocase
+                        in (select value from json_each($context_types))
+                    or nullif(cast(json_extract(properties_json, '$.containingType') as text), '') collate nocase
+                        in (select value from json_each($context_types))
+                    or exists (
+                        select 1 from json_each($simple_context_types) simple
+                        where lower(coalesce(
+                            nullif(cast(json_extract(properties_json, '$.qualifiedContainingType') as text), ''),
+                            cast(json_extract(properties_json, '$.containingType') as text), ''))
+                            like '%.' || lower(cast(simple.value as text))
+                           or lower(coalesce(
+                            nullif(cast(json_extract(properties_json, '$.qualifiedContainingType') as text), ''),
+                            cast(json_extract(properties_json, '$.containingType') as text), ''))
+                            like '%+' || lower(cast(simple.value as text))))
                 """);
             command.Parameters.AddWithValue("$method_names", JsonSerializer.Serialize(bridgeMethodNames));
-            command.Parameters.AddWithValue("$context_types", JsonSerializer.Serialize(
-                inspectedContextTypes.OrderBy(type => type, StringComparer.OrdinalIgnoreCase)));
+            command.Parameters.AddWithValue("$context_types", JsonSerializer.Serialize(orderedContextTypes));
+            command.Parameters.AddWithValue("$simple_context_types", JsonSerializer.Serialize(simpleContextTypes));
+            command.Parameters.AddWithValue("$enforce_arities", hasCompleteWaveArities ? 1 : 0);
+            command.Parameters.AddWithValue("$arities", JsonSerializer.Serialize(
+                hasCompleteWaveArities
+                    ? waveArities.Select(value => int.Parse(value!).ToString(System.Globalization.CultureInfo.InvariantCulture))
+                        .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
+                    : Array.Empty<string>()));
+            var newMethodDeclarations = new List<CombinedFactRow>();
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -556,73 +634,137 @@ public static partial class CombinedDependencyPathReporter
                 var row = ReadProjectedFact(reader, source);
                 budget.Retain(bytes);
                 rows.Add(row);
+                newMethodDeclarations.Add(row);
+            }
+            if (newMethodDeclarations.Count > 0)
+            {
+                var parameterTypeRefs = newMethodDeclarations
+                    .SelectMany(decl => SplitVisualBasicSignatureTypes(decl.Properties.GetValueOrDefault("parameterTypes")))
+                    .Where(paramType => !paramType.Equals("unavailable", StringComparison.OrdinalIgnoreCase) && !paramType.Contains('('))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Select(paramType => declWithReceiverType(paramType))
+                    .ToArray();
+                if (parameterTypeRefs.Length > 0)
+                {
+                    await AdmitSyntaxTypeContextAsync(parameterTypeRefs);
+                }
             }
 
-            // Syntax-only receiver targets need their member body facts in
-            // the bounded graph, not just declaration metadata. Discover
-            // exact type/name/arity body symbols from the retained syntax
+            // Bridged receiver targets need their member body facts in the
+            // bounded graph, not just declaration metadata. Discover exact
+            // type/name/arity body symbols from the retained bridged
             // declarations, then admit every fact owned by those symbols so
-            // downstream calls and terminals remain connected.
-            var syntaxMembers = rows
+            // downstream calls, property-only body diagnostics, and terminals
+            // remain connected without broad substring truncation.
+            var bridgedDeclarations = rows
                 .Where(row => row.FactType == FactTypes.MethodDeclared
-                    && row.RuleId == RuleIds.VisualBasicSyntaxDeclarations
-                    && int.TryParse(CombinedDependencyReporter.FirstValue(row.Properties, "parameterCount"), out _))
+                    && (row.RuleId == RuleIds.VisualBasicSyntaxDeclarations
+                        || row.RuleId == RuleIds.VisualBasicSemanticDeclarations)
+                    && bridgeMethodNames.Contains(
+                        CombinedDependencyReporter.FirstValue(row.Properties, "methodName", "name"),
+                        StringComparer.OrdinalIgnoreCase))
+                .ToArray();
+            var bridgedMembers = bridgedDeclarations
                 .Select(row => new
                 {
                     Type = VisualBasicContainingType(row),
                     Name = CombinedDependencyReporter.FirstValue(row.Properties, "methodName", "name"),
-                    Arity = int.Parse(CombinedDependencyReporter.FirstValue(row.Properties, "parameterCount")!)
+                    Arity = int.TryParse(CombinedDependencyReporter.FirstValue(row.Properties, "parameterCount"), out var parsedArity)
+                        ? (int?)parsedArity
+                        : null
                 })
                 .Where(member => !string.IsNullOrWhiteSpace(member.Type) && !string.IsNullOrWhiteSpace(member.Name))
                 .Distinct()
                 .ToArray();
-            if (syntaxMembers.Length > 0)
+            if (bridgedMembers.Length > 0)
             {
                 var bodySymbols = new SortedSet<string>(StringComparer.Ordinal);
-                var baseIdentities = rows
-                    .Where(row => row.FactType == FactTypes.MethodDeclared
-                        && (row.RuleId == RuleIds.VisualBasicSyntaxDeclarations
-                            || row.RuleId == RuleIds.VisualBasicSemanticDeclarations)
-                        && bridgeMethodNames.Contains(
-                            CombinedDependencyReporter.FirstValue(row.Properties, "methodName", "name"),
-                            StringComparer.OrdinalIgnoreCase))
-                    .Select(row => row.RuleId == RuleIds.VisualBasicSyntaxDeclarations
-                        ? row.Properties.GetValueOrDefault("memberIdentity")
-                        : row.TargetSymbol)
-                    .Where(identity => !string.IsNullOrWhiteSpace(identity))
-                    .Select(identity => identity!)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderBy(identity => identity, StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-                if (baseIdentities.Length > maxFrontier)
+                var exactIdentitySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var legacyParenGlobSet = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var decl in bridgedDeclarations)
+                {
+                    var declIdentity = decl.RuleId == RuleIds.VisualBasicSyntaxDeclarations
+                        ? CombinedDependencyReporter.FirstValue(decl.Properties, "memberIdentity")
+                        : decl.TargetSymbol;
+                    if (!string.IsNullOrWhiteSpace(declIdentity))
+                    {
+                        var trimmedIdentity = declIdentity.Trim();
+                        exactIdentitySet.Add(trimmedIdentity);
+                        if (!trimmedIdentity.StartsWith("Global::", StringComparison.OrdinalIgnoreCase))
+                        {
+                            exactIdentitySet.Add("Global::" + trimmedIdentity);
+                        }
+                    }
+
+                    var declType = VisualBasicContainingType(decl);
+                    var declSimpleType = SimpleVisualBasicTypeName(declType);
+                    var declMethodName = CombinedDependencyReporter.FirstValue(decl.Properties, "methodName", "name");
+                    if (string.IsNullOrWhiteSpace(declType) || string.IsNullOrWhiteSpace(declMethodName))
+                    {
+                        continue;
+                    }
+
+                    if (int.TryParse(CombinedDependencyReporter.FirstValue(decl.Properties, "parameterCount"), out var declArity))
+                    {
+                        foreach (var ownerCandidate in new[] { declType, declSimpleType }.Where(v => !string.IsNullOrWhiteSpace(v)))
+                        {
+                            var slashIdentity = $"{ownerCandidate}.{declMethodName}/{declArity}";
+                            exactIdentitySet.Add(slashIdentity);
+                            exactIdentitySet.Add("Global::" + slashIdentity);
+                        }
+                    }
+
+                    if (string.IsNullOrWhiteSpace(declIdentity))
+                    {
+                        foreach (var ownerCandidate in new[] { declType, declSimpleType, "global::" + declType }
+                            .Where(v => !string.IsNullOrWhiteSpace(v)))
+                        {
+                            legacyParenGlobSet.Add(EscapeSqliteGlob($"{ownerCandidate}.{declMethodName}".ToLowerInvariant()) + "(*)");
+                        }
+                    }
+                }
+
+                if (exactIdentitySet.Count > maxFrontier * 4 || legacyParenGlobSet.Count > maxFrontier * 3)
                     throw new ReportInputLimitException("handler-call-target-frontier");
-                var declaredIdentities = baseIdentities
-                    .SelectMany(identity => identity!.StartsWith("Global::", StringComparison.OrdinalIgnoreCase)
-                        ? new[] { identity }
-                        : new[] { identity, "Global::" + identity })
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
+
+                var declaredIdentities = exactIdentitySet
                     .OrderBy(identity => identity, StringComparer.OrdinalIgnoreCase)
                     .ToArray();
+                var legacyParenGlobs = legacyParenGlobSet
+                    .OrderBy(pattern => pattern, StringComparer.Ordinal)
+                    .ToArray();
+                var maxBodySymbolCandidates = Math.Min((long)budget.MaxFacts, maxFrontier);
                 await using (var bodyCommand = connection.CreateCommand())
                 {
-                    // Declaration identities are full signatures. A substring
-                    // match on a common method name can hide the real body
-                    // behind unrelated symbols before qualification is checked.
                     bodyCommand.CommandText = "select distinct source_symbol from facts "
-                        + "where source_symbol is not null and trim(source_symbol) <> '' "
-                        + "and source_symbol collate nocase in (select value from json_each($member_identities)) "
-                        + "order by source_symbol collate binary;";
+                        + "where source_symbol is not null and trim(source_symbol) <> '' and ("
+                        + "lower(trim(source_symbol)) in (select lower(cast(value as text)) from json_each($member_identities))"
+                        + (legacyParenGlobs.Length > 0
+                            ? " or exists (select 1 from json_each($legacy_globs) pat where lower(trim(source_symbol)) glob cast(pat.value as text))"
+                            : string.Empty)
+                        + ") order by source_symbol collate binary limit $candidate_limit;";
                     bodyCommand.Parameters.AddWithValue("$member_identities", JsonSerializer.Serialize(declaredIdentities));
+                    if (legacyParenGlobs.Length > 0)
+                    {
+                        bodyCommand.Parameters.AddWithValue("$legacy_globs", JsonSerializer.Serialize(legacyParenGlobs));
+                    }
+                    bodyCommand.Parameters.AddWithValue("$candidate_limit", maxBodySymbolCandidates + 1L);
+                    var scannedCandidates = 0L;
                     await using var bodyReader = await bodyCommand.ExecuteReaderAsync(cancellationToken);
                     while (await bodyReader.ReadAsync(cancellationToken))
                     {
+                        if (++scannedCandidates > maxBodySymbolCandidates)
+                        {
+                            throw new ReportInputLimitException("handler-call-target-frontier");
+                        }
                         CountSyntaxClosureWork();
                         var symbol = bodyReader.GetString(0);
                         var member = VisualBasicQualifiedMemberKey(symbol);
-                        if (member is not null && syntaxMembers.Any(candidate =>
-                            candidate.Arity == member.Value.Arity
+                        if (member is not null && bridgedMembers.Any(candidate =>
+                            (candidate.Arity is null || candidate.Arity.Value == member.Value.Arity)
                             && string.Equals(candidate.Name, member.Value.Name, StringComparison.OrdinalIgnoreCase)
-                            && VisualBasicTypeMatches(candidate.Type, member.Value.Type)))
+                            && (VisualBasicTypeMatches(candidate.Type, member.Value.Type)
+                                || VisualBasicTypeMatches(member.Value.Type, candidate.Type))))
                         {
                             bodySymbols.Add(symbol);
                             if (bodySymbols.Count > maxFrontier)
@@ -643,7 +785,7 @@ public static partial class CombinedDependencyPathReporter
                         CountSyntaxClosureWork();
                         var factType = bodyFactsReader.GetString(4);
                         var symbolOnly = bodyFactsReader.GetBoolean(15);
-                        if (symbolOnly && factType != FactTypes.MethodInvoked) continue;
+                        if (symbolOnly && !IsCompactBodyEvidenceFactType(factType)) continue;
                         budget.VisitFact();
                         var bytes = bodyFactsReader.GetInt64(17);
                         budget.CheckRow(bytes);
@@ -651,6 +793,7 @@ public static partial class CombinedDependencyPathReporter
                         if (!retainedIds.Add(row.OriginalFactId)) continue;
                         budget.Retain(bytes);
                         rows.Add(row);
+                        RecordSymbols(row);
                     }
                 }
             }
@@ -664,9 +807,19 @@ public static partial class CombinedDependencyPathReporter
             // Mirror BuildGraph's insertion order, including its handler early
             // continue and dependency-surface target exclusion.
             if (row.FactType is FactTypes.WebFormsHandlerResolved or FactTypes.WinFormsHandlerResolved) return;
-            if (!string.IsNullOrWhiteSpace(row.SourceSymbol)) symbols.Add(row.SourceSymbol);
+            if (!string.IsNullOrWhiteSpace(row.SourceSymbol))
+            {
+                symbols.Add(row.SourceSymbol);
+                if (row.FactType == FactTypes.MethodInvoked) methodInvocationSourceSymbols.Add(row.SourceSymbol);
+                if (IsCompactBodyEvidenceFactType(row.FactType)) bodyEvidenceSourceSymbols.Add(row.SourceSymbol);
+            }
             if (!IsDependencySurfaceFact(row) && !string.IsNullOrWhiteSpace(row.TargetSymbol)) symbols.Add(row.TargetSymbol);
         }
+
+        CombinedFactRow declWithReceiverType(string receiverTypeName) => new(
+            string.Empty, source.SourceIndexId, source.Label, string.Empty, string.Empty, string.Empty, string.Empty,
+            FactTypes.CallEdge, string.Empty, string.Empty, null, null, null, string.Empty, 0, 0,
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["receiverType"] = receiverTypeName });
 
         void RecordSupport(CombinedFactRow row)
         {
@@ -848,10 +1001,10 @@ public static partial class CombinedDependencyPathReporter
             }
         }
 
-        var syntaxCalls = new List<(string SourceSymbol, string FilePath, int StartLine, string RuleId, string EvidenceTier, IReadOnlyDictionary<string, string> Properties)>();
+        var syntaxCalls = new List<(string SourceSymbol, string FilePath, int StartLine, int EndLine, string RuleId, string EvidenceTier, IReadOnlyDictionary<string, string> Properties)>();
         await using (var command = connection.CreateCommand())
         {
-            command.CommandText = "select source_symbol, file_path, start_line, rule_id, evidence_tier, properties_json from facts "
+            command.CommandText = "select source_symbol, file_path, start_line, end_line, rule_id, evidence_tier, properties_json from facts "
                 + "where fact_type = 'CallEdge' and rule_id in ($syntax_rule_id, $semantic_rule_id) "
                 + "and fact_id in (select value from json_each($edge_ids)) "
                 + "and length(cast(properties_json as blob)) <= $max_row_bytes and json_valid(properties_json) "
@@ -867,9 +1020,10 @@ public static partial class CombinedDependencyPathReporter
                     reader.IsDBNull(0) ? string.Empty : reader.GetString(0),
                     reader.GetString(1),
                     reader.GetInt32(2),
-                    reader.GetString(3),
+                    reader.GetInt32(3),
                     reader.GetString(4),
-                    ParseProperties(reader.GetString(5))));
+                    reader.GetString(5),
+                    ParseProperties(reader.GetString(6))));
             }
         }
 
@@ -881,21 +1035,36 @@ public static partial class CombinedDependencyPathReporter
             .Select(call =>
             {
                 var receiver = call.Properties.GetValueOrDefault("receiverName")!;
-                var creations = syntaxCalls
-                    .Where(creation => IsSupportedVisualBasicReceiverCreation(
-                            creation.RuleId,
-                            creation.EvidenceTier,
-                            creation.Properties.GetValueOrDefault("callKind"))
-                        && SameVisualBasicContainingMember(creation.SourceSymbol, creation.Properties, call.SourceSymbol, call.Properties)
-                        && string.Equals(creation.FilePath, call.FilePath, StringComparison.OrdinalIgnoreCase)
-                        && creation.StartLine <= call.StartLine
-                        && string.Equals(creation.Properties.GetValueOrDefault("assignedTo"), receiver, StringComparison.OrdinalIgnoreCase))
-                    .ToArray();
-                return creations.Length == 1
+                var explicitlyQualifiedField = receiver.StartsWith("Me.", StringComparison.OrdinalIgnoreCase)
+                    || receiver.StartsWith("MyBase.", StringComparison.OrdinalIgnoreCase);
+                var receiverLookupName = receiver.Split('.').Last();
+                var creations = explicitlyQualifiedField
+                    ? []
+                    : syntaxCalls
+                        .Where(creation => IsSupportedVisualBasicReceiverCreation(
+                                creation.RuleId,
+                                creation.EvidenceTier,
+                                creation.Properties.GetValueOrDefault("callKind"))
+                            && SameVisualBasicContainingMember(creation.SourceSymbol, creation.Properties, call.SourceSymbol, call.Properties)
+                            && string.Equals(creation.FilePath, call.FilePath, StringComparison.OrdinalIgnoreCase)
+                            && creation.StartLine <= call.StartLine
+                            && IsVisualBasicReceiverCreationInScope(creation.Properties, call.StartLine, call.EndLine)
+                            && string.Equals(creation.Properties.GetValueOrDefault("assignedTo"), receiverLookupName, StringComparison.OrdinalIgnoreCase))
+                        .ToArray();
+                var explicitReceiverType = creations.Length == 0
+                    ? NormalizeVisualBasicTypeName(call.Properties.GetValueOrDefault("receiverType"))
+                    : string.Empty;
+                var resolvedType = creations.Length == 1
+                    ? NormalizeVisualBasicTypeName(creations[0].Properties.GetValueOrDefault("calleeContainingType")
+                        ?? creations[0].Properties.GetValueOrDefault("calleeName"))
+                    : creations.Length == 0 && !string.IsNullOrWhiteSpace(explicitReceiverType)
+                        ? explicitReceiverType
+                        : string.Empty;
+                return !string.IsNullOrWhiteSpace(resolvedType)
                     ? new
                     {
-                        TypeName = SimpleVisualBasicTypeName(creations[0].Properties.GetValueOrDefault("calleeContainingType")
-                            ?? creations[0].Properties.GetValueOrDefault("calleeName")),
+                        TypeName = resolvedType,
+                        SimpleTypeName = SimpleVisualBasicTypeName(resolvedType),
                         MethodName = call.Properties.GetValueOrDefault("calleeName")!,
                         ArgumentCount = int.Parse(call.Properties.GetValueOrDefault("argumentCount")!)
                     }
@@ -909,6 +1078,16 @@ public static partial class CombinedDependencyPathReporter
             return symbols;
         }
 
+        var requestedTypes = bridgeRequests.Select(request => request.TypeName).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var requestedSimpleTypes = bridgeRequests
+            .Where(request => !request.TypeName.Contains('.') && !request.TypeName.Contains('+'))
+            .Select(request => request.SimpleTypeName)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var requestedArities = bridgeRequests
+            .Select(request => request.ArgumentCount.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
         var declarationCandidates = new List<(string TargetSymbol, IReadOnlyDictionary<string, string> Properties)>();
         await using (var command = connection.CreateCommand())
         {
@@ -918,12 +1097,26 @@ public static partial class CombinedDependencyPathReporter
                 + "and length(cast(properties_json as blob)) <= $max_row_bytes and json_valid(properties_json) "
                 + "and cast(json_extract(properties_json, '$.methodName') as text) collate nocase "
                 + "in (select value from json_each($method_names)) "
+                + "and cast(json_extract(properties_json, '$.parameterCount') as text) "
+                + "in (select value from json_each($arities)) "
+                + "and (cast(json_extract(properties_json, '$.containingType') as text) collate nocase "
+                + "in (select value from json_each($type_names)) "
+                + "or cast(json_extract(properties_json, '$.containingType') as text) collate nocase "
+                + "in (select value from json_each($simple_type_names)) "
+                + "or exists (select 1 from json_each($simple_type_names) simple "
+                + "where lower(coalesce(cast(json_extract(properties_json, '$.containingType') as text), '')) "
+                + "like '%.' || lower(cast(simple.value as text)) "
+                + "or lower(coalesce(cast(json_extract(properties_json, '$.containingType') as text), '')) "
+                + "like '%+' || lower(cast(simple.value as text)))) "
                 + "order by target_symbol collate binary limit $candidate_limit;";
             command.Parameters.AddWithValue("$fact_type", FactTypes.MethodDeclared);
             command.Parameters.AddWithValue("$rule_id", RuleIds.VisualBasicSemanticDeclarations);
             command.Parameters.AddWithValue("$evidence_tier", EvidenceTiers.Tier1Semantic);
             command.Parameters.AddWithValue("$max_row_bytes", ReportInputBudget.MaxRowTextBytes);
             command.Parameters.AddWithValue("$method_names", JsonSerializer.Serialize(bridgeRequests.Select(request => request.MethodName).Distinct(StringComparer.OrdinalIgnoreCase)));
+            command.Parameters.AddWithValue("$arities", JsonSerializer.Serialize(requestedArities));
+            command.Parameters.AddWithValue("$type_names", JsonSerializer.Serialize(requestedTypes));
+            command.Parameters.AddWithValue("$simple_type_names", JsonSerializer.Serialize(requestedSimpleTypes));
             command.Parameters.AddWithValue("$candidate_limit", maxTargets + 1L);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -939,7 +1132,9 @@ public static partial class CombinedDependencyPathReporter
         foreach (var request in bridgeRequests)
         {
             var matches = declarationCandidates
-                .Where(candidate => string.Equals(SimpleVisualBasicTypeName(candidate.Properties.GetValueOrDefault("containingType")), request.TypeName, StringComparison.OrdinalIgnoreCase)
+                .Where(candidate => VisualBasicTypeMatches(
+                        CombinedDependencyReporter.FirstValue(candidate.Properties, "qualifiedContainingType", "containingType") ?? string.Empty,
+                        request.TypeName)
                     && string.Equals(candidate.Properties.GetValueOrDefault("methodName"), request.MethodName, StringComparison.OrdinalIgnoreCase)
                     && int.TryParse(candidate.Properties.GetValueOrDefault("parameterCount"), out var parameterCount)
                     && parameterCount == request.ArgumentCount)
@@ -975,4 +1170,24 @@ public static partial class CombinedDependencyPathReporter
         combinedParser ? CombinedDependencyReporter.ParseProperties(reader.GetString(13)) : ParseProperties(reader.GetString(13)),
         reader.IsDBNull(14) ? null : reader.GetString(14),
         reader.IsDBNull(16) ? null : reader.GetString(16));
+
+    private static bool IsCompactBodyEvidenceFactType(string factType) =>
+        factType == FactTypes.MethodInvoked || IsSourceBodyEvidenceFactType(factType);
+
+    private static string EscapeSqliteGlob(string literal)
+    {
+        var builder = new System.Text.StringBuilder(literal.Length + 8);
+        foreach (var ch in literal)
+        {
+            if (ch is '*' or '?' or '[')
+            {
+                builder.Append('[').Append(ch).Append(']');
+            }
+            else
+            {
+                builder.Append(ch);
+            }
+        }
+        return builder.ToString();
+    }
 }

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$PacketPath = '',
     [string]$OutputRoot = '',
@@ -451,8 +451,16 @@ try {
         }
         $gaps = @(Values $packet.gaps | Where-Object {
             $scopeId = Property-Value $_ 'scopeId'
+            $gapMeta = Property-Value $_ 'safeMetadata'
+            $gapChainIds = if ($null -ne $gapMeta) { [string](Property-Value $gapMeta 'chainIds') } else { '' }
             ($null -ne $scopeId -and $pageIdentity.Contains([string]$scopeId)) -or
-            (@(Values (Property-Value $_ 'supportingFactIds') | Where-Object { $pageIdentity.Contains([string]$_) }).Count -gt 0)
+            ($gapChainIds -and @($gapChainIds -split ';' | Where-Object { $_ -and $pageIdentity.Contains([string]$_) }).Count -gt 0) -or
+            (@(Values (Property-Value $_ 'supportingFactIds') | Where-Object {
+                $idText = [string]$_
+                if ($pageIdentity.Contains($idText)) { return $true }
+                $colon = $idText.IndexOf(':')
+                return $colon -ge 0 -and $pageIdentity.Contains($idText.Substring($colon + 1))
+            }).Count -gt 0)
         } | Sort-Object filePath, startLine, classification, gapId)
         $gapCategories = @($gaps | Group-Object {
             $classification = [string](Property-Value $_ 'classification')

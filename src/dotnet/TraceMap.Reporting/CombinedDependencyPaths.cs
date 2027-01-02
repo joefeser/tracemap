@@ -400,7 +400,7 @@ public static partial class CombinedDependencyPathReporter
     private const int MaxTraversalDiagnosticShapes = 32;
     private const string Version = "1.0";
     private const string Algorithm = "bounded-bfs";
-    private const string AlgorithmVersion = "1.10";
+    private const string AlgorithmVersion = "1.11";
     private const int MarkdownPathLimit = 100;
     private const int MarkdownInventoryLimit = 200;
     private const string EndpointMatchRuleId = "combined.paths.endpoint-match.v1";
@@ -968,6 +968,10 @@ public static partial class CombinedDependencyPathReporter
                 .OrderBy(value => value, StringComparer.Ordinal)
                 .ToArray(),
             ReachableTerminalNodeIds = rows.SelectMany(row => row.ReachableTerminalNodeIds)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(value => value, StringComparer.Ordinal)
+                .ToArray(),
+            ReachedNodeIds = rows.SelectMany(row => row.ReachedNodeIds)
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(value => value, StringComparer.Ordinal)
                 .ToArray()
@@ -2827,7 +2831,7 @@ public static partial class CombinedDependencyPathReporter
                 && fact.EvidenceTier == EvidenceTiers.Tier3SyntaxOrTextual
                 && !string.IsNullOrWhiteSpace(CombinedDependencyReporter.FirstValue(fact.Properties, "name", "qualifiedName")))
             .ToArray();
-        var receiverBodyFacts = FactsOfTypes(facts, FactTypes.CallEdge, FactTypes.MethodInvoked, FactTypes.ObjectCreated)
+        var receiverBodyFacts = FactsOfTypes(facts, FactTypes.CallEdge, FactTypes.MethodInvoked, FactTypes.ObjectCreated, FactTypes.PropertyAccessed)
             .Where(fact => IsVisualBasicReceiverBodyFact(fact)
                 && VisualBasicQualifiedMemberKey(fact.SourceSymbol) is not null)
             .Select(fact => new { Fact = fact, Member = VisualBasicQualifiedMemberKey(fact.SourceSymbol)!.Value })
@@ -2872,7 +2876,8 @@ public static partial class CombinedDependencyPathReporter
                     "The syntax-only VB invocation did not retain a usable argument count, so no type/name/arity bridge was attempted.",
                     "argument-count-unavailable",
                     0,
-                    [call.CombinedFactId]);
+                    [call.CombinedFactId],
+                    bridgeSource.NodeId);
                 continue;
             }
 
@@ -2888,6 +2893,7 @@ public static partial class CombinedDependencyPathReporter
                     && string.Equals(creation.FilePath, call.FilePath, StringComparison.OrdinalIgnoreCase)
                     && SameVisualBasicContainingMember(creation.SourceSymbol, creation.Properties, call.SourceSymbol, call.Properties)
                     && creation.StartLine <= call.StartLine
+                    && IsVisualBasicReceiverCreationInScope(creation.Properties, call.StartLine, call.EndLine)
                     && string.Equals(CombinedDependencyReporter.FirstValue(creation.Properties, "assignedTo"), receiverLookupName, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(creation => creation.StartLine)
                 .ThenBy(creation => creation.CombinedFactId, StringComparer.Ordinal)
@@ -2919,7 +2925,8 @@ public static partial class CombinedDependencyPathReporter
                     "No retained syntax or semantic VB object creation, explicit caller parameter/local/field receiver type, exact qualified VB type, or uniquely declared typed field on the caller type or its retained base-type chain associates the invocation receiver with a type.",
                     "receiver-provenance-unavailable",
                     0,
-                    [call.CombinedFactId]);
+                    [call.CombinedFactId],
+                    bridgeSource.NodeId);
                 continue;
             }
 
@@ -2935,7 +2942,8 @@ public static partial class CombinedDependencyPathReporter
                     receiverCreations.Select(fact => fact.CombinedFactId)
                         .Concat(qualifiedTypeReceivers.SelectMany(candidate => candidate.Evidence.Select(fact => fact.CombinedFactId)))
                         .Concat(declaredFieldReceivers.SelectMany(candidate => candidate.Evidence.Select(fact => fact.CombinedFactId)))
-                        .Append(call.CombinedFactId));
+                        .Append(call.CombinedFactId),
+                    bridgeSource.NodeId);
                 continue;
             }
 
@@ -2978,7 +2986,8 @@ public static partial class CombinedDependencyPathReporter
                     "semantic-type-identity-ambiguous",
                     semanticCandidates.Length,
                     semanticCandidates.Select(fact => fact.CombinedFactId)
-                        .Concat(receiverEvidence.Evidence.Select(fact => fact.CombinedFactId)).Append(call.CombinedFactId));
+                        .Concat(receiverEvidence.Evidence.Select(fact => fact.CombinedFactId)).Append(call.CombinedFactId),
+                    bridgeSource.NodeId);
                 continue;
             }
             if (semanticTargets.Length > 1)
@@ -2991,7 +3000,8 @@ public static partial class CombinedDependencyPathReporter
                     "semantic-target-ambiguous",
                     semanticTargets.Length,
                     semanticTargets.Select(fact => fact.CombinedFactId)
-                        .Concat(receiverEvidence.Evidence.Select(fact => fact.CombinedFactId)).Append(call.CombinedFactId));
+                        .Concat(receiverEvidence.Evidence.Select(fact => fact.CombinedFactId)).Append(call.CombinedFactId),
+                    bridgeSource.NodeId);
                 continue;
             }
 
@@ -3046,7 +3056,8 @@ public static partial class CombinedDependencyPathReporter
                         "syntax-signature-ambiguous",
                         signatureIdentities.Length,
                         signatureCandidates.Select(candidate => candidate.CombinedFactId)
-                            .Concat(receiverEvidence.Evidence.Select(fact => fact.CombinedFactId)).Append(call.CombinedFactId));
+                            .Concat(receiverEvidence.Evidence.Select(fact => fact.CombinedFactId)).Append(call.CombinedFactId),
+                        bridgeSource.NodeId);
                     continue;
                 }
                 var syntaxTargets = signatureCandidates
@@ -3081,7 +3092,8 @@ public static partial class CombinedDependencyPathReporter
                         "syntax-type-identity-ambiguous",
                         syntaxIdentityCandidates.Length,
                         syntaxIdentityCandidates.Select(fact => fact.CombinedFactId)
-                            .Concat(receiverEvidence.Evidence.Select(fact => fact.CombinedFactId)).Append(call.CombinedFactId));
+                            .Concat(receiverEvidence.Evidence.Select(fact => fact.CombinedFactId)).Append(call.CombinedFactId),
+                        bridgeSource.NodeId);
                     continue;
                 }
                 var syntaxDestinations = syntaxTargets
@@ -3109,13 +3121,14 @@ public static partial class CombinedDependencyPathReporter
                             : "ProjectlessVisualBasicReceiverTargetAmbiguous",
                         syntaxDestinations.Length == 0
                             ? noSignatureMatch
-                                ? "The receiver type, method name, and arity matched retained syntax declarations, but the explicit argument types matched none of their parameter signatures or statically proven base types."
+                                ? "The receiver type, method name, and arity matched retained syntax declarations, but the explicit argument types matched none of their parameter signatures or statically proven base/interface types."
                                 : "A syntax-only invocation receiver has one retained local object creation or declared field, but neither a unique semantic declaration nor a unique syntax declaration with exact arity-bearing body evidence matched its type and method."
                             : "A syntax-only invocation receiver matched multiple distinct syntax method destinations with exact arity-bearing body evidence; TraceMap did not choose a target.",
                         syntaxDestinations.Length == 0 ? unavailableReason : "syntax-target-ambiguous",
                         noSignatureMatch ? syntaxCandidates.Length : syntaxDestinations.Length,
                         syntaxTargets.Select(candidate => candidate.Declaration.CombinedFactId)
-                            .Concat(receiverEvidence.Evidence.Select(fact => fact.CombinedFactId)).Append(call.CombinedFactId));
+                            .Concat(receiverEvidence.Evidence.Select(fact => fact.CombinedFactId)).Append(call.CombinedFactId),
+                        bridgeSource.NodeId);
                     continue;
                 }
 
@@ -3175,10 +3188,10 @@ public static partial class CombinedDependencyPathReporter
             .Where(fact => fact.RuleId == RuleIds.VisualBasicSyntaxDeclarations
                 && fact.EvidenceTier == EvidenceTiers.Tier3SyntaxOrTextual)
             .ToArray();
-        var bodyFacts = FactsOfTypes(facts, FactTypes.CallEdge, FactTypes.MethodInvoked, FactTypes.ObjectCreated)
+        var bodyFacts = FactsOfTypes(facts, FactTypes.CallEdge, FactTypes.MethodInvoked, FactTypes.ObjectCreated, FactTypes.PropertyAccessed)
             .Where(fact => IsVisualBasicReceiverBodyFact(fact)
                 && !string.IsNullOrWhiteSpace(fact.SourceSymbol))
-            .GroupBy(fact => fact.SourceSymbol!.Trim(), StringComparer.OrdinalIgnoreCase)
+            .GroupBy(fact => $"{fact.SourceIndexId}\0{NormalizeVisualBasicMemberSymbol(fact.SourceSymbol)}", StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.OrderBy(fact => fact.CombinedFactId, StringComparer.Ordinal).ToArray(), StringComparer.OrdinalIgnoreCase);
 
         foreach (var call in FactsOfTypes(facts, FactTypes.CallEdge)
@@ -3207,19 +3220,37 @@ public static partial class CombinedDependencyPathReporter
 
             var signatureCandidates = FilterVisualBasicExplicitArgumentTypes(call, candidates, typeDeclarations);
             var destinations = signatureCandidates
-                .Select(declaration => new
+                .Select(declaration =>
                 {
-                    Declaration = declaration,
-                    Identity = CombinedDependencyReporter.FirstValue(declaration.Properties, "memberIdentity")!,
-                    BodyFacts = bodyFacts.GetValueOrDefault(
-                        CombinedDependencyReporter.FirstValue(declaration.Properties, "memberIdentity")!, [])
+                    var identity = CombinedDependencyReporter.FirstValue(declaration.Properties, "memberIdentity")!;
+                    var matchingBodies = bodyFacts.GetValueOrDefault(
+                        $"{declaration.SourceIndexId}\0{NormalizeVisualBasicMemberSymbol(identity)}", []);
+                    var bodySymbols = matchingBodies
+                        .Select(fact => fact.SourceSymbol!.Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    var targetSymbol = graph.Nodes.ContainsKey(SymbolNodeId(declaration.SourceIndexId, identity))
+                        ? identity
+                        : bodySymbols.Length == 1 && graph.Nodes.ContainsKey(SymbolNodeId(declaration.SourceIndexId, bodySymbols[0]))
+                            ? bodySymbols[0]
+                            : null;
+                    return new
+                    {
+                        Declaration = declaration,
+                        Identity = identity,
+                        TargetSymbol = targetSymbol,
+                        BodyFacts = matchingBodies
+                    };
                 })
-                .Where(candidate => candidate.BodyFacts.Length > 0
-                    && graph.Nodes.ContainsKey(SymbolNodeId(candidate.Declaration.SourceIndexId, candidate.Identity)))
-                .GroupBy(candidate => candidate.Identity, StringComparer.OrdinalIgnoreCase)
+                .Where(candidate => candidate.BodyFacts.Length > 0 && candidate.TargetSymbol is not null)
+                .GroupBy(candidate => $"{candidate.Declaration.SourceIndexId}\0{NormalizeVisualBasicMemberSymbol(candidate.Identity)}", StringComparer.OrdinalIgnoreCase)
                 .Select(group => group.First())
                 .OrderBy(candidate => candidate.Identity, StringComparer.Ordinal)
+                .ThenBy(candidate => candidate.Declaration.CombinedFactId, StringComparer.Ordinal)
                 .ToArray();
+            var callerNodeId = graph.Nodes.TryGetValue(SymbolNodeId(call.SourceIndexId, call.SourceSymbol!), out var existingCallerNode)
+                ? existingCallerNode.NodeId
+                : ToHandlerCallProjectionNode(call).NodeId;
             if (destinations.Length != 1)
             {
                 AddProjectlessVisualBasicReceiverBridgeGap(
@@ -3233,13 +3264,14 @@ public static partial class CombinedDependencyPathReporter
                         : "An unqualified syntax-only VB call matched multiple typed declarations with retained body evidence on its exact containing type; TraceMap did not choose a target.",
                     destinations.Length == 0 ? "implicit-target-unavailable" : "implicit-target-ambiguous",
                     destinations.Length == 0 ? candidates.Length : destinations.Length,
-                    candidates.Select(candidate => candidate.CombinedFactId).Append(call.CombinedFactId));
+                    candidates.Select(candidate => candidate.CombinedFactId).Append(call.CombinedFactId),
+                    callerNodeId);
                 continue;
             }
 
             if (!graph.Nodes.TryGetValue(SymbolNodeId(call.SourceIndexId, call.SourceSymbol!), out var sourceNode)) continue;
             var destination = destinations[0];
-            var targetNode = graph.Nodes[SymbolNodeId(destination.Declaration.SourceIndexId, destination.Identity)];
+            var targetNode = graph.Nodes[SymbolNodeId(destination.Declaration.SourceIndexId, destination.TargetSymbol!)];
             graph.AddEdge(new GraphEdge(
                 $"projectless-vb-implicit-receiver-bridge:{call.CombinedFactId}:{destination.Declaration.CombinedFactId}",
                 "projectless-vb-receiver-bridge",
@@ -3279,10 +3311,10 @@ public static partial class CombinedDependencyPathReporter
                 + CombinedDependencyReporter.FirstValue(fact.Properties, "parameterCount"), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
 
-        var bodyFacts = FactsOfTypes(facts, FactTypes.CallEdge, FactTypes.MethodInvoked, FactTypes.ObjectCreated)
+        var bodyFacts = FactsOfTypes(facts, FactTypes.CallEdge, FactTypes.MethodInvoked, FactTypes.ObjectCreated, FactTypes.PropertyAccessed)
             .Where(fact => IsVisualBasicReceiverBodyFact(fact)
                 && !string.IsNullOrWhiteSpace(fact.SourceSymbol))
-            .GroupBy(fact => $"{fact.SourceIndexId}\0{fact.SourceSymbol}", StringComparer.OrdinalIgnoreCase)
+            .GroupBy(fact => $"{fact.SourceIndexId}\0{NormalizeVisualBasicMemberSymbol(fact.SourceSymbol)}", StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key,
                 group => group.OrderBy(fact => fact.CombinedFactId, StringComparer.Ordinal).ToArray(),
                 StringComparer.OrdinalIgnoreCase);
@@ -3364,7 +3396,7 @@ public static partial class CombinedDependencyPathReporter
 
             var target = matching[0];
             var memberIdentity = CombinedDependencyReporter.FirstValue(target.Properties, "memberIdentity")!;
-            var exactBody = bodyFacts.GetValueOrDefault($"{target.SourceIndexId}\0{memberIdentity}", []);
+            var exactBody = bodyFacts.GetValueOrDefault($"{target.SourceIndexId}\0{NormalizeVisualBasicMemberSymbol(memberIdentity)}", []);
             if (exactBody.Length == 0
                 || !graph.Nodes.TryGetValue(SymbolNodeId(target.SourceIndexId, memberIdentity), out var targetNode))
             {
@@ -3436,9 +3468,38 @@ public static partial class CombinedDependencyPathReporter
         || fact.FactType == FactTypes.MethodInvoked
             && fact.RuleId == RuleIds.VisualBasicSemanticMethodInvocation
             && fact.EvidenceTier == EvidenceTiers.Tier1Semantic
+        || fact.FactType == FactTypes.PropertyAccessed
+            && fact.RuleId == RuleIds.VisualBasicSemanticPropertyAccess
+            && fact.EvidenceTier == EvidenceTiers.Tier1Semantic
         || fact.FactType == FactTypes.ObjectCreated
             && (fact.RuleId == RuleIds.VisualBasicSyntaxObjectCreation
                 || fact.RuleId == RuleIds.VisualBasicSemanticObjectCreation && fact.EvidenceTier == EvidenceTiers.Tier1Semantic);
+
+    private static string NormalizeVisualBasicMemberSymbol(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        var trimmed = value.Trim();
+        if (trimmed.StartsWith("Global::", StringComparison.OrdinalIgnoreCase)) return trimmed[8..];
+        return trimmed.StartsWith("Global.", StringComparison.OrdinalIgnoreCase) ? trimmed[7..] : trimmed;
+    }
+
+    private static bool IsVisualBasicReceiverCreationInScope(
+        IReadOnlyDictionary<string, string> properties,
+        int callStartLine,
+        int callEndLine)
+    {
+        var startText = CombinedDependencyReporter.FirstValue(properties, "lexicalScopeStartLine");
+        var endText = CombinedDependencyReporter.FirstValue(properties, "lexicalScopeEndLine");
+        if (startText is null && endText is null)
+        {
+            return true;
+        }
+
+        return int.TryParse(startText, out var scopeStartLine)
+            && int.TryParse(endText, out var scopeEndLine)
+            && scopeStartLine <= callStartLine
+            && scopeEndLine >= callEndLine;
+    }
 
     private static bool SameVisualBasicContainingMember(
         string? leftSymbol,
@@ -3527,6 +3588,14 @@ public static partial class CombinedDependencyPathReporter
             .ToArray();
     }
 
+    private sealed record VisualBasicTypeDeclarationGroup(
+        string SourceIndexId,
+        string QualifiedName,
+        IReadOnlyList<CombinedFactRow> Declarations)
+    {
+        public CombinedFactRow Representative => Declarations[0];
+    }
+
     private static VisualBasicReceiverProvenance[] FindVisualBasicDeclaredFieldReceivers(
         CombinedFactRow call,
         string receiverName,
@@ -3541,47 +3610,53 @@ public static partial class CombinedDependencyPathReporter
             return [];
         }
 
-        var roots = typeDeclarations
+        var rootGroups = GroupVisualBasicTypeDeclarations(typeDeclarations
             .Where(declaration => declaration.SourceIndexId == call.SourceIndexId
-                && VisualBasicTypeMatches(VisualBasicTypeDeclarationName(declaration), caller.Value.Type))
-            .OrderBy(declaration => declaration.CombinedFactId, StringComparer.Ordinal)
-            .ToArray();
-        if (roots.Length != 1)
+                && VisualBasicTypeMatches(VisualBasicTypeDeclarationName(declaration), caller.Value.Type)));
+        if (rootGroups.Length != 1)
         {
             return [];
         }
 
         var results = new List<VisualBasicReceiverProvenance>();
-        var queue = new Queue<(CombinedFactRow Declaration, CombinedFactRow[] Path)>();
-        queue.Enqueue((roots[0], [roots[0]]));
+        var queue = new Queue<(VisualBasicTypeDeclarationGroup Group, CombinedFactRow[] Path)>();
+        queue.Enqueue((rootGroups[0], [rootGroups[0].Representative]));
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         while (queue.Count > 0 && visited.Count < 16)
         {
-            var (declaration, path) = queue.Dequeue();
-            var ownerName = VisualBasicTypeDeclarationName(declaration);
-            if (!visited.Add($"{declaration.SourceIndexId}\0{ownerName}"))
+            var (group, path) = queue.Dequeue();
+            if (!visited.Add($"{group.SourceIndexId}\0{group.QualifiedName}"))
             {
                 continue;
             }
 
             if (!startAtBaseType || path.Length > 1)
             {
-                AddFieldCandidates(ownerName, path);
+                AddDirectFieldCandidates(group.QualifiedName, group.SourceIndexId, path);
             }
-            foreach (var baseName in SplitVisualBasicBaseTypes(
-                CombinedDependencyReporter.FirstValue(declaration.Properties, "baseTypes")))
+            foreach (var declaration in group.Declarations)
             {
-                // The derived declaration itself proves the immediate base
-                // relationship. This still permits a field match when the base
-                // type's own declaration was retained in another source index.
-                AddFieldCandidates(baseName, path);
-                var baseDeclarations = typeDeclarations
-                    .Where(candidate => VisualBasicTypeMatches(VisualBasicTypeDeclarationName(candidate), baseName))
-                    .OrderBy(candidate => candidate.CombinedFactId, StringComparer.Ordinal)
-                    .ToArray();
-                if (baseDeclarations.Length == 1)
+                var stepPath = ReferenceEquals(declaration, path[^1]) ? path : path[..^1].Append(declaration).ToArray();
+                foreach (var baseName in SplitVisualBasicBaseTypes(
+                    CombinedDependencyReporter.FirstValue(declaration.Properties, "baseTypes")))
                 {
-                    queue.Enqueue((baseDeclarations[0], path.Append(baseDeclarations[0]).ToArray()));
+                    var baseGroups = UniqueVisualBasicTypeDeclarationsScoped(baseName, group.Declarations, typeDeclarations);
+                    if (baseGroups.Length > 1)
+                    {
+                        continue;
+                    }
+
+                    if (baseGroups.Length == 1)
+                    {
+                        queue.Enqueue((baseGroups[0], stepPath.Append(baseGroups[0].Representative).ToArray()));
+                    }
+                    else
+                    {
+                        // The derived declaration itself proves the immediate base
+                        // relationship when the base type's TypeDeclared fact was not
+                        // retained, provided the base reference matches unambiguously.
+                        AddScopedFieldCandidates(baseName, group.Declarations, stepPath);
+                    }
                 }
             }
         }
@@ -3595,11 +3670,37 @@ public static partial class CombinedDependencyPathReporter
             .OrderBy(candidate => candidate.Evidence[^1].CombinedFactId, StringComparer.Ordinal)
             .ToArray();
 
-        void AddFieldCandidates(string ownerName, IReadOnlyList<CombinedFactRow> path)
+        void AddDirectFieldCandidates(string ownerName, string ownerSourceIndexId, IReadOnlyList<CombinedFactRow> path)
         {
             foreach (var field in fieldDeclarations.Where(field =>
-                VisualBasicTypeMatches(VisualBasicContainingType(field), ownerName)
+                field.SourceIndexId == ownerSourceIndexId
+                && VisualBasicTypeMatches(VisualBasicContainingType(field), ownerName)
                 && string.Equals(CombinedDependencyReporter.FirstValue(field.Properties, "fieldName"), receiverName, StringComparison.OrdinalIgnoreCase)))
+            {
+                var fieldType = NormalizeVisualBasicTypeName(CombinedDependencyReporter.FirstValue(field.Properties, "fieldType", "declaredType"));
+                if (!string.IsNullOrWhiteSpace(fieldType))
+                {
+                    results.Add(new VisualBasicReceiverProvenance(fieldType, path.Append(field).ToArray()));
+                }
+            }
+        }
+
+        void AddScopedFieldCandidates(string referencedOwnerName, IReadOnlyList<CombinedFactRow> referencingDeclarations, IReadOnlyList<CombinedFactRow> path)
+        {
+            var matchingFields = fieldDeclarations
+                .Where(field => VisualBasicScopedTypeMatches(VisualBasicContainingType(field), referencedOwnerName, referencingDeclarations)
+                    && string.Equals(CombinedDependencyReporter.FirstValue(field.Properties, "fieldName"), receiverName, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            var distinctOwners = matchingFields
+                .Select(field => $"{field.SourceIndexId}\0{VisualBasicContainingType(field)}")
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (distinctOwners.Length != 1)
+            {
+                return;
+            }
+
+            foreach (var field in matchingFields)
             {
                 var fieldType = NormalizeVisualBasicTypeName(CombinedDependencyReporter.FirstValue(field.Properties, "fieldType", "declaredType"));
                 if (!string.IsNullOrWhiteSpace(fieldType))
@@ -3614,7 +3715,7 @@ public static partial class CombinedDependencyPathReporter
         string.IsNullOrWhiteSpace(value)
             ? []
             : value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(SimpleVisualBasicTypeName)
+                .Select(NormalizeVisualBasicTypeName)
                 .Where(type => !string.IsNullOrWhiteSpace(type))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
@@ -3665,7 +3766,8 @@ public static partial class CombinedDependencyPathReporter
         string message,
         string reason,
         int candidateCount,
-        IEnumerable<string> supportingFactIds)
+        IEnumerable<string> supportingFactIds,
+        string? nodeId = null)
     {
         graph.Gaps.Add(new CombinedPathGap(
             $"gap:projectless-vb-receiver-bridge:{call.CombinedFactId}:{reason}",
@@ -3674,7 +3776,7 @@ public static partial class CombinedDependencyPathReporter
             message,
             call.SourceIndexId,
             call.SourceLabel,
-            ToHandlerCallProjectionNode(call).NodeId,
+            nodeId ?? ToHandlerCallProjectionNode(call).NodeId,
             call.CombinedFactId,
             ProjectlessVisualBasicReceiverBridgeRuleId,
             EvidenceTiers.Tier4Unknown,
@@ -3836,7 +3938,6 @@ public static partial class CombinedDependencyPathReporter
             .Where(signature => argumentTypes.Select((type, index) => (type, index)).All(item =>
                 item.type.Equals("unavailable", StringComparison.OrdinalIgnoreCase)
                 || VisualBasicArgumentTypeMatchesParameter(
-                    call.SourceIndexId,
                     item.type,
                     signature.Types[item.index],
                     typeDeclarations)))
@@ -3845,54 +3946,206 @@ public static partial class CombinedDependencyPathReporter
     }
 
     private static bool VisualBasicArgumentTypeMatchesParameter(
-        string sourceIndexId,
         string argumentType,
         string parameterType,
         IReadOnlyList<CombinedFactRow> typeDeclarations)
     {
-        if (string.Equals(argumentType, parameterType, StringComparison.OrdinalIgnoreCase)) return true;
-        if (argumentType.EndsWith("()", StringComparison.Ordinal)
-            || parameterType.EndsWith("()", StringComparison.Ordinal)) return false;
+        var arg = NormalizeVisualBasicSignatureType(argumentType);
+        var param = NormalizeVisualBasicSignatureType(parameterType);
+        if (arg.Length == 0 || param.Length == 0) return false;
 
-        var roots = UniqueVisualBasicTypeDeclarations(argumentType, sourceIndexId, typeDeclarations);
+        if (arg.EndsWith("()", StringComparison.Ordinal) || param.EndsWith("()", StringComparison.Ordinal))
+        {
+            if (!string.Equals(arg, param, StringComparison.OrdinalIgnoreCase)) return false;
+            var elementType = arg[..^2].Trim();
+            return elementType.Length > 0
+                && !elementType.Contains('(')
+                && UniqueVisualBasicTypeDeclarations(elementType, typeDeclarations).Length <= 1;
+        }
+
+        if (arg.Contains('(') || param.Contains('('))
+        {
+            return string.Equals(arg, param, StringComparison.OrdinalIgnoreCase);
+        }
+
+        var paramGroups = UniqueVisualBasicTypeDeclarations(param, typeDeclarations);
+        if (paramGroups.Length > 1)
+        {
+            return false;
+        }
+
+        if (string.Equals(arg, param, StringComparison.OrdinalIgnoreCase))
+        {
+            var argGroups = UniqueVisualBasicTypeDeclarations(arg, typeDeclarations);
+            if (argGroups.Length == 0 && paramGroups.Length == 0) return true;
+            return argGroups.Length == 1
+                && paramGroups.Length == 1
+                && SameVisualBasicTypeIdentity(argGroups[0], paramGroups[0]);
+        }
+
+        var roots = UniqueVisualBasicTypeDeclarations(arg, typeDeclarations);
         if (roots.Length != 1) return false;
 
-        var queue = new Queue<CombinedFactRow>();
+        if (VisualBasicDeclarationMatchesParameter(roots[0], param, paramGroups))
+        {
+            return true;
+        }
+
+        var queue = new Queue<VisualBasicTypeDeclarationGroup>();
         queue.Enqueue(roots[0]);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         while (queue.Count > 0 && visited.Count < 16)
         {
-            var declaration = queue.Dequeue();
-            var declarationName = VisualBasicTypeDeclarationName(declaration);
-            if (!visited.Add($"{declaration.SourceIndexId}\0{declarationName}")) continue;
-            foreach (var baseType in SplitVisualBasicBaseTypes(
-                CombinedDependencyReporter.FirstValue(declaration.Properties, "baseTypes")))
+            var current = queue.Dequeue();
+            if (!visited.Add($"{current.SourceIndexId}\0{current.QualifiedName}")) continue;
+
+            var supertypes = current.Declarations
+                .SelectMany(declaration => SplitVisualBasicBaseTypes(
+                        CombinedDependencyReporter.FirstValue(declaration.Properties, "baseTypes"))
+                    .Concat(SplitVisualBasicBaseTypes(
+                        CombinedDependencyReporter.FirstValue(declaration.Properties, "implementedInterfaces"))))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            foreach (var supertype in supertypes)
             {
-                if (VisualBasicTypeMatches(baseType, parameterType)) return true;
-                var next = UniqueVisualBasicTypeDeclarations(baseType, declaration.SourceIndexId, typeDeclarations);
-                if (next.Length == 1) queue.Enqueue(next[0]);
+                var next = UniqueVisualBasicTypeDeclarationsScoped(supertype, current.Declarations, typeDeclarations);
+                if (next.Length > 1)
+                {
+                    continue;
+                }
+
+                if (next.Length == 1)
+                {
+                    if (VisualBasicDeclarationMatchesParameter(next[0], param, paramGroups))
+                    {
+                        return true;
+                    }
+                    queue.Enqueue(next[0]);
+                }
+                else if (paramGroups.Length == 0 && VisualBasicTypeMatches(supertype, param))
+                {
+                    return true;
+                }
             }
         }
 
         return false;
     }
 
-    private static CombinedFactRow[] UniqueVisualBasicTypeDeclarations(
-        string typeName,
-        string preferredSourceIndexId,
-        IReadOnlyList<CombinedFactRow> typeDeclarations)
+    private static bool VisualBasicDeclarationMatchesParameter(
+        VisualBasicTypeDeclarationGroup candidate,
+        string parameterType,
+        IReadOnlyList<VisualBasicTypeDeclarationGroup> parameterDeclarations)
     {
-        var matches = typeDeclarations
-            .Where(declaration => VisualBasicTypeMatches(VisualBasicTypeDeclarationName(declaration), typeName))
+        if (!VisualBasicTypeMatches(candidate.QualifiedName, parameterType))
+        {
+            return false;
+        }
+
+        return parameterDeclarations.Count == 0
+            || (parameterDeclarations.Count == 1
+                && SameVisualBasicTypeIdentity(candidate, parameterDeclarations[0]));
+    }
+
+    private static bool SameVisualBasicTypeIdentity(
+        VisualBasicTypeDeclarationGroup left,
+        VisualBasicTypeDeclarationGroup right) =>
+        string.Equals(left.SourceIndexId, right.SourceIndexId, StringComparison.Ordinal)
+        && string.Equals(left.QualifiedName, right.QualifiedName, StringComparison.OrdinalIgnoreCase);
+
+    private static VisualBasicTypeDeclarationGroup[] GroupVisualBasicTypeDeclarations(
+        IEnumerable<CombinedFactRow> declarations) =>
+        declarations
             .OrderBy(declaration => declaration.CombinedFactId, StringComparer.Ordinal)
-            .ToArray();
-        var local = matches.Where(declaration => declaration.SourceIndexId == preferredSourceIndexId).ToArray();
-        if (local.Length > 0) matches = local;
-        return matches
             .GroupBy(declaration => $"{declaration.SourceIndexId}\0{VisualBasicTypeDeclarationName(declaration)}", StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.First())
+            .Select(group =>
+            {
+                var items = group.ToArray();
+                return new VisualBasicTypeDeclarationGroup(
+                    items[0].SourceIndexId,
+                    VisualBasicTypeDeclarationName(items[0]),
+                    items);
+            })
             .Take(2)
             .ToArray();
+
+    private static VisualBasicTypeDeclarationGroup[] UniqueVisualBasicTypeDeclarations(
+        string typeName,
+        IReadOnlyList<CombinedFactRow> typeDeclarations) =>
+        GroupVisualBasicTypeDeclarations(typeDeclarations
+            .Where(declaration => VisualBasicTypeMatches(VisualBasicTypeDeclarationName(declaration), typeName)));
+
+    private static VisualBasicTypeDeclarationGroup[] UniqueVisualBasicTypeDeclarationsScoped(
+        string referencedTypeName,
+        IReadOnlyList<CombinedFactRow> referencingDeclarations,
+        IReadOnlyList<CombinedFactRow> typeDeclarations) =>
+        GroupVisualBasicTypeDeclarations(typeDeclarations
+            .Where(declaration => VisualBasicScopedTypeMatches(
+                VisualBasicTypeDeclarationName(declaration),
+                referencedTypeName,
+                referencingDeclarations)));
+
+    private static bool VisualBasicScopedTypeMatches(
+        string declaredType,
+        string referencedType,
+        IReadOnlyList<CombinedFactRow> referencingDeclarations)
+    {
+        if (VisualBasicTypeMatches(declaredType, referencedType))
+        {
+            return true;
+        }
+
+        var declared = NormalizeVisualBasicTypeName(declaredType);
+        var referenced = NormalizeVisualBasicTypeName(referencedType);
+        if (declared.Length == 0 || referenced.Length == 0 || (!referenced.Contains('.') && !referenced.Contains('+')))
+        {
+            return false;
+        }
+
+        foreach (var prefix in CollectVisualBasicQualificationPrefixes(referencingDeclarations))
+        {
+            if (string.Equals(declared, $"{prefix}.{referenced}", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static IEnumerable<string> CollectVisualBasicQualificationPrefixes(
+        IReadOnlyList<CombinedFactRow> declarations)
+    {
+        var prefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var declaration in declarations)
+        {
+            var lexicalNamespace = NormalizeVisualBasicTypeName(
+                CombinedDependencyReporter.FirstValue(declaration.Properties, "namespace", "lexicalNamespace"));
+            if (lexicalNamespace.Length > 0)
+            {
+                var segments = lexicalNamespace.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                for (var length = 1; length <= segments.Length; length++)
+                {
+                    prefixes.Add(string.Join(".", segments.Take(length)));
+                }
+            }
+
+            foreach (var key in new[] { "importedNamespaces", "configuredImportedNamespaces", "effectiveImportedNamespaces" })
+            {
+                var raw = CombinedDependencyReporter.FirstValue(declaration.Properties, key);
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                foreach (var imported in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var normalized = NormalizeVisualBasicTypeName(imported);
+                    if (normalized.Length > 0)
+                    {
+                        prefixes.Add(normalized);
+                    }
+                }
+            }
+        }
+
+        return prefixes;
     }
 
     private static string[] SplitVisualBasicSignatureTypes(string? value) =>
@@ -4755,7 +5008,8 @@ public static partial class CombinedDependencyPathReporter
                     TerminalReachabilityLimitReasons = item.Value.TerminalReachabilityLimitReasons.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
                     PathEnumerationTruncated = item.Value.PathEnumerationTruncated,
                     PathEnumerationTruncationReasons = item.Value.PathEnumerationTruncationReasons.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
-                    ReachableTerminalNodeIds = item.Value.ReachableTerminalNodeIds.OrderBy(value => value, StringComparer.Ordinal).ToArray()
+                    ReachableTerminalNodeIds = item.Value.ReachableTerminalNodeIds.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
+                    ReachedNodeIds = item.Value.ReachedNodeIds.OrderBy(value => value, StringComparer.Ordinal).ToArray()
                 },
                 StringComparer.Ordinal)) { Work = work };
     }
@@ -7128,6 +7382,7 @@ public static partial class CombinedDependencyPathReporter
         public bool PathEnumerationTruncated { get; init; }
         public IReadOnlyList<string> PathEnumerationTruncationReasons { get; init; } = [];
         internal IReadOnlyList<string> ReachableTerminalNodeIds { get; init; } = [];
+        internal IReadOnlyList<string> ReachedNodeIds { get; init; } = [];
     }
 
     private sealed record SearchResult(

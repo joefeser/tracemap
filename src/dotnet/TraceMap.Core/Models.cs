@@ -811,8 +811,8 @@ public static class ScannerVersions
     public const string CSharpAspNetSyntaxRouteExtractor = "csharp-aspnet-syntax-route/0.1.0";
     public const string CSharpIntegrationSyntaxExtractor = "csharp-integration-syntax/0.4.2";
     public const string CSharpSemanticExtractor = "csharp-semantic/0.27.1";
-    public const string VisualBasicSemanticExtractor = "vb-semantic/0.15.0";
-    public const string VisualBasicSyntaxExtractor = "vb-syntax/0.6.1";
+    public const string VisualBasicSemanticExtractor = "vb-semantic/0.15.1";
+    public const string VisualBasicSyntaxExtractor = "vb-syntax/0.6.2";
     public const string CSharpPropertyMappingExtractor = "csharp-property-mapping/0.5.0";
     public const string FrameworkMigrationEvidenceExtractor = "framework-migration/0.4.0"; // 0.4.0: extract migration [DbContext] links, bound EF Core provider configuration calls, and protect provider argument spans (#1030); 0.3.0: initial bounded EF Core migration declaration/operation extractor
     public const string FrameworkMigrationSyntaxFallbackExtractor = "framework-migration-syntax-fallback/0.2.0"; // 0.2.0: Tier3 syntax fallback for migration [DbContext] links and EF Core provider configuration calls with secret-span protection (#1030)

@@ -313,6 +313,29 @@ public static partial class VisualBasicSyntaxExtractor
                     .OrderBy(type => type, StringComparer.OrdinalIgnoreCase)
                     .ToArray()
                 : [];
+            var implementedInterfaces = statement.Parent is TypeBlockSyntax interfaceTypeBlock
+                ? interfaceTypeBlock.ChildNodes()
+                    .OfType<ImplementsStatementSyntax>()
+                    .SelectMany(implements => implements.Types)
+                    .Select(type => type.ToString().Trim())
+                    .Where(type => type.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(type => type, StringComparer.OrdinalIgnoreCase)
+                    .ToArray()
+                : [];
+            var typeProperties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["kind"] = declared.kind,
+                ["name"] = declared.name,
+                ["namespace"] = namespaceName,
+                ["qualifiedName"] = qualifiedName,
+                ["baseTypes"] = string.Join(";", baseTypes),
+                ["implementedInterfaces"] = string.Join(";", implementedInterfaces)
+            };
+            if (importedNamespaces.Length > 0)
+            {
+                typeProperties["importedNamespaces"] = string.Join(";", importedNamespaces);
+            }
             if (!TryAddSyntaxFact(
                     manifest,
                     facts,
@@ -321,14 +344,7 @@ public static partial class VisualBasicSyntaxExtractor
                     filePath,
                     statement,
                     targetSymbol: declared.name,
-                    new SortedDictionary<string, string>(StringComparer.Ordinal)
-                    {
-                        ["kind"] = declared.kind,
-                        ["name"] = declared.name,
-                        ["namespace"] = namespaceName,
-                        ["qualifiedName"] = qualifiedName,
-                        ["baseTypes"] = string.Join(";", baseTypes)
-                    },
+                    typeProperties,
                     budget))
             {
                 return;
@@ -767,15 +783,8 @@ public static partial class VisualBasicSyntaxExtractor
     private static bool IsVisualBasicLocalInScope(
         VariableDeclaratorSyntax declaration,
         InvocationExpressionSyntax invocation,
-        MethodBlockBaseSyntax containingMethod)
-    {
-        var lexicalScope = declaration.Ancestors()
-            .TakeWhile(ancestor => ancestor != containingMethod)
-            .FirstOrDefault(ancestor => ancestor is LambdaExpressionSyntax
-                || ancestor.GetType().Name.EndsWith("BlockSyntax", StringComparison.Ordinal))
-            ?? containingMethod;
-        return lexicalScope.Span.Contains(invocation.SpanStart);
-    }
+        MethodBlockBaseSyntax containingMethod) =>
+        VisualBasicLexicalScope.IsInDeclarationScope(declaration, invocation.SpanStart, containingMethod);
 
     private static TypeBlockSyntax? ResolveUniqueVisualBasicBaseType(CompilationUnitSyntax root, TypeBlockSyntax currentType)
     {
@@ -1414,6 +1423,18 @@ public static partial class VisualBasicSyntaxExtractor
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToArray() ?? [];
+        var assignedTo = GetAssignedVariableName(creation) ?? string.Empty;
+        var objectProperties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["argumentCount"] = (creation.ArgumentList?.Arguments.Count ?? 0).ToString(),
+            ["assignedTo"] = assignedTo,
+            ["callerName"] = containingMember ?? string.Empty,
+            ["createdType"] = typeName,
+            ["creationKind"] = "SyntaxObjectCreation",
+            ["importedNamespaces"] = string.Join(';', importedNamespaces),
+            ["lexicalNamespace"] = GetSyntacticNamespace(creation)
+        };
+        VisualBasicLexicalScope.AddObjectCreationLexicalScopeProperties(objectProperties, creation, assignedTo);
         if (!TryAddSyntaxFact(
                     manifest,
                     facts,
@@ -1422,22 +1443,23 @@ public static partial class VisualBasicSyntaxExtractor
                     filePath,
                     creation,
                     targetSymbol: typeName,
-                    new SortedDictionary<string, string>(StringComparer.Ordinal)
-                    {
-                        ["argumentCount"] = (creation.ArgumentList?.Arguments.Count ?? 0).ToString(),
-                        ["assignedTo"] = GetAssignedVariableName(creation) ?? string.Empty,
-                        ["callerName"] = containingMember ?? string.Empty,
-                        ["createdType"] = typeName,
-                        ["creationKind"] = "SyntaxObjectCreation",
-                        ["importedNamespaces"] = string.Join(';', importedNamespaces),
-                        ["lexicalNamespace"] = GetSyntacticNamespace(creation)
-                    },
+                    objectProperties,
                     budget,
                     sourceSymbol: containingMember))
         {
             return false;
         }
 
+        var callProperties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["assignedTo"] = assignedTo,
+            ["callKind"] = "SyntaxObjectCreation",
+            ["calleeContainingType"] = typeName,
+            ["calleeName"] = typeName,
+            ["callerName"] = containingMember ?? string.Empty,
+            ["coverageLabel"] = "syntax-only"
+        };
+        VisualBasicLexicalScope.AddObjectCreationLexicalScopeProperties(callProperties, creation, assignedTo);
         return TryAddSyntaxFact(
                     manifest,
                     facts,
@@ -1446,15 +1468,7 @@ public static partial class VisualBasicSyntaxExtractor
                     filePath,
                     creation,
                     targetSymbol: typeName,
-                    new SortedDictionary<string, string>(StringComparer.Ordinal)
-                    {
-                        ["assignedTo"] = GetAssignedVariableName(creation) ?? string.Empty,
-                        ["callKind"] = "SyntaxObjectCreation",
-                        ["calleeContainingType"] = typeName,
-                        ["calleeName"] = typeName,
-                        ["callerName"] = containingMember ?? string.Empty,
-                        ["coverageLabel"] = "syntax-only"
-                    },
+                    callProperties,
                     budget,
                     sourceSymbol: containingMember);
     }

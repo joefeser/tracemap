@@ -2091,6 +2091,7 @@ public static partial class VisualBasicSemanticExtractor
                     constructor),
                 enclosing?.ContainingAssembly,
                 type.ContainingAssembly);
+            VisualBasicLexicalScope.AddObjectCreationLexicalScopeProperties(objectProperties, creation, assignedTo);
 
             facts.Add(CreateSemanticFact(
                 FactTypes.ObjectCreated,
@@ -2121,6 +2122,7 @@ public static partial class VisualBasicSemanticExtractor
                     constructor),
                 enclosing?.ContainingAssembly,
                 type.ContainingAssembly);
+            VisualBasicLexicalScope.AddObjectCreationLexicalScopeProperties(callProperties, creation, assignedTo);
 
             facts.Add(CreateSemanticFact(
                 FactTypes.CallEdge,
@@ -2164,6 +2166,16 @@ public static partial class VisualBasicSemanticExtractor
         var callerName = enclosing?.ToDisplayString(SymbolFormat);
         var typeName = type.Name;
         var assignedTo = GetAssignedVariableName(creation) ?? string.Empty;
+        var objectProperties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["argumentCount"] = (creation.ArgumentList?.Arguments.Count ?? 0).ToString(),
+            ["assignedTo"] = assignedTo,
+            ["callerName"] = callerName ?? string.Empty,
+            ["createdType"] = typeName,
+            ["creationKind"] = "SyntaxObjectCreation",
+            ["resolution"] = "unresolved-constructor"
+        };
+        VisualBasicLexicalScope.AddObjectCreationLexicalScopeProperties(objectProperties, creation, assignedTo);
         facts.Add(CreateSyntaxFallbackFact(
             FactTypes.ObjectCreated,
             RuleIds.VisualBasicSyntaxObjectCreation,
@@ -2173,15 +2185,17 @@ public static partial class VisualBasicSemanticExtractor
             sourceSymbol: callerName,
             targetSymbol: typeName,
             contractElement: typeName,
-            properties: new SortedDictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["argumentCount"] = (creation.ArgumentList?.Arguments.Count ?? 0).ToString(),
-                ["assignedTo"] = assignedTo,
-                ["callerName"] = callerName ?? string.Empty,
-                ["createdType"] = typeName,
-                ["creationKind"] = "SyntaxObjectCreation",
-                ["resolution"] = "unresolved-constructor"
-            }));
+            properties: objectProperties));
+        var callProperties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["assignedTo"] = assignedTo,
+            ["callKind"] = "SyntaxObjectCreation",
+            ["calleeContainingType"] = typeName,
+            ["calleeName"] = typeName,
+            ["callerName"] = callerName ?? string.Empty,
+            ["resolution"] = "unresolved-constructor"
+        };
+        VisualBasicLexicalScope.AddObjectCreationLexicalScopeProperties(callProperties, creation, assignedTo);
         facts.Add(CreateSyntaxFallbackFact(
             FactTypes.CallEdge,
             RuleIds.VisualBasicSyntaxCallGraph,
@@ -2191,15 +2205,7 @@ public static partial class VisualBasicSemanticExtractor
             sourceSymbol: callerName,
             targetSymbol: typeName,
             contractElement: typeName,
-            properties: new SortedDictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["assignedTo"] = assignedTo,
-                ["callKind"] = "SyntaxObjectCreation",
-                ["calleeContainingType"] = typeName,
-                ["calleeName"] = typeName,
-                ["callerName"] = callerName ?? string.Empty,
-                ["resolution"] = "unresolved-constructor"
-            }));
+            properties: callProperties));
     }
 
     private static void AddAdoNetBoundaryFacts(
