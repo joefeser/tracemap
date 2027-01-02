@@ -6703,6 +6703,11 @@ public static partial class CombinedDependencyPathReporter
             return "swift";
         }
 
+        if (scannerVersion.Contains("tracemap-go", StringComparison.OrdinalIgnoreCase))
+        {
+            return "go";
+        }
+
         if (scannerVersion.Contains("tracemap", StringComparison.OrdinalIgnoreCase))
         {
             return "csharp";

@@ -8843,3 +8843,176 @@ rules:
       - A rejected provider module lookup records the failing predicate, receiver and token syntax kinds, factory count and provider source location. External provider gaps support the included file and originating service call. Inline positions are relative to the inline input. Only-unbound and inline-unbound exits have distinct gap kinds. These diagnostics do not certify a runtime owner.
       - A declaration link requires an explicit IIS mount, a unique selected .ashx path in the same application, and the exact retained directive fact at that path. No filename fallback. A request may be retained with a separate gap even when its endpoint is unavailable. Payloads and raw request configuration are omitted.
       - Limits include 16 qualifying calls per handler, 1024 provider registrations inspected per lookup, and a per-scan budget of 4000000 included syntax nodes charged across handler and service lookups. A truncated traversal retains an explicit gap. Parent script size, parse and inclusion limits still apply.
+
+  - id: go.repo.manifest.v1
+    name: Go repository scan manifest
+    description: Records Go adapter repository, scan-root, build-status, and aggregated gap summary metadata.
+    evidenceTier: Tier2Structural
+    emits:
+      - RepositoryScanned
+      - BuildStatus
+      - AnalysisGap
+    limitations:
+      - Static repository inventory only; does not prove go build success, test pass, module downloadability, deployment, or runtime behavior.
+      - Repository names and roots are represented with safe labels or hashes; raw local paths and credentialed remotes are omitted.
+
+  - id: go.file.inventory.v1
+    name: Go file inventory
+    description: Records selected Go source, test, module, workspace, proto, SQL, and configuration files within the scan scope.
+    evidenceTier: Tier2Structural
+    emits:
+      - FileInventoried
+      - AnalysisGap
+    limitations:
+      - File presence does not prove package membership, build-tag inclusion, compilation, symbol resolution, or runtime reachability.
+      - Secret-bearing .env files and excluded dependency/vendor directories are omitted; oversized or unreadable files emit explicit AnalysisGap facts.
+
+  - id: go.module.manifest.v1
+    name: Go module and workspace manifest
+    description: Records module identity, Go directive version, require/replace/exclude/retract directives from go.mod, and workspace roots from go.work without network access.
+    evidenceTier: Tier2Structural
+    emits:
+      - PackageDeclared
+      - PackageReferenceDeclared
+      - AnalysisGap
+    limitations:
+      - Checked-in manifest declarations only; does not run go list, fetch modules over the network, resolve transitive dependency graphs, or prove runtime use.
+      - Malformed manifests or unsupported directives emit explicit reduced-coverage gaps.
+
+  - id: go.package.identity.v1
+    name: Go package identity
+    description: Records Go package declarations with full module-qualified import paths, command (package main) classification, and test-package separation.
+    evidenceTier: Tier2Structural
+    emits:
+      - PackageDeclared
+    limitations:
+      - Package import paths are derived from checked-in go.mod/go.work roots and repo-relative directory layout; packages outside a go.mod root use a deterministic moduleless path prefix and reduced coverage.
+      - Directory presence does not prove all files compile under every GOOS/GOARCH build constraint.
+
+  - id: go.semantic.symbol.v1
+    name: Go compiler-resolved symbols and type relationships
+    description: Records go/types compiler-resolved Go types, struct fields, functions, methods with full import-path and receiver identity, imports, interface satisfaction (types.Implements), and type embedding.
+    evidenceTier: Tier1Semantic
+    emits:
+      - TypeDeclared
+      - FieldDeclared
+      - MethodDeclared
+      - FunctionDeclared
+      - ImportDeclared
+      - SymbolRelationship
+    limitations:
+      - Offline go/types checking resolves standard library and in-workspace local packages only; packages depending on unavailable external modules downgrade to syntax fallback with explicit gaps.
+      - Interface satisfaction is proven only among types and interfaces visible in the analyzed scope and does not prove runtime interface values or concrete dispatch targets.
+
+  - id: go.semantic.call.v1
+    name: Go compiler-resolved calls, object creations, and value-origin flows
+    description: Records go/types compiler-resolved direct function/method calls, composite literal or new() object creations, argument-to-parameter flows, and bounded same-function local/field aliases.
+    evidenceTier: Tier1Semantic
+    emits:
+      - CallEdge
+      - ObjectCreated
+      - ArgumentPassed
+      - LocalAlias
+      - FieldAlias
+    limitations:
+      - Static call-site evidence only; does not prove branch feasibility, runtime execution, reflection invocation, function-value dispatch targets, or concrete interface implementations.
+      - Interface method calls also emit explicit ambiguous-interface-dispatch AnalysisGap facts because concrete runtime receivers are not statically proven.
+
+  - id: go.syntax.symbol.v1
+    name: Go syntax fallback symbols
+    description: Records AST-parsed Go types, struct fields, functions, methods, and imports when compiler-resolved go/types checking is partial or unavailable for a package.
+    evidenceTier: Tier3SyntaxOrTextual
+    emits:
+      - TypeDeclared
+      - FieldDeclared
+      - MethodDeclared
+      - FunctionDeclared
+      - ImportDeclared
+    limitations:
+      - Syntax-only evidence; does not prove type validity, symbol resolution across packages, interface satisfaction, or compilation.
+      - Receiver and package scoping remain preserved from syntax without short-name collapse, but external type identities remain unresolved.
+
+  - id: go.syntax.call.v1
+    name: Go syntax fallback calls and creations
+    description: Records AST-visible call expressions, composite literals, and ordinal argument flows when compiler-resolved type-checking is unavailable for a package.
+    evidenceTier: Tier3SyntaxOrTextual
+    emits:
+      - CallEdge
+      - ObjectCreated
+      - ArgumentPassed
+    limitations:
+      - Syntax-only candidate evidence; selector targets and callee parameter identities may be unresolved when imports or types fail to load.
+      - Does not prove runtime execution, dispatch targets, or parameter binding semantics.
+
+  - id: go.http.server.v1
+    name: Go net/http server route registration
+    description: Records statically visible net/http HandleFunc, Handle, and ServeMux route registrations including Go 1.22+ method-prefixed patterns.
+    evidenceTier: Tier2Structural
+    emits:
+      - HttpRouteBinding
+    limitations:
+      - Static net/http registration evidence only; does not prove server startup, middleware behavior, reverse-proxy prefixes, authentication, or runtime reachability.
+      - Dynamic route patterns, third-party routers beyond bounded net/http patterns, or unsafe route values emit explicit AnalysisGap facts instead of guessed routes.
+
+  - id: go.http.client.v1
+    name: Go net/http outbound HTTP call
+    description: Records statically visible net/http client calls (Get, Post, PostForm, Head, NewRequest, NewRequestWithContext, Client.Do) with path-only normalizedPathKey.
+    evidenceTier: Tier2Structural
+    emits:
+      - HttpCallDetected
+    limitations:
+      - Static outbound HTTP boundary evidence only; strips scheme, credentials, host, port, query, and fragment before normalizing path keys and never stores credentialed URLs.
+      - Dynamic URLs, runtime base-URL composition, transport wrappers, retries, and live endpoint reachability remain unproven and emit explicit gaps when URLs are non-static.
+
+  - id: go.grpc.surface.v1
+    name: Go gRPC service and client surface
+    description: Records bounded static gRPC server registrations (Register*Server, grpc.NewServer), client dials/connections (grpc.Dial, grpc.DialContext, grpc.NewClient), and checked-in .proto service declarations.
+    evidenceTier: Tier2Structural
+    emits:
+      - GrpcServiceRegistered
+      - GrpcClientDetected
+    limitations:
+      - Bounded service/client boundary evidence only; does not build protobuf generated-internal graphs, verify wire compatibility, or prove runtime RPC reachability.
+      - Raw dial targets with hostnames, credentials, or local paths are hashed or omitted; dynamic targets emit explicit AnalysisGap facts.
+
+  - id: go.sql.database.v1
+    name: Go database/sql and SQL resource surface
+    description: Records static SQL text hashes and normalized query shapes from database/sql calls and checked-in .sql files while omitting connection strings and DSNs.
+    evidenceTier: Tier2Structural
+    emits:
+      - SqlTextUsed
+      - QueryPatternDetected
+    limitations:
+      - Static SQL text/shape evidence only; does not prove database engine, dialect validity, schema existence, permissions, transaction outcome, or runtime SQL execution.
+      - Connection strings, DSNs, credentials, and raw SQL text are never stored; dynamic SQL construction emits explicit AnalysisGap facts with sqlSourceKind=dynamic-boundary.
+
+  - id: go.config.surface.v1
+    name: Go configuration and environment key surface
+    description: Records checked-in configuration file key paths and static os.Getenv or os.LookupEnv environment variable key names without storing values.
+    evidenceTier: Tier2Structural
+    emits:
+      - ConfigKeyDeclared
+    limitations:
+      - Key-name inventory only; configuration values, defaults, secrets, and runtime overrides are never stored, hashed from .env files, or evaluated.
+      - Dynamic key expressions and third-party config loaders beyond static key reads remain unproven.
+
+  - id: go.message.surface.v1
+    name: Go broker message publisher and consumer surface
+    description: Records bounded static broker publish, consume, and binding surfaces for recognized Go messaging clients using the shared message-surface contract.
+    evidenceTier: Tier2Structural
+    emits:
+      - MessagePublisherSurface
+      - MessageConsumerSurface
+      - MessageBindingDeclared
+    limitations:
+      - Deterministic static client-site evidence only; does not prove broker connection, live topology, subscriptions, delivery, ordering, serialization compatibility, or runtime traffic.
+      - Unsafe or secret-like destination values are replaced with full 64-character SHA-256 destinationHash values; dynamic destinations emit explicit message-surface AnalysisGap facts.
+
+  - id: go.analysis.gap.v1
+    name: Go explicit analysis gap
+    description: Records bounded Tier4Unknown analysis gaps for build constraints, missing modules, unresolved imports/packages, cgo, reflection, generated files, ambiguous interface dispatch, dynamic boundaries, and unreadable or oversized files.
+    evidenceTier: Tier4Unknown
+    emits:
+      - AnalysisGap
+    limitations:
+      - Explicit static coverage boundary markers only; an AnalysisGap does not prove runtime risk or absence of impact, and absence of a gap does not prove complete whole-program analysis.

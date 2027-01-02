@@ -2290,6 +2290,16 @@ public static class SnapshotDiffReporter
             return "python";
         }
 
+        if (scannerVersion.Contains("swift", StringComparison.OrdinalIgnoreCase))
+        {
+            return "swift";
+        }
+
+        if (scannerVersion.Contains("tracemap-go", StringComparison.OrdinalIgnoreCase))
+        {
+            return "go";
+        }
+
         return scannerVersion.Contains("tracemap", StringComparison.OrdinalIgnoreCase) ? "csharp" : null;
     }
 

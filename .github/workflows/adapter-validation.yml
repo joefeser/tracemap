@@ -27,6 +27,7 @@ jobs:
       run_python: ${{ steps.lane.outputs.run_python }}
       run_jvm: ${{ steps.lane.outputs.run_jvm }}
       run_swift: ${{ steps.lane.outputs.run_swift }}
+      run_go: ${{ steps.lane.outputs.run_go }}
       run_combine: ${{ steps.lane.outputs.run_combine }}
     steps:
       - uses: actions/checkout@v4
@@ -266,8 +267,37 @@ jobs:
           path: ${{ runner.temp }}/tracemap-swift/index.sqlite
           if-no-files-found: error
 
+  go:
+    name: Go adapter
+    needs: select
+    if: needs.select.outputs.run_go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go/go.mod
+          cache-dependency-path: src/go/go.sum
+      - name: Build, vet, and test
+        working-directory: src/go
+        run: |
+          go vet ./...
+          go test -race ./...
+          go build -o "$RUNNER_TEMP/tracemap-go" ./cmd/tracemap-go
+      - name: Generate and validate artifacts
+        run: |
+          "$RUNNER_TEMP/tracemap-go" scan \
+            --repo samples/go-modern-sample \
+            --out "$RUNNER_TEMP/tracemap-go-out"
+          python3 scripts/validate-adapter-artifacts.py "$RUNNER_TEMP/tracemap-go-out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adapter-index-go
+          path: ${{ runner.temp }}/tracemap-go-out/index.sqlite
+          if-no-files-found: error
+
   combined-conformance:
-    name: Five-adapter combine
+    name: Six-adapter combine
     needs:
       - select
       - dotnet
@@ -275,6 +305,7 @@ jobs:
       - python
       - jvm
       - swift
+      - go
     if: needs.select.outputs.run_combine == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -294,6 +325,7 @@ jobs:
             --index adapter-indexes/adapter-index-python/index.sqlite --label python \
             --index adapter-indexes/adapter-index-jvm/index.sqlite --label jvm \
             --index adapter-indexes/adapter-index-swift/index.sqlite --label swift \
+            --index adapter-indexes/adapter-index-go/index.sqlite --label go \
             --out "$RUNNER_TEMP/combined.sqlite"
           dotnet run --project src/dotnet/TraceMap.Cli -- report \
             --index "$RUNNER_TEMP/combined.sqlite" \
