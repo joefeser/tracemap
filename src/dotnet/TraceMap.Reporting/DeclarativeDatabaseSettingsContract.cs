@@ -178,7 +178,7 @@ internal static class DeclarativeDatabaseSettingsContract
         EvidenceDocsExporter.RegexTimeout);
 
     private static readonly Regex SecretPatternRegex = new(
-        @"(://|(?:^|[^A-Za-z0-9_])(?:password|pwd|passwd|secret|token|apikey|api_key|access_key|private_key|user\s*id|uid|data\s*source|connection\s*string)\s*=|(?:^|[^A-Za-z0-9_])(?:jdbc|postgres|postgresql|mysql|mariadb|mongodb|mssql|sqlserver|oracle|sqlite):)",
+        @"(://|(?:^|[^A-Za-z0-9_])(?:password|pwd|passwd|secret|token|apikey|api_key|api-key|access_key|private_key|user\s*id|uid|user|username|host|server|data\s*source|connection\s*string|connectionstring)\s*[=:]|(?:^|[^A-Za-z0-9_])(?:jdbc|postgres|postgresql|mysql|mariadb|mongodb|mssql|sqlserver|oracle|sqlite):|(?:^|[\\/\s])[^\\/\s:@]+:[^\\/\s@]+@)",
         EvidenceDocsExporter.SafetyPatternOptions | RegexOptions.IgnoreCase,
         EvidenceDocsExporter.RegexTimeout);
 
@@ -206,6 +206,8 @@ internal static class DeclarativeDatabaseSettingsContract
         string? expectedCommitSha = null)
     {
         if (fact is null
+            || string.IsNullOrWhiteSpace(fact.FactId)
+            || ContainsSecretMaterial(fact.FactId)
             || !SpecByRuleId.TryGetValue(fact.RuleId, out var spec)
             || fact.Evidence is null
             || fact.Properties is null)
@@ -487,7 +489,7 @@ internal static class DeclarativeDatabaseSettingsContract
         var safePath = string.IsNullOrWhiteSpace(rawPath) || ContainsSecretMaterial(rawPath)
             ? string.Empty
             : CombinedReportHelpers.SafePath(rawPath);
-        if (safePath == "n/a")
+        if (safePath == "n/a" || ContainsSecretMaterial(safePath))
         {
             safePath = string.Empty;
         }
@@ -496,6 +498,10 @@ internal static class DeclarativeDatabaseSettingsContract
         var endLine = fact.Evidence?.EndLine ?? 0;
         if (startLine < 0) startLine = 0;
         if (endLine < startLine) endLine = startLine;
+
+        var safeFactId = !string.IsNullOrWhiteSpace(fact.FactId) && IsSafeClosedValue(fact.FactId)
+            ? fact.FactId.Trim()
+            : $"redacted-fact:{CombinedReportHelpers.Hash(fact.FactId ?? string.Empty, 16)}";
 
         return new SqlRunbookEvidence(
             fact.RuleId,
@@ -506,7 +512,7 @@ internal static class DeclarativeDatabaseSettingsContract
             SafeDisplayValue(fact.Evidence?.ExtractorId),
             SafeDisplayValue(fact.Evidence?.ExtractorVersion),
             "reduced",
-            [fact.FactId],
+            [safeFactId],
             ["Unverified declarative database settings fact omitted; raw upstream properties and limitations were not projected."]);
     }
 

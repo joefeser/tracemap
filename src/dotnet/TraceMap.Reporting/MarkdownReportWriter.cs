@@ -66,7 +66,12 @@ public static class MarkdownReportWriter
     {
         var manifest = result.Manifest;
         var factsByType = result.Facts
-            .GroupBy(fact => fact.FactType)
+            .GroupBy(
+                fact => DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(fact.RuleId)
+                    && !DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(manifest, fact)
+                    ? DeclarativeDatabaseSettingsContract.SafeDisplayValue(fact.FactType)
+                    : fact.FactType,
+                StringComparer.Ordinal)
             .OrderBy(group => group.Key, StringComparer.Ordinal)
             .Select(group => (FactType: group.Key, Count: group.Count()))
             .ToArray();

@@ -264,11 +264,27 @@ public static class DatabaseDesignReviewReporter
             {
                 if (!CompatibleProvenance(input.Result.Manifest, fact))
                 {
+                    if (DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(fact.RuleId))
+                    {
+                        var sanitized = DeclarativeDatabaseSettingsContract.CreateSanitizedRejectedEvidence(fact, fact.CommitSha);
+                        gaps.Add(Gap(
+                            "DeclarativeDatabaseSettingsProvenanceUnavailable",
+                            input.SourceLabel,
+                            "A declarative database setting or standalone SQL resource fact lacks compatible commit/extractor/producer provenance and was not projected.",
+                            [Pair("factType", DeclarativeDatabaseSettingsContract.SafeDisplayValue(fact.FactType))],
+                            sanitized.SupportingFactIds,
+                            commitSha: sanitized.CommitSha,
+                            filePath: string.IsNullOrEmpty(sanitized.FilePath) ? null : sanitized.FilePath,
+                            startLine: sanitized.LineSpan.StartLine,
+                            endLine: sanitized.LineSpan.EndLine,
+                            extractorId: sanitized.ExtractorId,
+                            extractorVersion: sanitized.ExtractorVersion,
+                            supportingRuleIds: [fact.RuleId]));
+                        continue;
+                    }
+
                     var (gapKind, message) = fact.RuleId switch
                     {
-                        _ when DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(fact.RuleId) => (
-                            "DeclarativeDatabaseSettingsProvenanceUnavailable",
-                            "A declarative database setting or standalone SQL resource fact lacks compatible commit/extractor/producer provenance and was not projected."),
                         RuleIds.DatabaseFrameworkMigrationDeclaration
                             or RuleIds.DatabaseFrameworkMigrationOperation
                             or RuleIds.DatabaseFrameworkMigrationGap

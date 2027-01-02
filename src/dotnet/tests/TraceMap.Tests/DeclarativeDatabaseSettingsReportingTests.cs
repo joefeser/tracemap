@@ -959,6 +959,148 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
     }
 
     [Fact]
+    public async Task Rejected_declarative_db_facts_with_secret_bearing_evidence_fields_never_leak_while_clean_paths_survive()
+    {
+        using var temp = new TempDirectory();
+        var commit = new string('a', 40);
+        var pyManifest = Manifest("scan-py-rejected", "py-rejected-evidence", commit, "python-adapter/0.6.0");
+
+        var baseSetting = SettingFact(
+            "py-base-setting",
+            pyManifest,
+            "python",
+            RuleIds.PythonDeclarativeDbSettings,
+            "python-declarative-db-settings",
+            "python-declarative-db-settings/0.1.0",
+            "billing/settings.py",
+            10,
+            14,
+            "billing",
+            "billing/pyproject.toml",
+            "package",
+            "django.databases.default.engine",
+            "django-settings",
+            "django.db.backends.postgresql",
+            "postgresql");
+
+        var secretPathEquals = baseSetting with
+        {
+            FactId = "rejected-secret-path-eq",
+            Evidence = baseSetting.Evidence with { FilePath = $"billing/password={SecretSentinel}/settings.py" }
+        };
+        var secretPathColon = baseSetting with
+        {
+            FactId = "rejected-secret-path-colon",
+            Evidence = baseSetting.Evidence with { FilePath = $"billing/token:{SecretSentinel}/settings.py" }
+        };
+        var secretExtractorFields = baseSetting with
+        {
+            FactId = "rejected-secret-extractor",
+            Evidence = baseSetting.Evidence with
+            {
+                ExtractorId = $"extractor-password:{SecretSentinel}",
+                ExtractorVersion = $"0.1.0-secret={SecretSentinel}"
+            }
+        };
+        var secretFactIdentity = baseSetting with
+        {
+            FactId = $"fact-password={SecretSentinel}",
+            FactType = $"password={SecretSentinel}",
+            Evidence = baseSetting.Evidence with { FilePath = "billing/clean-identity.py" }
+        };
+        // Positive control: a rejected fact (wrong version) with a clean relative path preserves its path on provenance gaps.
+        var cleanPathWrongVersion = baseSetting with
+        {
+            FactId = "rejected-clean-path",
+            Evidence = baseSetting.Evidence with
+            {
+                FilePath = "billing/clean/settings.py",
+                ExtractorVersion = "python-declarative-db-settings/9.9.9"
+            }
+        };
+
+        var facts = new[]
+        {
+            secretPathEquals,
+            secretPathColon,
+            secretExtractorFields,
+            secretFactIdentity,
+            cleanPathWrongVersion
+        };
+
+        var idx = Path.Combine(temp.Path, "rejected.sqlite");
+        var beforeIdx = Path.Combine(temp.Path, "before.sqlite");
+        SqliteIndexWriter.Write(beforeIdx, Manifest("before", "empty", new string('b', 40), "tracemap/0.1.0"), []);
+        SqliteIndexWriter.Write(idx, pyManifest, facts);
+
+        var design = await DatabaseDesignReviewReporter.WriteAsync(
+            new DatabaseDesignReviewOptions(idx, Path.Combine(temp.Path, "design")));
+        var release = await ReleaseReviewReporter.WriteAsync(
+            new ReleaseReviewOptions(beforeIdx, idx, Path.Combine(temp.Path, "release"), Scope: "sql-evidence"));
+        var runbook = SqlRunbookPacketBuilder.Build(new ScanResult(pyManifest, facts, []));
+        var runbookJson = JsonSerializer.Serialize(runbook, SqlRunbookPacketWriter.JsonOptions);
+        var runbookMd = SqlRunbookPacketWriter.RenderMarkdown(runbook);
+        var markdown = MarkdownReportWriter.Build(new ScanResult(pyManifest, facts, []));
+
+        var explorerIn = Path.Combine(temp.Path, "explorer-in");
+        var explorerOut = Path.Combine(temp.Path, "explorer-out");
+        Directory.CreateDirectory(explorerIn);
+        await ManifestWriter.WriteAsync(Path.Combine(explorerIn, "scan-manifest.json"), pyManifest);
+        await JsonlFactWriter.WriteAsync(Path.Combine(explorerIn, "facts.ndjson"), facts);
+        var explorer = await StaticHtmlEvidenceExplorer.GenerateAsync(new StaticHtmlEvidenceExplorerOptions(explorerIn, explorerOut));
+
+        var designJson = await File.ReadAllTextAsync(design.JsonPath!);
+        var designMd = await File.ReadAllTextAsync(design.MarkdownPath!);
+        var releaseJson = await File.ReadAllTextAsync(release.JsonPath!);
+        var releaseMd = await File.ReadAllTextAsync(release.MarkdownPath!);
+
+        var outputsToInspect = new List<string>
+        {
+            designJson,
+            designMd,
+            releaseJson,
+            releaseMd,
+            runbookJson,
+            runbookMd,
+            markdown
+        };
+        foreach (var file in Directory.GetFiles(explorerOut, "*", SearchOption.AllDirectories))
+        {
+            outputsToInspect.Add(await File.ReadAllTextAsync(file));
+        }
+
+        foreach (var text in outputsToInspect)
+        {
+            Assert.DoesNotContain(SecretSentinel, text, StringComparison.Ordinal);
+        }
+
+        // All 5 rejected rows produce provenance-unavailable gaps; none are admitted as declarative settings.
+        Assert.DoesNotContain(design.Report.GlobalObjects, o => o.EvidenceKind is "declarative-database-setting" or "standalone-sql-resource");
+        Assert.Equal(5, design.Report.Gaps.Count(g => g.GapKind == "DeclarativeDatabaseSettingsProvenanceUnavailable"));
+        Assert.Contains(design.Report.Gaps, g =>
+            g.GapKind == "DeclarativeDatabaseSettingsProvenanceUnavailable"
+            && g.FilePath == "billing/clean/settings.py"
+            && g.SupportingFactIds.Contains("rejected-clean-path", StringComparer.Ordinal));
+
+        Assert.DoesNotContain(release.Report.SqlEvidence.Findings, f => MetadataValue(f.Metadata, "evidenceKind") is "declarative-database-setting" or "standalone-sql-resource");
+        Assert.Equal(5, release.Report.SqlEvidence.Gaps.Count(g => g.GapKind == "DeclarativeDatabaseSettingsProvenanceUnavailable"));
+        Assert.Contains(release.Report.SqlEvidence.Gaps, g =>
+            g.GapKind == "DeclarativeDatabaseSettingsProvenanceUnavailable"
+            && MetadataValue(g.Metadata, "filePath") == "billing/clean/settings.py"
+            && g.SupportingFactIds.Contains("rejected-clean-path", StringComparer.Ordinal));
+
+        Assert.Equal("reduced", runbook.Coverage.Status);
+        Assert.Equal(5, runbook.Gaps.Count(g => g.Code == "DeclarativeDatabaseSettingsProvenanceUnavailable"));
+        Assert.Contains(runbook.Gaps, g =>
+            g.Code == "DeclarativeDatabaseSettingsProvenanceUnavailable"
+            && g.Evidence.FilePath == "billing/clean/settings.py"
+            && g.Evidence.SupportingFactIds.Contains("rejected-clean-path", StringComparer.Ordinal));
+
+        Assert.Equal(5, explorer.Data.Gaps.Count(g => g.RuleId == StaticHtmlEvidenceExplorer.DeclarativeDatabaseSettingsMetadataUnavailableRuleId));
+        Assert.DoesNotContain(explorer.Data.EvidenceRows, r => r.RuleId == RuleIds.PythonDeclarativeDbSettings);
+    }
+
+    [Fact]
     public async Task Repos_without_declarative_database_settings_produce_identical_reports_without_regressions()
     {
         using var temp = new TempDirectory();
