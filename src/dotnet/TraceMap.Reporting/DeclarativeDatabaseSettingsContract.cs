@@ -97,6 +97,137 @@ internal static class DeclarativeDatabaseSettingsContract
         "competing"
     };
 
+    private static readonly HashSet<string> AllowedExplicitIntentEngines = new(StringComparer.Ordinal)
+    {
+        "postgresql",
+        "sqlserver",
+        "sqlite",
+        "mysql",
+        "oracle",
+        "unknown"
+    };
+
+    private static readonly HashSet<string> AllowedResolvedProviderBases = new(StringComparer.Ordinal)
+    {
+        "explicit-sql-ownership-intent",
+        "invalid-explicit-intent",
+        "declarative-database-setting",
+        "scoped-dependency-hint",
+        "conflicting-inference",
+        "unknown"
+    };
+
+    private static readonly Dictionary<string, string> TypeScriptPrismaAllowlist = new(StringComparer.Ordinal)
+    {
+        ["postgresql"] = "postgresql",
+        ["postgres"] = "postgresql",
+        ["mysql"] = "mysql",
+        ["sqlite"] = "sqlite",
+        ["sqlserver"] = "sqlserver",
+        ["cockroachdb"] = "cockroachdb",
+        ["mongodb"] = "mongodb"
+    };
+
+    private static readonly Dictionary<string, string> TypeScriptDrizzleAllowlist = new(StringComparer.Ordinal)
+    {
+        ["postgresql"] = "postgresql",
+        ["mysql"] = "mysql",
+        ["sqlite"] = "sqlite",
+        ["turso"] = "turso",
+        ["singlestore"] = "singlestore",
+        ["gel"] = "gel"
+    };
+
+    private static readonly Dictionary<string, string> PythonDjangoAllowlist = new(StringComparer.Ordinal)
+    {
+        ["django.db.backends.postgresql"] = "postgresql",
+        ["django.db.backends.postgresql_psycopg2"] = "postgresql",
+        ["django.contrib.gis.db.backends.postgis"] = "postgresql",
+        ["django.db.backends.mysql"] = "mysql",
+        ["django.contrib.gis.db.backends.mysql"] = "mysql",
+        ["django.db.backends.sqlite3"] = "sqlite",
+        ["django.contrib.gis.db.backends.spatialite"] = "sqlite",
+        ["django.db.backends.oracle"] = "oracle",
+        ["django.contrib.gis.db.backends.oracle"] = "oracle",
+        ["mssql"] = "sqlserver",
+        ["sql_server.pyodbc"] = "sqlserver"
+    };
+
+    private static readonly Dictionary<string, string> JvmXmlAllowlist = new(StringComparer.Ordinal)
+    {
+        ["org.postgresql.Driver"] = "postgresql",
+        ["com.mysql.cj.jdbc.Driver"] = "mysql",
+        ["com.mysql.jdbc.Driver"] = "mysql",
+        ["org.mariadb.jdbc.Driver"] = "mysql",
+        ["com.microsoft.sqlserver.jdbc.SQLServerDriver"] = "sqlserver",
+        ["org.sqlite.JDBC"] = "sqlite",
+        ["oracle.jdbc.OracleDriver"] = "oracle",
+        ["oracle.jdbc.driver.OracleDriver"] = "oracle",
+        ["org.hibernate.dialect.PostgreSQLDialect"] = "postgresql",
+        ["org.hibernate.dialect.PostgreSQL10Dialect"] = "postgresql",
+        ["org.hibernate.dialect.PostgreSQL95Dialect"] = "postgresql",
+        ["org.hibernate.dialect.PostgreSQL94Dialect"] = "postgresql",
+        ["org.hibernate.dialect.PostgreSQL92Dialect"] = "postgresql",
+        ["org.hibernate.dialect.PostgreSQL9Dialect"] = "postgresql",
+        ["org.hibernate.dialect.PostgresPlusDialect"] = "postgresql",
+        ["org.hibernate.dialect.MySQLDialect"] = "mysql",
+        ["org.hibernate.dialect.MySQL8Dialect"] = "mysql",
+        ["org.hibernate.dialect.MySQL57Dialect"] = "mysql",
+        ["org.hibernate.dialect.MySQL55Dialect"] = "mysql",
+        ["org.hibernate.dialect.MySQL5InnoDBDialect"] = "mysql",
+        ["org.hibernate.dialect.MySQL5Dialect"] = "mysql",
+        ["org.hibernate.dialect.MariaDBDialect"] = "mysql",
+        ["org.hibernate.dialect.MariaDB106Dialect"] = "mysql",
+        ["org.hibernate.dialect.MariaDB103Dialect"] = "mysql",
+        ["org.hibernate.dialect.MariaDB102Dialect"] = "mysql",
+        ["org.hibernate.dialect.MariaDB10Dialect"] = "mysql",
+        ["org.hibernate.dialect.SQLServerDialect"] = "sqlserver",
+        ["org.hibernate.dialect.SQLServer2016Dialect"] = "sqlserver",
+        ["org.hibernate.dialect.SQLServer2012Dialect"] = "sqlserver",
+        ["org.hibernate.dialect.SQLServer2008Dialect"] = "sqlserver",
+        ["org.hibernate.dialect.OracleDialect"] = "oracle",
+        ["org.hibernate.dialect.Oracle12cDialect"] = "oracle",
+        ["org.hibernate.dialect.Oracle10gDialect"] = "oracle",
+        ["org.hibernate.community.dialect.SQLiteDialect"] = "sqlite",
+        ["org.hibernate.dialect.SQLiteDialect"] = "sqlite"
+    };
+
+    private static readonly Dictionary<string, string> JvmPropertiesOrYamlAllowlist = new Dictionary<string, string>(JvmXmlAllowlist, StringComparer.Ordinal)
+    {
+        ["postgresql"] = "postgresql",
+        ["pgsql"] = "postgresql",
+        ["mysql"] = "mysql",
+        ["mariadb"] = "mysql",
+        ["mssql"] = "sqlserver",
+        ["sqlite"] = "sqlite",
+        ["oracle"] = "oracle",
+        ["POSTGRESQL"] = "postgresql",
+        ["MYSQL"] = "mysql",
+        ["SQL_SERVER"] = "sqlserver",
+        ["sql_server"] = "sqlserver",
+        ["ORACLE"] = "oracle"
+    };
+
+    private static readonly Dictionary<string, string> SwiftVaporFluentAllowlist = new(StringComparer.Ordinal)
+    {
+        ["postgres"] = "postgresql",
+        ["mysql"] = "mysql",
+        ["sqlite"] = "sqlite",
+        ["mongo"] = "mongodb"
+    };
+
+    private static readonly Dictionary<(string Adapter, string SettingSource), Dictionary<string, string>> ProviderTokenAllowlists = new()
+    {
+        [("typescript", "prisma-schema")] = TypeScriptPrismaAllowlist,
+        [("typescript", "drizzle-config")] = TypeScriptDrizzleAllowlist,
+        [("python", "django-settings")] = PythonDjangoAllowlist,
+        [("jvm", "jvm-properties")] = JvmPropertiesOrYamlAllowlist,
+        [("jvm", "jvm-yaml")] = JvmPropertiesOrYamlAllowlist,
+        [("jvm", "jpa-persistence-xml")] = JvmXmlAllowlist,
+        [("jvm", "hibernate-cfg-xml")] = JvmXmlAllowlist,
+        [("swift", "vapor-fluent")] = SwiftVaporFluentAllowlist
+    };
+
     private static readonly string[] SettingMetadataKeys =
     [
         "adapter",
@@ -166,11 +297,6 @@ internal static class DeclarativeDatabaseSettingsContract
         "configuredFamily",
         "dependencyHintFamily"
     ];
-
-    private static readonly Regex SafeProviderTokenRegex = new(
-        @"^[A-Za-z0-9._-]{1,128}$",
-        EvidenceDocsExporter.SafetyPatternOptions,
-        EvidenceDocsExporter.RegexTimeout);
 
     private static readonly Regex SafeClosedValueRegex = new(
         @"^[A-Za-z0-9._:@/+,\-\[\]]{1,160}$",
@@ -323,11 +449,11 @@ internal static class DeclarativeDatabaseSettingsContract
             var settingSource = props.GetValueOrDefault("settingSource");
             return !string.IsNullOrWhiteSpace(providerFamily)
                 && AllowedProviderFamilies.Contains(providerFamily)
-                && !string.IsNullOrWhiteSpace(providerToken)
-                && SafeProviderTokenRegex.IsMatch(providerToken)
-                && !ContainsSecretMaterial(providerToken)
                 && !string.IsNullOrWhiteSpace(settingSource)
-                && IsSafeClosedValue(settingSource);
+                && !string.IsNullOrWhiteSpace(providerToken)
+                && ProviderTokenAllowlists.TryGetValue((spec.Adapter, settingSource), out var allowlist)
+                && allowlist.TryGetValue(providerToken, out var mappedFamily)
+                && string.Equals(mappedFamily, providerFamily, StringComparison.Ordinal);
         }
 
         if (string.Equals(fact.RuleId, spec.SqlResourceRuleId, StringComparison.Ordinal))
@@ -351,6 +477,30 @@ internal static class DeclarativeDatabaseSettingsContract
 
             var configuredSettingKey = props.GetValueOrDefault("configuredSettingKey");
             if (!string.IsNullOrEmpty(configuredSettingKey) && !IsSafeClosedValue(configuredSettingKey))
+            {
+                return false;
+            }
+
+            var explicitIntent = props.GetValueOrDefault("explicitIntentEngine");
+            if (!string.IsNullOrEmpty(explicitIntent) && !AllowedExplicitIntentEngines.Contains(explicitIntent))
+            {
+                return false;
+            }
+
+            var configuredFamily = props.GetValueOrDefault("configuredFamily");
+            if (!string.IsNullOrEmpty(configuredFamily) && configuredFamily != "unknown" && !AllowedProviderFamilies.Contains(configuredFamily))
+            {
+                return false;
+            }
+
+            var dependencyHintFamily = props.GetValueOrDefault("dependencyHintFamily");
+            if (!string.IsNullOrEmpty(dependencyHintFamily) && dependencyHintFamily != "unknown" && !AllowedProviderFamilies.Contains(dependencyHintFamily))
+            {
+                return false;
+            }
+
+            var resolvedProviderBasis = props.GetValueOrDefault("resolvedProviderBasis");
+            if (!string.IsNullOrEmpty(resolvedProviderBasis) && !AllowedResolvedProviderBases.Contains(resolvedProviderBasis))
             {
                 return false;
             }

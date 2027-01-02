@@ -280,7 +280,7 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
                 modulePath: "Package.swift",
                 scope: "target",
                 configurationKey: "vapor.fluent.databases.psql",
-                settingSource: "vapor-fluent-swift",
+                settingSource: "vapor-fluent",
                 providerToken: "postgres",
                 providerFamily: "postgresql",
                 extra: new Dictionary<string, string> { ["databaseAlias"] = "psql", ["targetName"] = "EdgeApp", ["packageName"] = "EdgeService" }),
@@ -537,10 +537,10 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
     }
 
     [Theory]
-    [InlineData("typescript", "tracemap-typescript/0.2.0", RuleIds.TypeScriptDeclarativeDbSettings, RuleIds.TypeScriptDatabaseSqlResource, RuleIds.TypeScriptDeclarativeDbSettingsGap, "typescript-declarative-db-settings", "typescript-declarative-db-settings/0.1.0")]
-    [InlineData("python", "python-adapter/0.5.0", RuleIds.PythonDeclarativeDbSettings, RuleIds.PythonDatabaseSqlResource, RuleIds.PythonDeclarativeDbSettingsGap, "python-declarative-db-settings", "python-declarative-db-settings/0.1.0")]
-    [InlineData("jvm", "tracemap-jvm/0.1.0", RuleIds.JvmDeclarativeDbSettings, RuleIds.JvmDatabaseSqlResource, RuleIds.JvmDeclarativeDbSettingsGap, "jvm-declarative-db-settings", "jvm-declarative-db-settings/0.1.0")]
-    [InlineData("swift", "tracemap-swift/0.2.0", RuleIds.SwiftDeclarativeDbSettings, RuleIds.SwiftDatabaseSqlResource, RuleIds.SwiftDeclarativeDbSettingsGap, "swift-declarative-db-settings", "0.1.0")]
+    [InlineData("typescript", "tracemap-typescript/0.2.0", RuleIds.TypeScriptDeclarativeDbSettings, RuleIds.TypeScriptDatabaseSqlResource, RuleIds.TypeScriptDeclarativeDbSettingsGap, "typescript-declarative-db-settings", "typescript-declarative-db-settings/0.1.0", "prisma-schema", "postgresql")]
+    [InlineData("python", "python-adapter/0.5.0", RuleIds.PythonDeclarativeDbSettings, RuleIds.PythonDatabaseSqlResource, RuleIds.PythonDeclarativeDbSettingsGap, "python-declarative-db-settings", "python-declarative-db-settings/0.1.0", "django-settings", "django.db.backends.postgresql")]
+    [InlineData("jvm", "tracemap-jvm/0.1.0", RuleIds.JvmDeclarativeDbSettings, RuleIds.JvmDatabaseSqlResource, RuleIds.JvmDeclarativeDbSettingsGap, "jvm-declarative-db-settings", "jvm-declarative-db-settings/0.1.0", "jvm-properties", "org.postgresql.Driver")]
+    [InlineData("swift", "tracemap-swift/0.2.0", RuleIds.SwiftDeclarativeDbSettings, RuleIds.SwiftDatabaseSqlResource, RuleIds.SwiftDeclarativeDbSettingsGap, "swift-declarative-db-settings", "0.1.0", "vapor-fluent", "postgres")]
     public async Task Legacy_pre_1031_indexes_never_admit_or_manufacture_declarative_database_settings(
         string adapter,
         string legacyScannerVersion,
@@ -548,7 +548,9 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
         string sqlRule,
         string gapRule,
         string extractorId,
-        string extractorVersion)
+        string extractorVersion,
+        string settingSource,
+        string providerToken)
     {
         using var temp = new TempDirectory();
         var commit = new string('a', 40);
@@ -581,7 +583,7 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
         // Part B: Spoofed pre-#1031 index carrying injected declarative DB facts -> rejected across every consumer!
         var spoofedFacts = new[]
         {
-            SettingFact("spoof-setting", legacyManifest, adapter, settingRule, extractorId, extractorVersion, "config/db.conf", 1, 1, "app", "app/manifest", "module", "db.provider", "cfg", "postgresql", "postgresql"),
+            SettingFact("spoof-setting", legacyManifest, adapter, settingRule, extractorId, extractorVersion, "config/db.conf", 1, 1, "app", "app/manifest", "module", "db.provider", settingSource, providerToken, "postgresql"),
             SqlResourceFact("spoof-sql", legacyManifest, adapter, sqlRule, extractorId, extractorVersion, "db/001.sql", EvidenceTiers.Tier2Structural, "app", "app/manifest", "module", "owned", "explicit-sql-ownership-manifest", "set-1", "unknown", "postgresql", "postgresql", "declarative-database-setting", "false"),
             GapFact("spoof-gap", legacyManifest, adapter, gapRule, extractorId, extractorVersion, "db/002.sql", "unowned", "", "unowned", "sql-resource-unowned", "sql.resource", "sql-resource")
         };
@@ -1098,6 +1100,164 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
 
         Assert.Equal(5, explorer.Data.Gaps.Count(g => g.RuleId == StaticHtmlEvidenceExplorer.DeclarativeDatabaseSettingsMetadataUnavailableRuleId));
         Assert.DoesNotContain(explorer.Data.EvidenceRows, r => r.RuleId == RuleIds.PythonDeclarativeDbSettings);
+    }
+
+    [Fact]
+    public async Task Bare_unallowlisted_provider_tokens_and_mismatched_families_are_rejected_without_leaking()
+    {
+        using var temp = new TempDirectory();
+        var commit = new string('d', 40);
+        var pyManifest = Manifest("scan-py-token", "py-token-allowlist", commit, "python-adapter/0.6.0");
+        var tsManifest = Manifest("scan-ts-token", "ts-token-allowlist", commit, "tracemap-typescript/0.3.0");
+
+        var validPy = SettingFact(
+            "py-valid-setting",
+            pyManifest,
+            "python",
+            RuleIds.PythonDeclarativeDbSettings,
+            "python-declarative-db-settings",
+            "python-declarative-db-settings/0.1.0",
+            "billing/settings.py",
+            10,
+            14,
+            "billing",
+            "billing/pyproject.toml",
+            "package",
+            "django.databases.default.engine",
+            "django-settings",
+            "django.db.backends.postgresql",
+            "postgresql");
+
+        // Bare identifier-shaped credential with no URL or key=value syntax: must fail closed against Python allowlist!
+        var bareSecretToken = validPy with
+        {
+            FactId = "py-bare-secret-token",
+            Properties = new Dictionary<string, string>(validPy.Properties)
+            {
+                ["providerToken"] = SecretSentinel
+            }
+        };
+        // Cross-source / mismatched family: Django sqlite3 token claiming postgresql family.
+        var mismatchedFamily = validPy with
+        {
+            FactId = "py-mismatched-family",
+            Properties = new Dictionary<string, string>(validPy.Properties)
+            {
+                ["providerToken"] = "django.db.backends.sqlite3",
+                ["providerFamily"] = "postgresql"
+            }
+        };
+        // Bare secret in settingSource.
+        var bareSecretSource = validPy with
+        {
+            FactId = "py-bare-secret-source",
+            Properties = new Dictionary<string, string>(validPy.Properties)
+            {
+                ["settingSource"] = SecretSentinel
+            }
+        };
+        // Bare secret in closed-vocabulary SqlResourceDeclared fields.
+        var bareSecretSqlResource = SqlResourceFact(
+            "py-bare-secret-sql",
+            pyManifest,
+            "python",
+            RuleIds.PythonDatabaseSqlResource,
+            "python-declarative-db-settings",
+            "python-declarative-db-settings/0.1.0",
+            "billing/sql/001.sql",
+            EvidenceTiers.Tier2Structural,
+            "billing",
+            "billing/pyproject.toml",
+            "package",
+            "owned",
+            "explicit-sql-ownership-manifest",
+            "billing-sql",
+            explicitIntentEngine: SecretSentinel,
+            configuredFamily: "postgresql",
+            resolvedProviderFamily: "postgresql",
+            resolvedProviderBasis: "declarative-database-setting",
+            lowerLayerDisagreement: "false");
+
+        // Cross-setting-source token on TypeScript: Drizzle-only "turso" under "prisma-schema" must be rejected!
+        var drizzleTokenInPrisma = SettingFact(
+            "ts-drizzle-in-prisma",
+            tsManifest,
+            "typescript",
+            RuleIds.TypeScriptDeclarativeDbSettings,
+            "typescript-declarative-db-settings",
+            "typescript-declarative-db-settings/0.1.0",
+            "prisma/schema.prisma",
+            3,
+            5,
+            "orders",
+            "package.json",
+            "package",
+            "datasource.db.provider",
+            "prisma-schema",
+            "turso",
+            "turso");
+
+        var pyFacts = new[] { validPy, bareSecretToken, mismatchedFamily, bareSecretSource, bareSecretSqlResource };
+        var pyIdx = Path.Combine(temp.Path, "py-token.sqlite");
+        var tsIdx = Path.Combine(temp.Path, "ts-token.sqlite");
+        var combinedIdx = Path.Combine(temp.Path, "combined-token.sqlite");
+        var beforeSingle = Path.Combine(temp.Path, "before-single.sqlite");
+        var beforeCombined = Path.Combine(temp.Path, "before-combined.sqlite");
+        SqliteIndexWriter.Write(pyIdx, pyManifest, pyFacts);
+        SqliteIndexWriter.Write(tsIdx, tsManifest, [drizzleTokenInPrisma]);
+        SqliteIndexWriter.Write(beforeSingle, Manifest("before", "empty", new string('e', 40), "tracemap/0.1.0"), []);
+        await CombinedIndexBuilder.CombineAsync(new CombineOptions([pyIdx, tsIdx], combinedIdx, ["py-tok", "ts-tok"]));
+        await CombinedIndexBuilder.CombineAsync(new CombineOptions([beforeSingle], beforeCombined, ["before"]));
+
+        var design = await DatabaseDesignReviewReporter.WriteAsync(
+            new DatabaseDesignReviewOptions(combinedIdx, Path.Combine(temp.Path, "design")));
+        var release = await ReleaseReviewReporter.WriteAsync(
+            new ReleaseReviewOptions(beforeCombined, combinedIdx, Path.Combine(temp.Path, "release"), Scope: "sql-evidence"));
+        var runbook = SqlRunbookPacketBuilder.Build(new ScanResult(pyManifest, pyFacts, []));
+        var markdown = MarkdownReportWriter.Build(new ScanResult(pyManifest, pyFacts, []));
+
+        var explorerIn = Path.Combine(temp.Path, "explorer-in");
+        var explorerOut = Path.Combine(temp.Path, "explorer-out");
+        Directory.CreateDirectory(explorerIn);
+        await ManifestWriter.WriteAsync(Path.Combine(explorerIn, "scan-manifest.json"), pyManifest);
+        await JsonlFactWriter.WriteAsync(Path.Combine(explorerIn, "facts.ndjson"), pyFacts);
+        var explorer = await StaticHtmlEvidenceExplorer.GenerateAsync(new StaticHtmlEvidenceExplorerOptions(explorerIn, explorerOut));
+
+        var outputsToInspect = new List<string>
+        {
+            await File.ReadAllTextAsync(design.JsonPath!),
+            await File.ReadAllTextAsync(design.MarkdownPath!),
+            await File.ReadAllTextAsync(release.JsonPath!),
+            await File.ReadAllTextAsync(release.MarkdownPath!),
+            JsonSerializer.Serialize(runbook, SqlRunbookPacketWriter.JsonOptions),
+            SqlRunbookPacketWriter.RenderMarkdown(runbook),
+            markdown
+        };
+        foreach (var file in Directory.GetFiles(explorerOut, "*", SearchOption.AllDirectories))
+        {
+            outputsToInspect.Add(await File.ReadAllTextAsync(file));
+        }
+
+        foreach (var text in outputsToInspect)
+        {
+            Assert.DoesNotContain(SecretSentinel, text, StringComparison.Ordinal);
+        }
+
+        // Only validPy survives; all 5 tampered/mismatched facts are rejected with provenance gaps.
+        var singleDesign = Assert.Single(design.Report.GlobalObjects, o => o.EvidenceKind == "declarative-database-setting");
+        Assert.Equal("python:django.databases.default.engine=postgresql", singleDesign.DisplayName);
+        Assert.DoesNotContain(design.Report.GlobalObjects, o => o.EvidenceKind == "standalone-sql-resource");
+        Assert.Equal(5, design.Report.Gaps.Count(g => g.GapKind == "DeclarativeDatabaseSettingsProvenanceUnavailable"));
+
+        var singleRelease = Assert.Single(release.Report.SqlEvidence.Findings, f => MetadataValue(f.Metadata, "evidenceKind") == "declarative-database-setting");
+        Assert.Equal("python:django.databases.default.engine=postgresql", singleRelease.DisplayName);
+        Assert.DoesNotContain(release.Report.SqlEvidence.Findings, f => MetadataValue(f.Metadata, "evidenceKind") == "standalone-sql-resource");
+        Assert.Equal(5, release.Report.SqlEvidence.Gaps.Count(g => g.GapKind == "DeclarativeDatabaseSettingsProvenanceUnavailable"));
+
+        Assert.Equal("reduced", runbook.Coverage.Status);
+        Assert.Equal(4, runbook.Gaps.Count(g => g.Code == "DeclarativeDatabaseSettingsProvenanceUnavailable"));
+        Assert.Single(explorer.Data.EvidenceRows, r => r.RuleId == RuleIds.PythonDeclarativeDbSettings);
+        Assert.Equal(4, explorer.Data.Gaps.Count(g => g.RuleId == StaticHtmlEvidenceExplorer.DeclarativeDatabaseSettingsMetadataUnavailableRuleId));
     }
 
     [Fact]

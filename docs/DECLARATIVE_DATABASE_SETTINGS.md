@@ -154,7 +154,7 @@ Unmapped `.sql` files — even when placed inside a package directory — stay `
 ### 4. Swift Adapter (`FX-14c`, Implemented — `tracemap-swift/0.3.0`, `swift-declarative-db-settings`, extractor version `0.1.0`)
 
 - Rules: `swift.database.declarative-settings.v1`, `swift.database.sql-resource.v1`, `swift.database.declarative-settings.gap.v1` (`adapter="swift"`).
-- **Vapor Fluent `databases.use(...)` dialect factories (`fluentDialectAllowlist`, `settingSource="vapor-fluent-swift"`):**
+- **Vapor Fluent `databases.use(...)` dialect factories (`fluentDialectAllowlist`, `settingSource="vapor-fluent"`):**
   - `postgres` -> `postgresql`
   - `mysql` -> `mysql`
   - `sqlite` -> `sqlite`
