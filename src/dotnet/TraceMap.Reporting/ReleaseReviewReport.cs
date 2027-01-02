@@ -1130,22 +1130,11 @@ public static class ReleaseReviewReporter
             {
                 if (!DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(input.Result.Manifest, fact))
                 {
-                    var sanitizedEvidence = new SqlRunbookEvidence(
-                        fact.RuleId,
-                        EvidenceTiers.Tier4Unknown,
-                        fact.CommitSha,
-                        CombinedReportHelpers.SafePath(fact.Evidence.FilePath),
-                        new SqlRunbookLineSpan(fact.Evidence.StartLine, fact.Evidence.EndLine),
-                        DeclarativeDatabaseSettingsContract.SafeDisplayValue(fact.Evidence.ExtractorId),
-                        DeclarativeDatabaseSettingsContract.SafeDisplayValue(fact.Evidence.ExtractorVersion),
-                        "reduced",
-                        [fact.FactId],
-                        ["Unverified declarative database settings fact omitted; raw upstream properties and limitations were not projected."]);
                     gaps.Add(SqlEvidenceGap(
                         input.SourceLabel,
                         "DeclarativeDatabaseSettingsProvenanceUnavailable",
                         "A declarative database setting or standalone SQL resource fact lacks compatible commit/extractor/producer provenance and was not projected.",
-                        sanitizedEvidence));
+                        DeclarativeDatabaseSettingsContract.CreateSanitizedRejectedEvidence(fact, fact.CommitSha)));
                     continue;
                 }
 
@@ -1215,7 +1204,7 @@ public static class ReleaseReviewReporter
                 findings.Add(SqlEvidenceFinding(input.SourceLabel, "protected-step", protectedStep.Classification, ReleaseReviewClassifications.ReviewRecommended, protectedStep.Evidence,
                     [Pair("categories", string.Join(',', protectedStep.Categories)), Pair("ownerHandling", protectedStep.OwnerHandling)]));
             }
-            foreach (var gap in packet.Gaps)
+            foreach (var gap in packet.Gaps.Where(gap => gap.Code != "DeclarativeDatabaseSettingsProvenanceUnavailable"))
                 gaps.Add(SqlEvidenceGap(input.SourceLabel, gap.Code, $"Upstream SQL {gap.Category} evidence recorded a bounded static-analysis gap.", gap.Evidence));
             foreach (var question in packet.OwnerQuestions)
                 gaps.Add(SqlEvidenceGap(input.SourceLabel, "OwnerQuestion", question.Question, question.Evidence));

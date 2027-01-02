@@ -575,6 +575,9 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
             new DatabaseDesignReviewOptions(cleanIdx, Path.Combine(temp.Path, "clean-design")));
         Assert.DoesNotContain(cleanDesign.GlobalObjects, o => o.EvidenceKind is "declarative-database-setting" or "standalone-sql-resource");
 
+        var cleanRunbook = SqlRunbookPacketBuilder.Build(new ScanResult(legacyManifest, [cleanLegacyFact], []));
+        Assert.Empty(cleanRunbook.Gaps);
+
         // Part B: Spoofed pre-#1031 index carrying injected declarative DB facts -> rejected across every consumer!
         var spoofedFacts = new[]
         {
@@ -602,8 +605,18 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
         Assert.DoesNotContain("## Declarative Database Settings", markdown, StringComparison.Ordinal);
         Assert.DoesNotContain("## Standalone SQL Resources", markdown, StringComparison.Ordinal);
 
+        // SqlRunbookPacket must preserve a sanitized provenance gap and reduced coverage rather than reporting complete-static-evidence!
         var runbook = SqlRunbookPacketBuilder.Build(new ScanResult(legacyManifest, spoofedFacts, []));
-        Assert.Empty(runbook.Gaps);
+        Assert.Equal("reduced", runbook.Coverage.Status);
+        Assert.Contains("sql-static-analysis", runbook.Coverage.ReducedComponents);
+        Assert.Equal(3, runbook.Gaps.Count);
+        Assert.All(runbook.Gaps, gap =>
+        {
+            Assert.Equal("DeclarativeDatabaseSettingsProvenanceUnavailable", gap.Code);
+            Assert.Equal("declarative-database-settings", gap.Category);
+        });
+        Assert.Contains(runbook.StopConditions, s => s.Code == "resolve-declarative-database-settings-gap");
+        Assert.Contains(runbook.OwnerQuestions, q => q.Question.Contains("declarative database settings", StringComparison.OrdinalIgnoreCase));
 
         var explorerIn = Path.Combine(temp.Path, "explorer-in");
         var explorerOut = Path.Combine(temp.Path, "explorer-out");
@@ -800,6 +813,30 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
                 ["limitations"] = $"Leaked url {SecretConnectionUrl}"
             }
         };
+        var factWithSecretInRuleLimitations = cleanFact with
+        {
+            FactId = "py-secret-rule-limitations",
+            Properties = new Dictionary<string, string>(cleanFact.Properties)
+            {
+                ["ruleLimitations"] = $"password={SecretSentinel}"
+            }
+        };
+        var factWithSecretInLimitationAlias = cleanFact with
+        {
+            FactId = "py-secret-limitation-alias",
+            Properties = new Dictionary<string, string>(cleanFact.Properties)
+            {
+                ["limitation"] = $"Host=prod;Password={SecretSentinel}"
+            }
+        };
+        var factWithSecretInCoverageLabel = cleanFact with
+        {
+            FactId = "py-secret-coverage-label",
+            Properties = new Dictionary<string, string>(cleanFact.Properties)
+            {
+                ["coverageLabel"] = $"password={SecretSentinel}"
+            }
+        };
         var gapWithSecretExtra = GapFact(
             "py-secret-gap",
             pyManifest,
@@ -815,8 +852,57 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
             "django.databases.default.engine",
             "django-settings",
             extra: new Dictionary<string, string> { ["rejectedLiteral"] = SecretConnectionUrl });
+        var gapWithSecretRuleLimitations = GapFact(
+            "py-secret-gap-rule-limitations",
+            pyManifest,
+            "python",
+            RuleIds.PythonDeclarativeDbSettingsGap,
+            "python-declarative-db-settings",
+            "python-declarative-db-settings/0.1.0",
+            "billing/settings.py",
+            "billing",
+            "billing/pyproject.toml",
+            "package",
+            "declarative-setting-unsupported-token",
+            "django.databases.default.engine",
+            "django-settings",
+            extra: new Dictionary<string, string>
+            {
+                ["ruleLimitations"] = $"password={SecretSentinel}",
+                ["limitation"] = SecretConnectionUrl
+            });
+        var gapWithBenignAliasesOmitted = GapFact(
+            "py-benign-alias-gap",
+            pyManifest,
+            "python",
+            RuleIds.PythonDeclarativeDbSettingsGap,
+            "python-declarative-db-settings",
+            "python-declarative-db-settings/0.1.0",
+            "billing/settings.py",
+            "billing",
+            "billing/pyproject.toml",
+            "package",
+            "declarative-setting-unsupported-token",
+            "django.databases.default.engine",
+            "django-settings",
+            extra: new Dictionary<string, string>
+            {
+                ["ruleLimitations"] = $"UNCHECKED_ALIAS_{SecretSentinel}",
+                ["limitation"] = $"UNCHECKED_SINGLE_{SecretSentinel}"
+            });
 
-        var tamperedFacts = new[] { factWithExtraSecretProp, factWithSecretInToken, factWithSecretInLimitations, gapWithSecretExtra };
+        var tamperedFacts = new[]
+        {
+            factWithExtraSecretProp,
+            factWithSecretInToken,
+            factWithSecretInLimitations,
+            factWithSecretInRuleLimitations,
+            factWithSecretInLimitationAlias,
+            factWithSecretInCoverageLabel,
+            gapWithSecretExtra,
+            gapWithSecretRuleLimitations,
+            gapWithBenignAliasesOmitted
+        };
         var tamperedIdx = Path.Combine(temp.Path, "tampered.sqlite");
         var beforeIdx = Path.Combine(temp.Path, "before.sqlite");
         SqliteIndexWriter.Write(beforeIdx, Manifest("before", "empty", new string('8', 40), "tracemap/0.1.0"), []);
@@ -859,9 +945,17 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
             Assert.DoesNotContain("postgresql://admin:", text, StringComparison.Ordinal);
         }
 
-        // Fact with secret URL in providerToken must be rejected, never admitted as a declarative setting!
+        // Fact with secret URL in providerToken or limitation aliases must be rejected, never admitted as a declarative setting!
         Assert.DoesNotContain(design.Report.GlobalObjects, o => o.Evidence.SupportingFactIds.Contains("py-secret-token", StringComparer.Ordinal));
         Assert.DoesNotContain(release.Report.SqlEvidence.Findings, f => f.SupportingFactIds.Contains("py-secret-token", StringComparer.Ordinal));
+        Assert.DoesNotContain(release.Report.SqlEvidence.Findings, f => f.SupportingFactIds.Contains("py-secret-rule-limitations", StringComparer.Ordinal));
+        Assert.DoesNotContain(release.Report.SqlEvidence.Findings, f => f.SupportingFactIds.Contains("py-secret-limitation-alias", StringComparer.Ordinal));
+        Assert.DoesNotContain(release.Report.SqlEvidence.Findings, f => f.SupportingFactIds.Contains("py-secret-coverage-label", StringComparer.Ordinal));
+
+        // Runbook retains reduced coverage and provenance gaps for every rejected declarative DB fact!
+        Assert.Equal("reduced", runbook.Coverage.Status);
+        Assert.Contains(runbook.Gaps, g => g.Code == "DeclarativeDatabaseSettingsProvenanceUnavailable" && g.Category == "declarative-database-settings");
+        Assert.Contains(runbook.StopConditions, s => s.Code == "resolve-declarative-database-settings-gap");
     }
 
     [Fact]

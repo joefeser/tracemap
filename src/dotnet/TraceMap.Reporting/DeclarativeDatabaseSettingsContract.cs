@@ -239,6 +239,7 @@ internal static class DeclarativeDatabaseSettingsContract
 
         var evidence = fact.Evidence;
         if (string.IsNullOrWhiteSpace(evidence.FilePath)
+            || ContainsSecretMaterial(evidence.FilePath)
             || evidence.StartLine <= 0
             || evidence.EndLine < evidence.StartLine
             || !string.IsNullOrEmpty(evidence.SnippetHash)
@@ -256,6 +257,30 @@ internal static class DeclarativeDatabaseSettingsContract
 
         var limitations = props.GetValueOrDefault("limitations");
         if (string.IsNullOrWhiteSpace(limitations) || ContainsSecretMaterial(limitations))
+        {
+            return false;
+        }
+
+        var limitationAlias = props.GetValueOrDefault("limitation");
+        if (!string.IsNullOrEmpty(limitationAlias) && ContainsSecretMaterial(limitationAlias))
+        {
+            return false;
+        }
+
+        var ruleLimitationsAlias = props.GetValueOrDefault("ruleLimitations");
+        if (!string.IsNullOrEmpty(ruleLimitationsAlias) && ContainsSecretMaterial(ruleLimitationsAlias))
+        {
+            return false;
+        }
+
+        var coverageLabel = props.GetValueOrDefault("coverageLabel");
+        if (!string.IsNullOrEmpty(coverageLabel) && !IsSafeClosedValue(coverageLabel))
+        {
+            return false;
+        }
+
+        var coverage = props.GetValueOrDefault("coverage");
+        if (!string.IsNullOrEmpty(coverage) && !IsSafeClosedValue(coverage))
         {
             return false;
         }
@@ -365,7 +390,12 @@ internal static class DeclarativeDatabaseSettingsContract
             }
 
             var gapKind = props.GetValueOrDefault("gapKind") ?? props.GetValueOrDefault("category");
-            return !string.IsNullOrWhiteSpace(gapKind) && IsSafeClosedValue(gapKind);
+            var category = props.GetValueOrDefault("category");
+            var classification = props.GetValueOrDefault("classification");
+            return !string.IsNullOrWhiteSpace(gapKind)
+                && IsSafeClosedValue(gapKind)
+                && (string.IsNullOrEmpty(category) || IsSafeClosedValue(category))
+                && (string.IsNullOrEmpty(classification) || IsSafeClosedValue(classification));
         }
 
         return false;
@@ -449,6 +479,35 @@ internal static class DeclarativeDatabaseSettingsContract
         }
 
         return "reduced-static-declarative-db-settings";
+    }
+
+    public static SqlRunbookEvidence CreateSanitizedRejectedEvidence(CodeFact fact, string commitSha)
+    {
+        var rawPath = fact.Evidence?.FilePath;
+        var safePath = string.IsNullOrWhiteSpace(rawPath) || ContainsSecretMaterial(rawPath)
+            ? string.Empty
+            : CombinedReportHelpers.SafePath(rawPath);
+        if (safePath == "n/a")
+        {
+            safePath = string.Empty;
+        }
+
+        var startLine = fact.Evidence?.StartLine ?? 0;
+        var endLine = fact.Evidence?.EndLine ?? 0;
+        if (startLine < 0) startLine = 0;
+        if (endLine < startLine) endLine = startLine;
+
+        return new SqlRunbookEvidence(
+            fact.RuleId,
+            EvidenceTiers.Tier4Unknown,
+            IsKnownCommitSha(commitSha) ? commitSha : "unknown",
+            safePath,
+            new SqlRunbookLineSpan(startLine, endLine),
+            SafeDisplayValue(fact.Evidence?.ExtractorId),
+            SafeDisplayValue(fact.Evidence?.ExtractorVersion),
+            "reduced",
+            [fact.FactId],
+            ["Unverified declarative database settings fact omitted; raw upstream properties and limitations were not projected."]);
     }
 
     private static string SafeMetadataValue(string key, string? raw)
