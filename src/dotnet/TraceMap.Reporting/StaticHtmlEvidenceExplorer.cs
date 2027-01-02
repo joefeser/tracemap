@@ -286,6 +286,7 @@ public static partial class StaticHtmlEvidenceExplorer
     public const string NoNetworkAssetsRuleId = "explorer.render.no-network-assets.v1";
     public const string PartialSectionRuleId = "explorer.render.partial-section.v1";
     public const string FrameworkMigrationMetadataUnavailableRuleId = "explorer.input.framework-migration-metadata-unavailable.v1";
+    public const string DeclarativeDatabaseSettingsMetadataUnavailableRuleId = "explorer.input.declarative-db-settings-metadata-unavailable.v1";
     public const string SectionStatusRuleId = "explorer.render.section-status.v1";
     public const string CompatibilityLedgerRuleId = "explorer.render.compatibility-ledger.v1";
     public const string ReleaseReviewInputRuleId = "explorer.input.release-review.v1";
@@ -579,6 +580,34 @@ public static partial class StaticHtmlEvidenceExplorer
                     ? null
                     : RegisterFrameworkMigrationLimitation(fact, frameworkMetadata.Limitation, limitations);
 
+                var declarativeDbMetadata = DeclarativeDatabaseSettingsMetadata(fact, manifest, sourceCommitSha);
+                if (declarativeDbMetadata.IsDeclarativeDb && !declarativeDbMetadata.IsValid)
+                {
+                    gaps.Add(CreateGap(
+                        $"declarative-db-settings-metadata-{Hash(fact.FactId, 16)}",
+                        DeclarativeDatabaseSettingsMetadataUnavailableRuleId,
+                        "declarative-db-settings-metadata-unavailable",
+                        SourceId,
+                        "evidence-rows",
+                        "PartialAnalysis",
+                        "A declarative database setting or standalone SQL resource fact failed provenance, secret-safety, or bounded limitation verification, so the evidence row was omitted.",
+                        SafeSupportIds([fact.FactId])));
+                    RecordOmittedFactProperties(fact, redactions);
+                    continue;
+                }
+
+                var declarativeDbLimitationId = declarativeDbMetadata.Limitation is null
+                    ? null
+                    : RegisterDeclarativeDatabaseSettingsLimitation(fact, declarativeDbMetadata.Limitation, limitations);
+
+                var effectiveCoverageLabel = frameworkMetadata.CoverageLabel
+                    ?? declarativeDbMetadata.CoverageLabel
+                    ?? (coverageLabels.Count == 0 ? "UnknownCoverage" : coverageLabels.First());
+                var rowLimitationIds = new[] { frameworkLimitationId, declarativeDbLimitationId }
+                    .Where(id => id is not null)
+                    .Select(id => id!)
+                    .ToArray();
+
                 if (evidence is null)
                 {
                     gaps.Add(CreateGap(
@@ -587,7 +616,7 @@ public static partial class StaticHtmlEvidenceExplorer
                         "missing-evidence-span",
                         "artifact:facts-ndjson",
                         "evidence-rows",
-                        frameworkMetadata.CoverageLabel ?? (coverageLabels.Count == 0 ? "UnknownCoverage" : coverageLabels.First()),
+                        effectiveCoverageLabel,
                         "An evidence row did not include a file span, so the explorer rendered the row with partial span metadata.",
                         [fact.FactId]));
                 }
@@ -606,9 +635,9 @@ public static partial class StaticHtmlEvidenceExplorer
                     evidence?.StartLine,
                     evidence?.EndLine,
                     evidence is null ? "n/a" : SafeSnippetHash(evidence.SnippetHash, redactions),
-                    frameworkMetadata.CoverageLabel ?? (coverageLabels.Count == 0 ? "UnknownCoverage" : coverageLabels.First()),
+                    effectiveCoverageLabel,
                     SafeClosedText(evidence?.ExtractorVersion, "extractor-version", redactions),
-                    frameworkLimitationId is null ? [] : [frameworkLimitationId]));
+                    rowLimitationIds));
                 RecordOmittedFactProperties(fact, redactions);
 
                 if (fact.FactType == FactTypes.AnalysisGap)
@@ -620,7 +649,7 @@ public static partial class StaticHtmlEvidenceExplorer
                         "analysis-gap",
                         SourceId,
                         "coverage",
-                        frameworkMetadata.CoverageLabel ?? (coverageLabels.Count == 0 ? "UnknownCoverage" : coverageLabels.First()),
+                        effectiveCoverageLabel,
                         "Input facts contain an AnalysisGap row. The explorer preserves it as a coverage limitation without deriving a new conclusion.",
                         [fact.FactId]));
                 }
@@ -1052,6 +1081,73 @@ public static partial class StaticHtmlEvidenceExplorer
         };
 
         return (true, shapeValid, shapeValid ? coverage : null, shapeValid ? limitation : null);
+    }
+
+    private static (bool IsDeclarativeDb, bool IsValid, string? CoverageLabel, string? Limitation) DeclarativeDatabaseSettingsMetadata(
+        CodeFact fact,
+        ScanManifest? manifest,
+        string? expectedCommitSha)
+    {
+        if (!DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(fact.RuleId))
+        {
+            return (false, true, null, null);
+        }
+
+        if (!DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(manifest, fact, expectedCommitSha))
+        {
+            return (true, false, null, null);
+        }
+
+        var limitation = fact.Properties?.GetValueOrDefault("limitations");
+        if (string.IsNullOrWhiteSpace(limitation))
+        {
+            return (true, false, null, null);
+        }
+
+        return (true, true, DeclarativeDatabaseSettingsContract.CoverageLabelFor(fact), limitation);
+    }
+
+    private static string RegisterDeclarativeDatabaseSettingsLimitation(
+        CodeFact fact,
+        string message,
+        List<ExplorerLimitation> limitations)
+    {
+        var idPart = fact.FactType switch
+        {
+            FactTypes.DatabaseSettingDeclared => "declarative-db-settings-static-boundary",
+            FactTypes.SqlResourceDeclared => "standalone-sql-resource-static-boundary",
+            _ => "declarative-db-settings-gap-static-boundary"
+        };
+        var limitationId = $"limitation:{idPart}";
+        var supportIds = SafeSupportIds([fact.FactId]);
+        var existingIndex = limitations.FindIndex(limitation => limitation.LimitationId == limitationId);
+        if (existingIndex < 0)
+        {
+            limitations.Add(new ExplorerLimitation(
+                limitationId,
+                fact.RuleId,
+                Tier4Unknown,
+                "declarative-db-settings-static-boundary",
+                "evidence-rows",
+                SourceId,
+                "Prevents runtime provider selection, connection inspection, parser-switching, and execution claims.",
+                message,
+                supportIds));
+        }
+        else
+        {
+            var existing = limitations[existingIndex];
+            limitations[existingIndex] = existing with
+            {
+                SupportIds = existing.SupportIds
+                    .Concat(supportIds)
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(value => value, StringComparer.Ordinal)
+                    .ToArray()
+            };
+        }
+
+        return limitationId;
     }
 
     private static string RegisterFrameworkMigrationLimitation(
@@ -2344,6 +2440,7 @@ public static partial class StaticHtmlEvidenceExplorer
             Rule(NoNetworkAssetsRuleId, "Explorer local no-network assets", "Documents that generated HTML uses only bundled local CSS and JavaScript assets."),
             Rule(PartialSectionRuleId, "Explorer partial section", "Marks unavailable first-slice sections and missing optional artifacts as partial rather than empty."),
             Rule(FrameworkMigrationMetadataUnavailableRuleId, "Framework migration metadata unavailable", "Omits framework migration rows whose bounded coverage or limitation metadata is missing or unexpected."),
+            Rule(DeclarativeDatabaseSettingsMetadataUnavailableRuleId, "Declarative database settings metadata unavailable", "Omits declarative database setting, standalone SQL resource, or gap rows whose producer provenance, secret-safety invariants, or limitation metadata cannot be verified."),
             Rule(SectionStatusRuleId, "Explorer section status", "Records deterministic section availability labels derived from compatible generated artifacts and rule-backed gaps."),
             Rule(CompatibilityLedgerRuleId, "Explorer compatibility ledger", "Records deterministic artifact, section, safety-profile, and claim-metadata compatibility states without reading unsupported content."),
             Rule(ReleaseReviewInputRuleId, "Explorer release-review compatibility reader", "Validates bounded release-review v1.2 identity, snapshot shape, coverage, and content provenance without rendering report findings."),

@@ -44,7 +44,11 @@ public static class SqlRunbookPacketBuilder
     {
         validationComposition ??= SqlValidationComposition.Empty;
         var commitSha = result.Manifest.CommitSha ?? "unknown";
-        var sqlFacts = result.Facts.Where(IsSqlFact).ToArray();
+        var sqlFacts = result.Facts
+            .Where(f => IsSqlFact(f)
+                && (!DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(f.RuleId)
+                    || DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(result.Manifest, f)))
+            .ToArray();
         var contexts = sqlFacts
             .Where(f => f.FactType is FactTypes.SqlExecutionContextDeclared or FactTypes.SqlExecutionContextCandidate)
             .Where(f => f.Evidence is not null)
@@ -110,7 +114,7 @@ public static class SqlRunbookPacketBuilder
             .Select(f => new SqlRunbookCleanup(Ordinal(f), "intended-by-script", Evidence(f, commitSha))).ToArray();
         var staticGaps = sqlFacts.Where(f => f.FactType == FactTypes.AnalysisGap && f.Evidence is not null)
             .OrderBy(FactOrder).Select(f => new SqlRunbookGap(
-                Value(f, "gapKind", Value(f, "classification", "unknown-static-gap")), GapCategory(f.RuleId), Evidence(f, commitSha)))
+                Value(f, "gapKind", Value(f, "category", Value(f, "classification", "unknown-static-gap"))), GapCategory(f.RuleId), Evidence(f, commitSha)))
             .ToArray();
         var gaps = staticGaps
             .Concat(validationComposition.Gaps.Select(gap => new SqlRunbookGap(
@@ -186,7 +190,8 @@ public static class SqlRunbookPacketBuilder
 
     private static bool IsSqlFact(CodeFact f) => f.RuleId.StartsWith("database.sql.", StringComparison.Ordinal)
         || f.RuleId.StartsWith("database.postgres.", StringComparison.Ordinal)
-        || f.RuleId is RuleIds.DatabaseSqlProjectRefactorIntent or RuleIds.DatabaseSqlProjectRefactorIntentGap;
+        || f.RuleId is RuleIds.DatabaseSqlProjectRefactorIntent or RuleIds.DatabaseSqlProjectRefactorIntentGap
+        || DeclarativeDatabaseSettingsContract.IsDeclarativeDbGapRule(f.RuleId);
     private static string ContextKey(CodeFact f) => string.Join('|', Value(f, "engineFamily", "unknown"), Value(f, "serverRole", "unknown"), Value(f, "databaseRole", "unknown"), Value(f, "schemaRole", "unspecified"), Value(f, "executionMode", "unknown"));
     private static string? ContextSourcePath(CodeFact fact)
     {
@@ -241,8 +246,29 @@ public static class SqlRunbookPacketBuilder
         && !value.Equals("unknown", StringComparison.OrdinalIgnoreCase)
         && value.Trim('0').Length > 0;
     private static string MilestoneKind(string kind) => kind switch { "extension" => "extension", "foreign-server" => "foreign-server", "server-grant" => "permission", "user-mapping" => "user-mapping", "schema-import" or "foreign-table" => "schema-import-or-foreign-table", "publication" => "publication", "subscription" => "subscription", "scheduled-operation" => "scheduled-job", _ => "unknown" };
-    private static string GapCategory(string rule) => rule switch { RuleIds.DatabaseSqlContextGap => "context", RuleIds.DatabaseSqlSecretSafetyGap => "protected-material", RuleIds.DatabasePostgresPermissionGap or RuleIds.DatabaseSqlPermissionGap => "permission", RuleIds.DatabasePostgresArchiveLinkGap => "archive-link", RuleIds.DatabasePostgresSchemaMigrationGap or RuleIds.DatabaseSqlSchemaMigrationGap => "schema-migration", RuleIds.DatabaseSqlOwnershipGap => "sql-ownership", _ => "coverage" };
-    private static string Question(string category) => category switch { "context" => "Who will verify the active categorical context before manual execution?", "protected-material" => "Who owns the approved handling process for protected material?", "permission" => "Who owns validation of unresolved permission prerequisite candidates?", "archive-link" => "Who owns review of incomplete archive-link evidence?", "schema-migration" => "Who owns review of incomplete schema and migration evidence?", "sql-ownership" => "Who owns confirmation of SQL project ownership and layered provider attribution?", "observed-validation" => "Who owns correction or replacement of the rejected validation summary?", _ => "Who owns resolution of reduced static-analysis coverage?" };
+    private static string GapCategory(string rule) => rule switch
+    {
+        RuleIds.DatabaseSqlContextGap => "context",
+        RuleIds.DatabaseSqlSecretSafetyGap => "protected-material",
+        RuleIds.DatabasePostgresPermissionGap or RuleIds.DatabaseSqlPermissionGap => "permission",
+        RuleIds.DatabasePostgresArchiveLinkGap => "archive-link",
+        RuleIds.DatabasePostgresSchemaMigrationGap or RuleIds.DatabaseSqlSchemaMigrationGap => "schema-migration",
+        RuleIds.DatabaseSqlOwnershipGap => "sql-ownership",
+        _ when DeclarativeDatabaseSettingsContract.IsDeclarativeDbGapRule(rule) => "declarative-database-settings",
+        _ => "coverage"
+    };
+    private static string Question(string category) => category switch
+    {
+        "context" => "Who will verify the active categorical context before manual execution?",
+        "protected-material" => "Who owns the approved handling process for protected material?",
+        "permission" => "Who owns validation of unresolved permission prerequisite candidates?",
+        "archive-link" => "Who owns review of incomplete archive-link evidence?",
+        "schema-migration" => "Who owns review of incomplete schema and migration evidence?",
+        "sql-ownership" => "Who owns confirmation of SQL project ownership and layered provider attribution?",
+        "declarative-database-settings" => "Who owns confirmation of declarative database settings and standalone SQL resource attribution?",
+        "observed-validation" => "Who owns correction or replacement of the rejected validation summary?",
+        _ => "Who owns resolution of reduced static-analysis coverage?"
+    };
 }
 
 public static class SqlRunbookPacketWriter

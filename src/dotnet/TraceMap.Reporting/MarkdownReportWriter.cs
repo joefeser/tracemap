@@ -209,6 +209,7 @@ public static class MarkdownReportWriter
         AddSqlExecutionContext(lines, result);
         AddProjectOwnershipAndAttribution(lines, result);
         AddEfCoreMigrationProviderLinkage(lines, result);
+        AddDeclarativeDatabaseSettings(lines, result);
         AddSqlProtectedMaterial(lines, result);
         AddPostgresArchiveLinks(lines, result);
         AddPostgresPermissionPrerequisites(lines, result);
@@ -1158,6 +1159,80 @@ public static class MarkdownReportWriter
         }
         if (scopes.Length > 50)
             lines.Add($"- Omitted `{scopes.Length - 50}` additional EF Core migration provider-scope rows; full evidence remains in `facts.ndjson` and `index.sqlite`.");
+    }
+
+    private static void AddDeclarativeDatabaseSettings(List<string> lines, ScanResult result)
+    {
+        var settings = result.Facts
+            .Where(f => f.FactType == FactTypes.DatabaseSettingDeclared
+                && DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(result.Manifest, f))
+            .OrderBy(f => f.Evidence.FilePath, StringComparer.Ordinal)
+            .ThenBy(f => f.Evidence.StartLine)
+            .ThenBy(f => f.FactId, StringComparer.Ordinal)
+            .ToArray();
+        var sqlResources = result.Facts
+            .Where(f => f.FactType == FactTypes.SqlResourceDeclared
+                && DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(result.Manifest, f))
+            .OrderBy(f => f.Evidence.FilePath, StringComparer.Ordinal)
+            .ThenBy(f => f.Evidence.StartLine)
+            .ThenBy(f => f.FactId, StringComparer.Ordinal)
+            .ToArray();
+
+        if (settings.Length == 0 && sqlResources.Length == 0)
+            return;
+
+        if (settings.Length > 0)
+        {
+            lines.Add("");
+            lines.Add("## Declarative Database Settings");
+            lines.Add("");
+            lines.Add("Secret-safe static declarative database settings only. Only closed allowlisted provider/dialect tokens are retained; connection strings, URLs, credentials, hosts, ports, and `.env` values are excluded. `runtimeUseProven`, `useProven`, and `parserSwitchAllowed` are always `false`.");
+            lines.Add("");
+            lines.Add("| Adapter | Module | Scope | Key | Source | Provider Token | Provider Family | Tier | Location | Runtime Proven |");
+            lines.Add("|---|---|---|---|---|---|---|---|---|---|");
+            foreach (var setting in settings.Take(50))
+            {
+                var adapter = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("adapter")));
+                var module = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("module")));
+                var scope = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("scope")));
+                var key = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("configurationKey")));
+                var source = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("settingSource")));
+                var token = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("providerToken")));
+                var family = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("providerFamily")));
+                var location = DisplayCodeValue($"{CombinedReportHelpers.SafePath(setting.Evidence.FilePath)}:{setting.Evidence.StartLine}");
+                var runtime = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("runtimeUseProven"), "false"));
+                lines.Add($"| `{adapter}` | `{module}` | `{scope}` | `{key}` | `{source}` | `{token}` | `{family}` | `{setting.EvidenceTier}` | `{location}` | `{runtime}` |");
+            }
+            if (settings.Length > 50)
+                lines.Add($"- Omitted `{settings.Length - 50}` additional declarative database setting rows; full evidence remains in `facts.ndjson` and `index.sqlite`.");
+        }
+
+        if (sqlResources.Length > 0)
+        {
+            lines.Add("");
+            lines.Add("## Standalone SQL Resources");
+            lines.Add("");
+            lines.Add("Neutral standalone SQL resource attribution only. Unowned or competing resources remain `Tier4Unknown` with `resolvedProviderFamily=unknown`. `runtimeUseProven`, `useProven`, and `parserSwitchAllowed` are always `false` and never switch the SQL parser.");
+            lines.Add("");
+            lines.Add("| SQL File | Adapter | Ownership | Module | Migration Set | Explicit Intent | Configured | Dependency Hint (`useProven=false`) | Resolved Family | Disagreement | Tier |");
+            lines.Add("|---|---|---|---|---|---|---|---|---|---|---|");
+            foreach (var resource in sqlResources.Take(50))
+            {
+                var sqlPath = DisplayCodeValue(CombinedReportHelpers.SafePath(resource.Evidence.FilePath));
+                var adapter = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("adapter")));
+                var ownership = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("ownershipStatus"), "unowned"));
+                var module = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("module"), "unowned"));
+                var migSet = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("migrationSetId"), "unowned"));
+                var intent = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("explicitIntentEngine")));
+                var cfg = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("configuredFamily")));
+                var dep = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("dependencyHintFamily")));
+                var resolved = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("resolvedProviderFamily")));
+                var disagreement = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("lowerLayerDisagreement"), "false"));
+                lines.Add($"| `{sqlPath}` | `{adapter}` | `{ownership}` | `{module}` | `{migSet}` | `{intent}` | `{cfg}` | `{dep}` | `{resolved}` | `{disagreement}` | `{resource.EvidenceTier}` |");
+            }
+            if (sqlResources.Length > 50)
+                lines.Add($"- Omitted `{sqlResources.Length - 50}` additional standalone SQL resource rows; full evidence remains in `facts.ndjson` and `index.sqlite`.");
+        }
     }
 
     private static void AddSqlRunbookPacketSummary(List<string> lines, ScanResult result, SqlRunbookPacket? suppliedPacket)

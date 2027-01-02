@@ -282,7 +282,19 @@ public static class ReleaseReviewReporter
         RuleIds.DatabaseSqlProjectRefactorIntentGap,
         RuleIds.DatabaseSqlOwnership,
         RuleIds.DatabaseSqlOwnershipGap,
-        RuleIds.DatabaseSqlProviderAttribution
+        RuleIds.DatabaseSqlProviderAttribution,
+        RuleIds.TypeScriptDeclarativeDbSettings,
+        RuleIds.TypeScriptDatabaseSqlResource,
+        RuleIds.TypeScriptDeclarativeDbSettingsGap,
+        RuleIds.PythonDeclarativeDbSettings,
+        RuleIds.PythonDatabaseSqlResource,
+        RuleIds.PythonDeclarativeDbSettingsGap,
+        RuleIds.JvmDeclarativeDbSettings,
+        RuleIds.JvmDatabaseSqlResource,
+        RuleIds.JvmDeclarativeDbSettingsGap,
+        RuleIds.SwiftDeclarativeDbSettings,
+        RuleIds.SwiftDatabaseSqlResource,
+        RuleIds.SwiftDeclarativeDbSettingsGap
     };
 
     private static readonly HashSet<string> SqlSchemaMigrationMetadataKeys = new(StringComparer.Ordinal)
@@ -1111,6 +1123,63 @@ public static class ReleaseReviewReporter
                         .Append(Pair("factType", fact.FactType))));
             }
             foreach (var fact in input.Result.Facts
+                .Where(fact => DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(fact.RuleId))
+                .OrderBy(fact => fact.Evidence.FilePath, StringComparer.Ordinal)
+                .ThenBy(fact => fact.Evidence.StartLine)
+                .ThenBy(fact => fact.FactId, StringComparer.Ordinal))
+            {
+                if (!DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(input.Result.Manifest, fact))
+                {
+                    var sanitizedEvidence = new SqlRunbookEvidence(
+                        fact.RuleId,
+                        EvidenceTiers.Tier4Unknown,
+                        fact.CommitSha,
+                        CombinedReportHelpers.SafePath(fact.Evidence.FilePath),
+                        new SqlRunbookLineSpan(fact.Evidence.StartLine, fact.Evidence.EndLine),
+                        DeclarativeDatabaseSettingsContract.SafeDisplayValue(fact.Evidence.ExtractorId),
+                        DeclarativeDatabaseSettingsContract.SafeDisplayValue(fact.Evidence.ExtractorVersion),
+                        "reduced",
+                        [fact.FactId],
+                        ["Unverified declarative database settings fact omitted; raw upstream properties and limitations were not projected."]);
+                    gaps.Add(SqlEvidenceGap(
+                        input.SourceLabel,
+                        "DeclarativeDatabaseSettingsProvenanceUnavailable",
+                        "A declarative database setting or standalone SQL resource fact lacks compatible commit/extractor/producer provenance and was not projected.",
+                        sanitizedEvidence));
+                    continue;
+                }
+
+                if (fact.FactType == FactTypes.DatabaseSettingDeclared)
+                {
+                    findings.Add(SqlEvidenceFinding(
+                        input.SourceLabel,
+                        "declarative-database-setting",
+                        DeclarativeDatabaseSettingsContract.SafeSettingDisplayName(fact),
+                        ReleaseReviewClassifications.NoActionableEvidence,
+                        SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha),
+                        DeclarativeDatabaseSettingsContract.ProjectSafeMetadata(fact)
+                            .Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value))
+                            .Append(Pair("factType", fact.FactType))));
+                }
+                else if (fact.FactType == FactTypes.SqlResourceDeclared)
+                {
+                    var isCleanOwned = fact.Properties.GetValueOrDefault("ownershipStatus") == "owned"
+                        && fact.Properties.GetValueOrDefault("lowerLayerDisagreement") == "false"
+                        && fact.Properties.GetValueOrDefault("resolvedProviderFamily") != "unknown";
+                    findings.Add(SqlEvidenceFinding(
+                        input.SourceLabel,
+                        "standalone-sql-resource",
+                        DeclarativeDatabaseSettingsContract.SafeSqlResourceDisplayName(fact),
+                        isCleanOwned
+                            ? ReleaseReviewClassifications.NoActionableEvidence
+                            : ReleaseReviewClassifications.ReviewRecommended,
+                        SqlRunbookPacketBuilder.ProjectFactEvidence(fact, fact.CommitSha),
+                        DeclarativeDatabaseSettingsContract.ProjectSafeMetadata(fact)
+                            .Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value))
+                            .Append(Pair("factType", fact.FactType))));
+                }
+            }
+            foreach (var fact in input.Result.Facts
                 .Where(fact => (fact.RuleId is RuleIds.DatabasePostgresSchemaMigration or RuleIds.DatabaseSqlSchemaMigration)
                     && fact.Evidence is not null)
                 .OrderBy(fact => fact.Evidence.FilePath, StringComparer.Ordinal)
@@ -1778,6 +1847,8 @@ public static class ReleaseReviewReporter
                    or facts.rule_id like 'database.postgres.%'
                    or facts.rule_id like 'database.framework-migration.%'
                    or facts.rule_id like 'database.efcore.%'
+                   or facts.rule_id like '%.database.declarative-settings.%'
+                   or facts.rule_id like '%.database.sql-resource.%'
                    or facts.rule_id = @sql_project_refactor_rule
                    or facts.rule_id = @sql_project_refactor_gap_rule
                    or (@include_model_mappings = 1 and facts.rule_id = @ef_rule)
@@ -1799,6 +1870,8 @@ public static class ReleaseReviewReporter
                    or facts.rule_id like 'database.postgres.%'
                    or facts.rule_id like 'database.framework-migration.%'
                    or facts.rule_id like 'database.efcore.%'
+                   or facts.rule_id like '%.database.declarative-settings.%'
+                   or facts.rule_id like '%.database.sql-resource.%'
                    or facts.rule_id = @sql_project_refactor_rule
                    or facts.rule_id = @sql_project_refactor_gap_rule
                    or (@include_model_mappings = 1 and facts.rule_id = @ef_rule)

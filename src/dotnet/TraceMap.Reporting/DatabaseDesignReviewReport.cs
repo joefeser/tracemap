@@ -173,6 +173,8 @@ public static class DatabaseDesignReviewReporter
         FactTypes.SqlMigrationFileDeclared,
         FactTypes.SqlFileOwnershipResolved,
         FactTypes.SqlProviderAttributionResolved,
+        FactTypes.DatabaseSettingDeclared,
+        FactTypes.SqlResourceDeclared,
         FactTypes.FrameworkMigrationContextLinked,
         FactTypes.EfCoreProviderConfigured,
         FactTypes.FrameworkMigrationProviderScopeResolved
@@ -254,7 +256,8 @@ public static class DatabaseDesignReviewReporter
                                  or RuleIds.DatabaseSqlProjectRefactorIntentGap
                                  or RuleIds.DatabaseSqlOwnership
                                  or RuleIds.DatabaseSqlProviderAttribution
-                                 or RuleIds.DatabaseSqlOwnershipGap)
+                                 or RuleIds.DatabaseSqlOwnershipGap
+                             || DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(fact.RuleId))
                          .OrderBy(fact => fact.Evidence.FilePath, StringComparer.Ordinal)
                          .ThenBy(fact => fact.Evidence.StartLine)
                          .ThenBy(fact => fact.FactId, StringComparer.Ordinal))
@@ -263,6 +266,9 @@ public static class DatabaseDesignReviewReporter
                 {
                     var (gapKind, message) = fact.RuleId switch
                     {
+                        _ when DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(fact.RuleId) => (
+                            "DeclarativeDatabaseSettingsProvenanceUnavailable",
+                            "A declarative database setting or standalone SQL resource fact lacks compatible commit/extractor/producer provenance and was not projected."),
                         RuleIds.DatabaseFrameworkMigrationDeclaration
                             or RuleIds.DatabaseFrameworkMigrationOperation
                             or RuleIds.DatabaseFrameworkMigrationGap
@@ -870,7 +876,9 @@ public static class DatabaseDesignReviewReporter
     }
 
     private static bool CompatibleProvenance(ScanManifest manifest, CodeFact fact) =>
-        KnownCommit(manifest.CommitSha)
+        DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(fact.RuleId)
+            ? DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(manifest, fact)
+            : KnownCommit(manifest.CommitSha)
         && KnownCommit(fact.CommitSha)
         && string.Equals(manifest.CommitSha, fact.CommitSha, StringComparison.Ordinal)
         && !string.IsNullOrWhiteSpace(fact.Evidence.ExtractorId)
@@ -912,6 +920,8 @@ public static class DatabaseDesignReviewReporter
             "framework-migration-context-link" => "framework-migration-context-link",
             "efcore-provider-config" => fact.Properties.GetValueOrDefault("providerFamily") ?? "efcore-provider-config",
             "framework-migration-provider-scope" => fact.Properties.GetValueOrDefault("providerScope") ?? "framework-migration-provider-scope",
+            "declarative-database-setting" => DeclarativeDatabaseSettingsContract.SafeSettingDisplayName(fact),
+            "standalone-sql-resource" => DeclarativeDatabaseSettingsContract.SafeSqlResourceDisplayName(fact),
             "sql-project-refactor" => fact.Properties.GetValueOrDefault("operationKind") ?? "refactor-operation",
             "sql-project-refactor-log" => "refactor-log",
             _ => fact.Properties.GetValueOrDefault("tableName") ?? kind
@@ -922,13 +932,21 @@ public static class DatabaseDesignReviewReporter
             .ToArray();
         var safeDisplayName = kind is "migration-operation" or "framework-migration" or "framework-migration-operation" or "snapshot" or "migration-file"
             or "sql-project-refactor" or "sql-project-refactor-log"
+            or "declarative-database-setting" or "standalone-sql-resource"
             ? SafeToken(displayName, kind)
             : SafeIdentifier(displayName, kind);
+        var classification = kind is "migration-operation" or "framework-migration-operation" or "sql-project-refactor"
+            || (kind == "standalone-sql-resource"
+                && (fact.Properties.GetValueOrDefault("lowerLayerDisagreement") == "true"
+                    || fact.Properties.GetValueOrDefault("ownershipStatus") != "owned"
+                    || fact.Properties.GetValueOrDefault("resolvedProviderFamily") == "unknown"))
+            ? "ReviewRecommended"
+            : "StaticEvidence";
         return new DatabaseDesignEvidenceItem(
             StableId("item", sourceLabel, kind, fact.FactId),
             kind,
             safeDisplayName,
-            kind is "migration-operation" or "framework-migration-operation" or "sql-project-refactor" ? "ReviewRecommended" : "StaticEvidence",
+            classification,
             metadata,
             new DatabaseDesignEvidenceRef(
                 fact.RuleId,
@@ -960,6 +978,7 @@ public static class DatabaseDesignReviewReporter
                     or RuleIds.DatabaseFrameworkMigrationProviderScope => "FrameworkMigrationGap",
                 RuleIds.DatabaseSqlSchemaMigrationGap => "SqlSchemaMigrationGap",
                 RuleIds.DatabaseSqlOwnershipGap => "SqlOwnershipGap",
+                _ when DeclarativeDatabaseSettingsContract.IsDeclarativeDbGapRule(fact.RuleId) => "DeclarativeDatabaseSettingsGap",
                 _ => "PostgresSchemaMigrationGap"
             });
         return new DatabaseDesignGap(
@@ -975,6 +994,7 @@ public static class DatabaseDesignReviewReporter
                     or RuleIds.DatabaseFrameworkMigrationProviderScope => "Framework migration evidence has an explicit upstream coverage gap; omitted protected content remains unavailable.",
                 RuleIds.DatabaseSqlSchemaMigrationGap => "Engine-unknown SQL schema/migration evidence has an explicit upstream coverage gap.",
                 RuleIds.DatabaseSqlOwnershipGap => "Static SQL ownership or layered provider-attribution evidence has an explicit upstream coverage gap.",
+                _ when DeclarativeDatabaseSettingsContract.IsDeclarativeDbGapRule(fact.RuleId) => "Cross-adapter declarative database setting or standalone SQL resource evidence has an explicit upstream coverage gap; unresolved settings remain unknown without inspecting secrets.",
                 _ => "PostgreSQL schema/migration evidence has an explicit upstream coverage gap."
             },
             SafeLabel(sourceLabel),
@@ -1505,6 +1525,11 @@ public static class DatabaseDesignReviewReporter
 
     private static IReadOnlyList<KeyValuePair<string, string>> SafeFactMetadata(CodeFact fact)
     {
+        if (DeclarativeDatabaseSettingsContract.IsDeclarativeDbRule(fact.RuleId))
+        {
+            return DeclarativeDatabaseSettingsContract.ProjectSafeMetadata(fact);
+        }
+
         var keys = fact.FactType switch
         {
             FactTypes.PostgresSchemaTableDeclared or FactTypes.SqlSchemaTableDeclared => ["objectKind", "operationKind", "schemaName", "tableName", "coverageLabel", "engineFamily", "engineEvidence", "dialectMarkers"],
@@ -1942,6 +1967,8 @@ public static class DatabaseDesignReviewReporter
         FactTypes.PostgresMigrationFileDeclared or FactTypes.SqlMigrationFileDeclared => "migration-file",
         FactTypes.SqlFileOwnershipResolved => "sql-ownership",
         FactTypes.SqlProviderAttributionResolved => "sql-provider-attribution",
+        FactTypes.DatabaseSettingDeclared => "declarative-database-setting",
+        FactTypes.SqlResourceDeclared => "standalone-sql-resource",
         FactTypes.FrameworkMigrationContextLinked => "framework-migration-context-link",
         FactTypes.EfCoreProviderConfigured => "efcore-provider-config",
         FactTypes.FrameworkMigrationProviderScopeResolved => "framework-migration-provider-scope",

@@ -745,6 +745,16 @@ rules:
       - The gap describes explorer projection compatibility and does not prove that framework migration evidence is absent.
       - Omitted rows must not be interpreted as migration application, ordering, provider selection, generated SQL, rollback, or safety evidence.
 
+  - id: explorer.input.declarative-db-settings-metadata-unavailable.v1
+    name: Static HTML explorer declarative database settings metadata gap
+    description: Omits cross-adapter declarative database setting, standalone SQL resource, or gap facts whose producer provenance, secret-safety invariants, or bounded limitation metadata cannot be verified.
+    evidenceTier: Tier4Unknown
+    emits:
+      - declarative-db-settings-metadata-unavailable gap
+    limitations:
+      - The gap describes explorer provenance and secret-safety verification only and does not prove absence of database settings or SQL resources.
+      - Omitted rows must not be interpreted as runtime provider selection, connection configuration, or parser-switch authority.
+
   - id: explorer.render.section-status.v1
     name: Static HTML explorer section status
     description: Records deterministic section availability labels derived from compatible generated artifacts, safe view models, and rule-backed explorer gaps.
