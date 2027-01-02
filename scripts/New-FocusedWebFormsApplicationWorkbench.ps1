@@ -452,8 +452,10 @@ try {
         $gaps = @(Values $packet.gaps | Where-Object {
             $scopeId = Property-Value $_ 'scopeId'
             $gapMeta = Property-Value $_ 'safeMetadata'
+            $gapSurfaceIds = if ($null -ne $gapMeta) { [string](Property-Value $gapMeta 'surfaceIds') } else { '' }
             $gapChainIds = if ($null -ne $gapMeta) { [string](Property-Value $gapMeta 'chainIds') } else { '' }
             ($null -ne $scopeId -and $pageIdentity.Contains([string]$scopeId)) -or
+            ($gapSurfaceIds -and @($gapSurfaceIds -split ';' | Where-Object { $_ -and $pageIdentity.Contains([string]$_) }).Count -gt 0) -or
             ($gapChainIds -and @($gapChainIds -split ';' | Where-Object { $_ -and $pageIdentity.Contains([string]$_) }).Count -gt 0) -or
             (@(Values (Property-Value $_ 'supportingFactIds') | Where-Object {
                 $idText = [string]$_
@@ -466,7 +468,15 @@ try {
             $classification = [string](Property-Value $_ 'classification')
             if ($classification) { $classification } else { 'unclassified' }
         } | Sort-Object Name | ForEach-Object { [ordered]@{ classification = [string]$_.Name; count = [int]$_.Count } })
-        foreach ($gap in $gaps) { [void]$associatedGapIds.Add([string]$gap.gapId) }
+        foreach ($gap in $gaps) {
+            $gapMeta = Property-Value $gap 'safeMetadata'
+            $associationTruncated = $null -ne $gapMeta -and (
+                ([string](Property-Value $gapMeta 'chainIdsTruncated')) -eq 'true' -or
+                ([string](Property-Value $gapMeta 'surfaceIdsTruncated')) -eq 'true')
+            if (!$associationTruncated) {
+                [void]$associatedGapIds.Add([string]$gap.gapId)
+            }
+        }
         $handlers = @($chains | ForEach-Object { if ($_.handlerSymbol) { [string]$_.handlerSymbol } elseif ($_.handlerId) { [string]$_.handlerId } } | Where-Object { $_ } | Sort-Object -Unique)
         $controlDisplay = @(
             if (@(Values $surface.controls).Count -gt 0) {

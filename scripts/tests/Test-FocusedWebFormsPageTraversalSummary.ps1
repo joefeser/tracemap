@@ -118,6 +118,7 @@ try {
         } }
     })
     $multiPacketPath = Join-Path $multiCurrent 'workbench/webforms-modernization.snapshot.json'
+    $seventyChainIds = (@(1..69 | ForEach-Object { ('chain-other-{0:D3}' -f $_) }) + @('chain-one')) -join ';'
     Write-Json $multiPacketPath ([ordered]@{
         schemaVersion = 'webforms-modernization-packet.v1'
         summary = [ordered]@{ truncated = $false }
@@ -129,20 +130,26 @@ try {
         gaps = @(
             [ordered]@{
                 classification = 'ProjectlessVisualBasicReceiverTargetUnavailable'
-                scopeId = 'node-one'
-                supportingFactIds = @('web:fact-call-one')
-                safeMetadata = [ordered]@{ chainIds = 'chain-one' }
+                scopeId = 'node-shared-70'
+                supportingFactIds = @('web:fact-shared-downstream')
+                safeMetadata = [ordered]@{ chainIds = $seventyChainIds }
             },
             [ordered]@{
                 classification = 'ProjectlessVisualBasicReceiverCreationUnavailable'
                 scopeId = 'node-two'
                 supportingFactIds = @('web:fact-call-two')
-                safeMetadata = [ordered]@{ chainIds = 'chain-two' }
+                safeMetadata = [ordered]@{ chainIds = 'chain-two'; surfaceIds = 'surface-two' }
             },
             [ordered]@{
                 classification = 'ProjectlessVisualBasicReceiverCreationUnavailable'
                 scopeId = 'node-unlinked'
                 supportingFactIds = @('web:fact-unrelated')
+            },
+            [ordered]@{
+                classification = 'ProjectlessVisualBasicReceiverTargetAmbiguous'
+                scopeId = 'node-truncated-membership'
+                supportingFactIds = @('web:fact-truncated-shared')
+                safeMetadata = [ordered]@{ chainIds = 'chain-other-001;chain-other-002'; chainIdsTruncated = 'true'; associatedChainCount = '4097' }
             }
         )
     })
@@ -168,10 +175,14 @@ try {
     })
     $multiOutput = @(& $subject -ReviewRoot $multiPrior -PriorPageId page-001 -StandaloneReviewRoot $multiCurrent)
     if ('receiverBridgeGap.ProjectlessVisualBasicReceiverTargetUnavailable=1' -notin $multiOutput) {
-        throw 'Multi-page summary omitted selected page receiver gap.'
+        throw 'Multi-page summary omitted selected page receiver gap past 64 chain associations.'
     }
     if (@($multiOutput | Where-Object { $_ -like 'receiverBridgeGap.ProjectlessVisualBasicReceiverCreationUnavailable=*' }).Count -gt 0) {
         throw 'Multi-page summary leaked unrelated page receiver gap counts into selected page output.'
+    }
+    if ('receiverBridgeAssociationTruncated=true' -notin $multiOutput -or
+        'receiverBridgeTruncatedAssociationGap.ProjectlessVisualBasicReceiverTargetAmbiguous=1' -notin $multiOutput) {
+        throw 'Multi-page summary silently excluded a receiver gap whose chainIds metadata was marked truncated.'
     }
 
     Write-Host 'PASS focused Web Forms page traversal summary'

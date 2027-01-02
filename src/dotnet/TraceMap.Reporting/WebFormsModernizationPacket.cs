@@ -949,6 +949,9 @@ public static class WebFormsModernizationPacketReporter
             AddGeneratedGap(gaps, options.MaxGaps, snapshot, "WebFormsModernizationBoundaryLimitReached", "packet", null, omittedBoundarySupport);
 
         var retainedPathIds = chains.Select(chain => chain.LegacyPathId).Where(id => id is not null).Cast<string>().ToHashSet(StringComparer.Ordinal);
+        var surfaceIdByChainId = chains
+            .Where(chain => !string.IsNullOrWhiteSpace(chain.SurfaceId))
+            .ToDictionary(chain => chain.ChainId, chain => chain.SurfaceId, StringComparer.Ordinal);
         var chainIdsByGraphFactId = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
         var chainIdsByReachedNodeId = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
         void RecordChainFact(string factId, string chainId)
@@ -1004,7 +1007,11 @@ public static class WebFormsModernizationPacketReporter
                 || matchedChainIds.Count > 0
                 || (pathGap.NodeId is not null && retainedPathIds.Contains(pathGap.NodeId));
             if (!includePathGap) continue;
-            AddPathGap(gaps, options.MaxGaps, snapshot, pathGap, matchedChainIds);
+            var matchedSurfaceIds = matchedChainIds
+                .Where(surfaceIdByChainId.ContainsKey)
+                .Select(id => surfaceIdByChainId[id])
+                .ToHashSet(StringComparer.Ordinal);
+            AddPathGap(gaps, options.MaxGaps, snapshot, pathGap, ref truncated, matchedChainIds, matchedSurfaceIds);
         }
 
         var candidates = BuildCandidates(surfaces, compositionFacts, factsById, options.MaxCandidates, ref truncated, gaps, options.MaxGaps, snapshot);
@@ -1487,12 +1494,16 @@ public static class WebFormsModernizationPacketReporter
         });
     }
 
+    internal const int MaxGapAssociationIds = 4_096;
+
     private static void AddPathGap(
         List<WebFormsModernizationGap> gaps,
         int maxGaps,
         Snapshot snapshot,
         CombinedPathGap gap,
-        IReadOnlyCollection<string>? associatedChainIds = null)
+        ref bool packetTruncated,
+        IReadOnlyCollection<string>? associatedChainIds = null,
+        IReadOnlyCollection<string>? associatedSurfaceIds = null)
     {
         if (gaps.Count >= maxGaps)
         {
@@ -1500,9 +1511,33 @@ public static class WebFormsModernizationPacketReporter
             return;
         }
         var safeMetadata = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        var limitations = new List<string>
+        {
+            "The legacy-flow gap preserves incomplete static path coverage and does not prove absence."
+        };
         if (associatedChainIds is { Count: > 0 })
         {
-            safeMetadata["chainIds"] = string.Join(";", associatedChainIds.OrderBy(id => id, StringComparer.Ordinal).Take(64));
+            var orderedChains = associatedChainIds.OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            safeMetadata["chainIds"] = string.Join(";", orderedChains.Take(MaxGapAssociationIds));
+            if (orderedChains.Length > MaxGapAssociationIds)
+            {
+                safeMetadata["chainIdsTruncated"] = "true";
+                safeMetadata["associatedChainCount"] = orderedChains.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                packetTruncated = true;
+                limitations.Add($"Associated chain membership exceeded the {MaxGapAssociationIds}-entry metadata cap and was truncated; unlisted chains are not proven unaffected.");
+            }
+        }
+        if (associatedSurfaceIds is { Count: > 0 })
+        {
+            var orderedSurfaces = associatedSurfaceIds.OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            safeMetadata["surfaceIds"] = string.Join(";", orderedSurfaces.Take(MaxGapAssociationIds));
+            if (orderedSurfaces.Length > MaxGapAssociationIds)
+            {
+                safeMetadata["surfaceIdsTruncated"] = "true";
+                safeMetadata["associatedSurfaceCount"] = orderedSurfaces.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                packetTruncated = true;
+                limitations.Add($"Associated surface membership exceeded the {MaxGapAssociationIds}-entry metadata cap and was truncated; unlisted surfaces are not proven unaffected.");
+            }
         }
         gaps.Add(new(
             HashId("gap", [gap.GapId]),
@@ -1519,7 +1554,7 @@ public static class WebFormsModernizationPacketReporter
             "CombinedDependencyPathReporter",
             "legacy-flow.v1",
             gap.EffectiveSupportingFactIds.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
-            ["The legacy-flow gap preserves incomplete static path coverage and does not prove absence."],
+            limitations.ToArray(),
             gap.GapKind == "TruncatedByLimit" && gap.Reason is "depth" or "frontier" or "path" or "cycle" or "work"
                 ? gap.Reason : null)
         {

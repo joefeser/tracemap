@@ -1095,6 +1095,69 @@ public sealed class VisualBasicWebFormsBridgeTrioTests
         Assert.Contains(negativePacket.Gaps, gap => gap.Classification == "ProjectlessVisualBasicReceiverTargetUnavailable");
     }
 
+    [Fact]
+    public async Task Issue762_Shared_downstream_receiver_gap_preserves_complete_chain_and_surface_associations_past_64_chains()
+    {
+        using var temp = new TempDirectory();
+        var repo = Path.Combine(temp.Path, "issue762-shared-70-chains");
+        Directory.CreateDirectory(Path.Combine(repo, "Pages"));
+        Directory.CreateDirectory(Path.Combine(repo, "App_Code"));
+
+        const int pageCount = 70;
+        for (var i = 1; i <= pageCount; i++)
+        {
+            File.WriteAllText(Path.Combine(repo, "Pages", $"Page{i:D3}.aspx"), $"""
+                <%@ Page Language="VB" AutoEventWireup="false" CodeFile="Page{i:D3}.aspx.vb" Inherits="Acme.Web.Page{i:D3}" %>
+                <asp:Button ID="GoButton" runat="server" OnClick="GoButton_Click" />
+                """);
+            File.WriteAllText(Path.Combine(repo, "Pages", $"Page{i:D3}.aspx.vb"), $"""
+                Imports System
+                Imports Acme.App
+
+                Namespace Acme.Web
+                    Public Partial Class Page{i:D3}
+                        Inherits System.Web.UI.Page
+
+                        Protected Sub GoButton_Click(sender As Object, e As EventArgs)
+                            Dim helper As New SharedBrokenHelper()
+                            helper.RunShared()
+                        End Sub
+                    End Class
+                End Namespace
+                """);
+        }
+
+        File.WriteAllText(Path.Combine(repo, "App_Code", "SharedBrokenHelper.vb"), """
+            Namespace Acme.App
+                Public Class SharedBrokenHelper
+                    Public Sub RunShared()
+                        unresolvedGateway.Execute()
+                    End Sub
+                End Class
+            End Namespace
+            """);
+        Commit(repo);
+
+        var (_, index) = ScanAndWriteIndex(temp, repo, "issue762-shared-70");
+        var packet = await WebFormsModernizationPacketReporter.BuildAsync(
+            new(index, Path.Combine(temp.Path, "issue762-shared-70-packet"), MaxDepth: 10));
+
+        Assert.Equal(pageCount, packet.Surfaces.Count);
+        Assert.Equal(pageCount, packet.EventChains.Count);
+        Assert.False(packet.Summary.Truncated);
+
+        var sharedGap = Assert.Single(packet.Gaps, gap => gap.Classification == "ProjectlessVisualBasicReceiverCreationUnavailable");
+        Assert.False(sharedGap.SafeMetadata.ContainsKey("chainIdsTruncated"));
+        Assert.False(sharedGap.SafeMetadata.ContainsKey("surfaceIdsTruncated"));
+
+        var associatedChains = sharedGap.SafeMetadata["chainIds"].Split(';', StringSplitOptions.RemoveEmptyEntries);
+        var associatedSurfaces = sharedGap.SafeMetadata["surfaceIds"].Split(';', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(pageCount, associatedChains.Length);
+        Assert.Equal(pageCount, associatedSurfaces.Length);
+        Assert.All(packet.EventChains, chain => Assert.Contains(chain.ChainId, associatedChains));
+        Assert.All(packet.Surfaces, surface => Assert.Contains(surface.SurfaceId, associatedSurfaces));
+    }
+
     private static (ScanResult Scan, string IndexPath) ScanAndWriteIndex(TempDirectory temp, string repoPath, string name)
     {
         var outDir = Path.Combine(temp.Path, name + "-scan");
