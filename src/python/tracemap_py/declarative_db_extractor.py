@@ -555,11 +555,15 @@ def _target_root_names(node: ast.AST) -> set[str]:
     return set()
 
 
-def _function_declares_global_databases(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    for stmt in _iter_module_scope_stmts(func.body):
+def _block_declares_global_databases(stmts: list[ast.stmt]) -> bool:
+    for stmt in _iter_module_scope_stmts(stmts):
         if isinstance(stmt, ast.Global) and "DATABASES" in stmt.names:
             return True
     return False
+
+
+def _function_declares_global_databases(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return _block_declares_global_databases(func.body)
 
 
 def _function_binds_local_databases(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -713,7 +717,7 @@ def _collect_unshadowed_databases_lines(
                 for dec in stmt.decorator_list:
                     visit_expr(dec, is_shadowed, enclosing_func_shadowed)
                 for tp_expr in _iter_type_param_exprs(stmt):
-                    visit_expr(tp_expr, is_shadowed, enclosing_func_shadowed)
+                    visit_expr(tp_expr, enclosing_func_shadowed, enclosing_func_shadowed)
                 for default in stmt.args.defaults:
                     visit_expr(default, is_shadowed, enclosing_func_shadowed)
                 for default in stmt.args.kw_defaults:
@@ -723,6 +727,7 @@ def _collect_unshadowed_databases_lines(
                 visit_expr(stmt.returns, is_shadowed, enclosing_func_shadowed)
                 if _function_declares_global_databases(stmt):
                     next_shadowed = False
+                    lines.extend(_find_module_databases_non_name_binding_lines(stmt.body, include_wildcard=False))
                 else:
                     next_shadowed = enclosing_func_shadowed or _function_binds_local_databases(stmt)
                 visit_stmts(stmt.body, next_shadowed, next_shadowed)
@@ -731,16 +736,22 @@ def _collect_unshadowed_databases_lines(
                 for dec in stmt.decorator_list:
                     visit_expr(dec, is_shadowed, enclosing_func_shadowed)
                 for tp_expr in _iter_type_param_exprs(stmt):
-                    visit_expr(tp_expr, is_shadowed, enclosing_func_shadowed)
+                    visit_expr(tp_expr, enclosing_func_shadowed, enclosing_func_shadowed)
                 for base in stmt.bases:
                     visit_expr(base, is_shadowed, enclosing_func_shadowed)
                 for kw in stmt.keywords:
                     visit_expr(kw.value, is_shadowed, enclosing_func_shadowed)
-                # Python class bodies execute dynamically with LOAD_NAME (no static local hoisting):
-                # reads/escapes before an unconditional class-local binding (including `DATABASES = DATABASES`),
-                # after `del DATABASES`, or after conditional bindings resolve to the enclosing/global scope.
-                # Nested methods inside the class skip the class scope per Python LEGB.
-                visit_class_stmts(stmt.body, is_shadowed, enclosing_func_shadowed)
+                # Python class bodies execute dynamically with LOAD_NAME (no static local hoisting)
+                # and nested class bodies skip any enclosing class namespace per Python LEGB:
+                # only bases/decorators/keywords see the enclosing class scope; the class body
+                # itself starts from enclosing_func_shadowed (unless it declares `global DATABASES`).
+                class_has_global = _block_declares_global_databases(stmt.body)
+                visit_class_stmts(
+                    stmt.body,
+                    False if class_has_global else enclosing_func_shadowed,
+                    enclosing_func_shadowed,
+                    class_has_global_databases=class_has_global,
+                )
                 continue
             if _TYPE_ALIAS_NODE is not None and isinstance(stmt, _TYPE_ALIAS_NODE):
                 for tp_expr in _iter_type_param_exprs(stmt):
@@ -786,8 +797,16 @@ def _collect_unshadowed_databases_lines(
                 continue
             visit_expr(stmt, is_shadowed, enclosing_func_shadowed)
 
-    def visit_class_stmts(stmts: list[ast.stmt], base_shadowed: bool, enclosing_func_shadowed: bool) -> None:
-        class_shadowed = base_shadowed
+    def visit_class_stmts(
+        stmts: list[ast.stmt],
+        base_shadowed: bool,
+        enclosing_func_shadowed: bool,
+        *,
+        class_has_global_databases: bool = False,
+    ) -> None:
+        if class_has_global_databases:
+            lines.extend(_find_module_databases_non_name_binding_lines(stmts, include_wildcard=False))
+        class_shadowed = False if class_has_global_databases else base_shadowed
         for stmt in stmts:
             if isinstance(stmt, ast.Assign):
                 # Evaluate RHS BEFORE creating any class-local binding (e.g. `DATABASES = DATABASES`).
@@ -795,14 +814,20 @@ def _collect_unshadowed_databases_lines(
                 binds_direct = False
                 for target in stmt.targets:
                     if isinstance(target, ast.Name) and target.id == "DATABASES":
-                        binds_direct = True
+                        if class_has_global_databases:
+                            lines.append(getattr(target, "lineno", getattr(stmt, "lineno", 1)))
+                        else:
+                            binds_direct = True
                     elif isinstance(target, (ast.Tuple, ast.List, ast.Starred)):
                         # Visit any subscript/attribute parts inside unpacking targets before binding.
                         for sub in ast.walk(target):
                             if isinstance(sub, (ast.Subscript, ast.Attribute)):
                                 visit_expr(sub, class_shadowed, enclosing_func_shadowed)
                         if "DATABASES" in _direct_bound_names(target):
-                            binds_direct = True
+                            if class_has_global_databases:
+                                lines.append(getattr(target, "lineno", getattr(stmt, "lineno", 1)))
+                            else:
+                                binds_direct = True
                     else:
                         visit_expr(target, class_shadowed, enclosing_func_shadowed)
                 if binds_direct:
@@ -814,7 +839,10 @@ def _collect_unshadowed_databases_lines(
                     visit_expr(stmt.value, class_shadowed, enclosing_func_shadowed)
                 if isinstance(stmt.target, ast.Name) and stmt.target.id == "DATABASES":
                     if stmt.value is not None:
-                        class_shadowed = True
+                        if class_has_global_databases:
+                            lines.append(getattr(stmt.target, "lineno", getattr(stmt, "lineno", 1)))
+                        else:
+                            class_shadowed = True
                 else:
                     visit_expr(stmt.target, class_shadowed, enclosing_func_shadowed)
                 continue
@@ -823,13 +851,19 @@ def _collect_unshadowed_databases_lines(
                 visit_expr(stmt.target, class_shadowed, enclosing_func_shadowed)
                 visit_expr(stmt.value, class_shadowed, enclosing_func_shadowed)
                 if isinstance(stmt.target, ast.Name) and stmt.target.id == "DATABASES":
-                    class_shadowed = True
+                    if class_has_global_databases:
+                        lines.append(getattr(stmt.target, "lineno", getattr(stmt, "lineno", 1)))
+                    else:
+                        class_shadowed = True
                 continue
             if isinstance(stmt, ast.Delete):
                 unbounds_direct = False
                 for target in stmt.targets:
                     if isinstance(target, ast.Name) and target.id == "DATABASES":
-                        unbounds_direct = True
+                        if class_has_global_databases:
+                            lines.append(getattr(target, "lineno", getattr(stmt, "lineno", 1)))
+                        else:
+                            unbounds_direct = True
                     else:
                         visit_expr(target, class_shadowed, enclosing_func_shadowed)
                 if unbounds_direct:
@@ -838,29 +872,44 @@ def _collect_unshadowed_databases_lines(
             if isinstance(stmt, ast.Import):
                 for alias in stmt.names:
                     if (alias.asname or alias.name.split(".")[0]) == "DATABASES":
-                        class_shadowed = True
+                        if class_has_global_databases:
+                            lines.append(getattr(stmt, "lineno", 1))
+                        else:
+                            class_shadowed = True
                 continue
             if isinstance(stmt, ast.ImportFrom):
                 for alias in stmt.names:
                     if alias.name != "*" and (alias.asname or alias.name) == "DATABASES":
-                        class_shadowed = True
+                        if class_has_global_databases:
+                            lines.append(getattr(stmt, "lineno", 1))
+                        else:
+                            class_shadowed = True
                 continue
             if _TYPE_ALIAS_NODE is not None and isinstance(stmt, _TYPE_ALIAS_NODE):
                 for tp_expr in _iter_type_param_exprs(stmt):
                     visit_expr(tp_expr, enclosing_func_shadowed, enclosing_func_shadowed)
                 visit_expr(stmt.value, enclosing_func_shadowed, enclosing_func_shadowed)
                 if isinstance(stmt.name, ast.Name) and stmt.name.id == "DATABASES":
-                    class_shadowed = True
+                    if class_has_global_databases:
+                        lines.append(getattr(stmt, "lineno", 1))
+                    else:
+                        class_shadowed = True
                 continue
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 visit_stmts([stmt], class_shadowed, enclosing_func_shadowed)
                 if stmt.name == "DATABASES":
-                    class_shadowed = True
+                    if class_has_global_databases:
+                        lines.append(getattr(stmt, "lineno", 1))
+                    else:
+                        class_shadowed = True
                 continue
             if isinstance(stmt, ast.ClassDef):
                 visit_stmts([stmt], class_shadowed, enclosing_func_shadowed)
                 if stmt.name == "DATABASES":
-                    class_shadowed = True
+                    if class_has_global_databases:
+                        lines.append(getattr(stmt, "lineno", 1))
+                    else:
+                        class_shadowed = True
                 continue
             # Conditional/loop/try/with/match statements may not execute; do not treat bindings inside
             # them as shadowing subsequent statements in the class body.
@@ -905,27 +954,57 @@ def _find_module_databases_non_name_binding_lines(
     return lines
 
 
-def _is_namespace_dict_call(node: ast.AST) -> bool:
+def _is_namespace_dict_call(node: ast.AST, *, include_locals: bool = True) -> bool:
+    allowed = {"globals", "locals", "vars"} if include_locals else {"globals"}
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id in {"globals", "locals", "vars"}
+        and node.func.id in allowed
         and len(node.args) == 0
         and len(node.keywords) == 0
     )
 
 
-def _find_dynamic_namespace_mutation_lines(stmts: list[ast.stmt]) -> list[int]:
-    """Detect module-scope dynamic namespace mutations (exec, globals()/locals()/vars() writes, sys.modules setattr)."""
+def _is_sys_modules_attr_target(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "DATABASES"
+        and isinstance(node.value, ast.Subscript)
+        and isinstance(node.value.value, ast.Attribute)
+        and node.value.value.attr == "modules"
+    )
+
+
+def _iter_class_body_eager_nodes(stmts: list[ast.stmt]):
+    """Yield nodes executed eagerly inside class bodies (excluding deferred function/lambda/comp bodies)."""
+    for stmt in _iter_module_scope_stmts(stmts):
+        if isinstance(stmt, ast.ClassDef):
+            yield from _iter_module_scope_nodes(stmt.body)
+            yield from _iter_class_body_eager_nodes(stmt.body)
+
+
+def _collect_dynamic_ns_lines_from_nodes(nodes, *, include_locals: bool) -> list[int]:
     lines: list[int] = []
-    for node in _iter_module_scope_nodes(stmts):
+    for node in nodes:
         if isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Subscript) and _is_namespace_dict_call(target.value):
+                if (
+                    (isinstance(target, ast.Subscript) and _is_namespace_dict_call(target.value, include_locals=include_locals))
+                    or _is_sys_modules_attr_target(target)
+                ):
                     lines.append(getattr(node, "lineno", 1))
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            if (
+                (isinstance(node.target, ast.Subscript) and _is_namespace_dict_call(node.target.value, include_locals=include_locals))
+                or _is_sys_modules_attr_target(node.target)
+            ):
+                lines.append(getattr(node, "lineno", 1))
         elif isinstance(node, ast.Delete):
             for target in node.targets:
-                if isinstance(target, ast.Subscript) and _is_namespace_dict_call(target.value):
+                if (
+                    (isinstance(target, ast.Subscript) and _is_namespace_dict_call(target.value, include_locals=include_locals))
+                    or _is_sys_modules_attr_target(target)
+                ):
                     lines.append(getattr(node, "lineno", 1))
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id == "exec":
@@ -942,9 +1021,18 @@ def _find_dynamic_namespace_mutation_lines(stmts: list[ast.stmt]) -> list[int]:
             elif (
                 isinstance(node.func, ast.Attribute)
                 and node.func.attr in {"update", "setdefault", "pop", "popitem", "clear"}
-                and _is_namespace_dict_call(node.func.value)
+                and _is_namespace_dict_call(node.func.value, include_locals=include_locals)
             ):
                 lines.append(getattr(node, "lineno", 1))
+    return lines
+
+
+def _find_dynamic_namespace_mutation_lines(stmts: list[ast.stmt]) -> list[int]:
+    """Detect module-scope and eager class-body dynamic namespace mutations."""
+    lines = _collect_dynamic_ns_lines_from_nodes(_iter_module_scope_nodes(stmts), include_locals=True)
+    # Class bodies execute eagerly at import time; globals()/exec/sys.modules mutate module globals
+    # (locals()/vars() in class bodies target the class namespace, not module globals).
+    lines.extend(_collect_dynamic_ns_lines_from_nodes(_iter_class_body_eager_nodes(stmts), include_locals=False))
     return lines
 
 
