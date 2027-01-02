@@ -1261,6 +1261,168 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
     }
 
     [Fact]
+    public async Task Module_paths_with_spaces_and_unicode_are_admitted_while_absolute_traversal_and_secret_modules_are_rejected()
+    {
+        using var temp = new TempDirectory();
+        var commit = new string('c', 40);
+        var pyManifest = Manifest("scan-py-paths", "py-paths", commit, "python-adapter/0.6.0");
+        var tsManifest = Manifest("scan-ts-paths", "ts-paths", commit, "tracemap-typescript/0.3.0");
+
+        var pySpacedSetting = SettingFact(
+            "py-spaced-setting",
+            pyManifest,
+            "python",
+            RuleIds.PythonDeclarativeDbSettings,
+            "python-declarative-db-settings",
+            "python-declarative-db-settings/0.1.0",
+            "services/order service/settings.py",
+            10,
+            14,
+            "services/order service",
+            "services/order service/pyproject.toml",
+            "package",
+            "django.databases.default.engine",
+            "django-settings",
+            "django.db.backends.postgresql",
+            "postgresql");
+
+        var pySpacedSql = SqlResourceFact(
+            "py-spaced-sql",
+            pyManifest,
+            "python",
+            RuleIds.PythonDatabaseSqlResource,
+            "python-declarative-db-settings",
+            "python-declarative-db-settings/0.1.0",
+            "services/order service/sql/001_init.sql",
+            EvidenceTiers.Tier2Structural,
+            "services/order service",
+            "services/order service/pyproject.toml",
+            "package",
+            "owned",
+            "explicit-sql-ownership-manifest",
+            "orders-sql",
+            configuredFamily: "postgresql",
+            resolvedProviderFamily: "postgresql",
+            resolvedProviderBasis: "declarative-database-setting",
+            lowerLayerDisagreement: "false");
+
+        var pySpacedCompetingGap = GapFact(
+            "py-spaced-competing-gap",
+            pyManifest,
+            "python",
+            RuleIds.PythonDeclarativeDbSettingsGap,
+            "python-declarative-db-settings",
+            "python-declarative-db-settings/0.1.0",
+            "shared/002.sql",
+            "competing",
+            "",
+            "unowned",
+            "competing-sql-ownership",
+            "sql-resource",
+            "sql-resource",
+            extra: new Dictionary<string, string>
+            {
+                ["competingOwners"] = "services/order service/pyproject.toml,services/billing service/pyproject.toml"
+            });
+
+        var tsUnicodeSetting = SettingFact(
+            "ts-unicode-setting",
+            tsManifest,
+            "typescript",
+            RuleIds.TypeScriptDeclarativeDbSettings,
+            "typescript-declarative-db-settings",
+            "typescript-declarative-db-settings/0.1.0",
+            "servicios/órdenes/prisma/schema.prisma",
+            3,
+            6,
+            "servicios/órdenes",
+            "servicios/órdenes/package.json",
+            "package",
+            "datasource.db.provider",
+            "prisma-schema",
+            "postgresql",
+            "postgresql");
+
+        // Negative controls: absolute path, traversal, and secret-bearing module path must still be rejected!
+        var absoluteModule = pySpacedSetting with
+        {
+            FactId = "py-abs-module",
+            Properties = new Dictionary<string, string>(pySpacedSetting.Properties) { ["module"] = "/etc/private/service" }
+        };
+        var traversalModule = pySpacedSetting with
+        {
+            FactId = "py-traversal-module",
+            Properties = new Dictionary<string, string>(pySpacedSetting.Properties) { ["module"] = "../outside/service" }
+        };
+        var secretModule = pySpacedSetting with
+        {
+            FactId = "py-secret-module",
+            Properties = new Dictionary<string, string>(pySpacedSetting.Properties) { ["module"] = $"services/password={SecretSentinel}" }
+        };
+
+        var pyFacts = new[] { pySpacedSetting, pySpacedSql, pySpacedCompetingGap, absoluteModule, traversalModule, secretModule };
+        var pyIdx = Path.Combine(temp.Path, "py.sqlite");
+        var tsIdx = Path.Combine(temp.Path, "ts.sqlite");
+        var combinedIdx = Path.Combine(temp.Path, "combined.sqlite");
+        var beforeSingle = Path.Combine(temp.Path, "before-single.sqlite");
+        var beforeCombined = Path.Combine(temp.Path, "before-combined.sqlite");
+        SqliteIndexWriter.Write(pyIdx, pyManifest, pyFacts);
+        SqliteIndexWriter.Write(tsIdx, tsManifest, [tsUnicodeSetting]);
+        SqliteIndexWriter.Write(beforeSingle, Manifest("before", "empty", new string('b', 40), "tracemap/0.1.0"), []);
+        await CombinedIndexBuilder.CombineAsync(new CombineOptions([pyIdx, tsIdx], combinedIdx, ["py-paths", "ts-paths"]));
+        await CombinedIndexBuilder.CombineAsync(new CombineOptions([beforeSingle], beforeCombined, ["before"]));
+
+        var design = await DatabaseDesignReviewReporter.WriteAsync(
+            new DatabaseDesignReviewOptions(combinedIdx, Path.Combine(temp.Path, "design")));
+        var release = await ReleaseReviewReporter.WriteAsync(
+            new ReleaseReviewOptions(beforeCombined, combinedIdx, Path.Combine(temp.Path, "release"), Scope: "sql-evidence"));
+        var markdown = MarkdownReportWriter.Build(new ScanResult(pyManifest, pyFacts, []));
+        var tsMarkdown = MarkdownReportWriter.Build(new ScanResult(tsManifest, [tsUnicodeSetting], []));
+
+        var explorerIn = Path.Combine(temp.Path, "explorer-in");
+        var explorerOut = Path.Combine(temp.Path, "explorer-out");
+        Directory.CreateDirectory(explorerIn);
+        await ManifestWriter.WriteAsync(Path.Combine(explorerIn, "scan-manifest.json"), pyManifest);
+        await JsonlFactWriter.WriteAsync(Path.Combine(explorerIn, "facts.ndjson"), pyFacts);
+        var explorer = await StaticHtmlEvidenceExplorer.GenerateAsync(new StaticHtmlEvidenceExplorerOptions(explorerIn, explorerOut));
+
+        // Valid spaced and Unicode module facts are admitted cleanly with preserved relative paths!
+        var designSettings = design.Report.GlobalObjects.Where(o => o.EvidenceKind == "declarative-database-setting").ToArray();
+        Assert.Equal(2, designSettings.Length);
+        Assert.Contains(designSettings, s => MetadataValue(s.Metadata, "module") == "services/order service"
+            && MetadataValue(s.Metadata, "modulePath") == "services/order service/pyproject.toml");
+        Assert.Contains(designSettings, s => MetadataValue(s.Metadata, "module") == "servicios/órdenes"
+            && MetadataValue(s.Metadata, "modulePath") == "servicios/órdenes/package.json");
+
+        var designSql = Assert.Single(design.Report.GlobalObjects, o => o.EvidenceKind == "standalone-sql-resource");
+        Assert.Equal("services/order service", MetadataValue(designSql.Metadata, "module"));
+
+        var competingGap = Assert.Single(design.Report.Gaps, g => g.GapKind == "competing-sql-ownership");
+        Assert.Equal("services/order service/pyproject.toml,services/billing service/pyproject.toml", MetadataValue(competingGap.Metadata, "competingOwners"));
+
+        // Release review admits both valid settings and the spaced SQL resource.
+        Assert.Equal(2, release.Report.SqlEvidence.Findings.Count(f => MetadataValue(f.Metadata, "evidenceKind") == "declarative-database-setting"));
+        Assert.Single(release.Report.SqlEvidence.Findings, f => MetadataValue(f.Metadata, "evidenceKind") == "standalone-sql-resource");
+
+        // Markdown renders exact relative module paths with spaces and Unicode.
+        Assert.Contains("`services/order service`", markdown, StringComparison.Ordinal);
+        Assert.Contains("`servicios/órdenes`", tsMarkdown, StringComparison.Ordinal);
+
+        // Explorer admits all 3 valid Python facts and rejects the 3 invalid module facts.
+        Assert.Single(explorer.Data.EvidenceRows, r => r.RuleId == RuleIds.PythonDeclarativeDbSettings);
+        Assert.Single(explorer.Data.EvidenceRows, r => r.RuleId == RuleIds.PythonDatabaseSqlResource);
+        Assert.Single(explorer.Data.EvidenceRows, r => r.RuleId == RuleIds.PythonDeclarativeDbSettingsGap);
+        Assert.Equal(3, explorer.Data.Gaps.Count(g => g.RuleId == StaticHtmlEvidenceExplorer.DeclarativeDatabaseSettingsMetadataUnavailableRuleId));
+
+        // All 3 negative controls rejected with provenance gaps and zero sentinel leakage!
+        Assert.Equal(3, design.Report.Gaps.Count(g => g.GapKind == "DeclarativeDatabaseSettingsProvenanceUnavailable"));
+        Assert.Equal(3, release.Report.SqlEvidence.Gaps.Count(g => g.GapKind == "DeclarativeDatabaseSettingsProvenanceUnavailable"));
+        Assert.DoesNotContain(SecretSentinel, await File.ReadAllTextAsync(design.JsonPath!), StringComparison.Ordinal);
+        Assert.DoesNotContain(SecretSentinel, await File.ReadAllTextAsync(release.JsonPath!), StringComparison.Ordinal);
+        Assert.DoesNotContain(SecretSentinel, markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Repos_without_declarative_database_settings_produce_identical_reports_without_regressions()
     {
         using var temp = new TempDirectory();

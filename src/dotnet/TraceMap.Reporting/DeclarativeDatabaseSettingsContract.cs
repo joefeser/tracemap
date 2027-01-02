@@ -420,7 +420,13 @@ internal static class DeclarativeDatabaseSettingsContract
         }
 
         var module = props.GetValueOrDefault("module");
-        if (string.IsNullOrWhiteSpace(module) || !IsSafeClosedValue(module))
+        if (!IsSafeRelativeModulePath(module))
+        {
+            return false;
+        }
+
+        var modulePath = props.GetValueOrDefault("modulePath");
+        if (!string.IsNullOrEmpty(modulePath) && !IsSafeRelativeModulePath(modulePath))
         {
             return false;
         }
@@ -600,6 +606,16 @@ internal static class DeclarativeDatabaseSettingsContract
         return IsSafeClosedValue(trimmed) ? trimmed : fallback;
     }
 
+    public static string SafeModuleDisplayValue(string? value, string fallback = "unknown")
+    {
+        if (!IsSafeRelativeModulePath(value))
+        {
+            return fallback;
+        }
+
+        return CombinedReportHelpers.SafePath(value!.Trim());
+    }
+
     public static string SafeSettingDisplayName(CodeFact fact)
     {
         var adapter = SafeDisplayValue(fact.Properties?.GetValueOrDefault("adapter"), "unknown");
@@ -679,10 +695,24 @@ internal static class DeclarativeDatabaseSettingsContract
             return "unavailable";
         }
 
+        if (key == "module")
+        {
+            return SafeModuleDisplayValue(trimmed, "unavailable");
+        }
+
         if (key == "modulePath")
         {
-            var safePath = CombinedReportHelpers.SafePath(trimmed);
-            return safePath == "n/a" || ContainsSecretMaterial(safePath) ? "unavailable" : safePath;
+            return SafeModuleDisplayValue(trimmed, "unavailable");
+        }
+
+        if (key == "competingOwners")
+        {
+            var safeOwners = trimmed
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(owner => SafeModuleDisplayValue(owner, string.Empty))
+                .Where(owner => !string.IsNullOrEmpty(owner))
+                .ToArray();
+            return safeOwners.Length > 0 ? string.Join(',', safeOwners) : "unavailable";
         }
 
         return IsSafeClosedValue(trimmed) ? trimmed : "unavailable";
@@ -725,6 +755,41 @@ internal static class DeclarativeDatabaseSettingsContract
         && value.Length is >= 7 and <= 64
         && value.All(Uri.IsHexDigit)
         && value.Trim('0').Length > 0;
+
+    private static bool IsSafeRelativeModulePath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.Length > 512
+            || ContainsSecretMaterial(trimmed)
+            || trimmed.Contains('|')
+            || trimmed.Contains('`'))
+        {
+            return false;
+        }
+
+        var safePath = CombinedReportHelpers.SafePath(trimmed);
+        if (safePath == "n/a"
+            || safePath.StartsWith("absolute-path-hash:", StringComparison.Ordinal)
+            || ContainsSecretMaterial(safePath))
+        {
+            return false;
+        }
+
+        foreach (var segment in safePath.Split('/'))
+        {
+            if (segment == "..")
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static bool IsSafeClosedValue(string value) =>
         SafeClosedValueRegex.IsMatch(value)

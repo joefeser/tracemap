@@ -1198,7 +1198,7 @@ public static class MarkdownReportWriter
             foreach (var setting in settings.Take(50))
             {
                 var adapter = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("adapter")));
-                var module = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("module")));
+                var module = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeModuleDisplayValue(setting.Properties.GetValueOrDefault("module")));
                 var scope = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("scope")));
                 var key = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("configurationKey")));
                 var source = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(setting.Properties.GetValueOrDefault("settingSource")));
@@ -1226,7 +1226,7 @@ public static class MarkdownReportWriter
                 var sqlPath = DisplayCodeValue(CombinedReportHelpers.SafePath(resource.Evidence.FilePath));
                 var adapter = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("adapter")));
                 var ownership = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("ownershipStatus"), "unowned"));
-                var module = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("module"), "unowned"));
+                var module = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeModuleDisplayValue(resource.Properties.GetValueOrDefault("module"), "unowned"));
                 var migSet = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("migrationSetId"), "unowned"));
                 var intent = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("explicitIntentEngine")));
                 var cfg = DisplayCodeValue(DeclarativeDatabaseSettingsContract.SafeDisplayValue(resource.Properties.GetValueOrDefault("configuredFamily")));
