@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>ParameterWrapperLibrary</AssemblyName>
+    <RootNamespace>SqlParamMatrix.Wrapper</RootNamespace>
+    <OptionStrict>On</OptionStrict>
+    <Deterministic>true</Deterministic>
+    <MyType>Empty</MyType>
+    <DefineConstants>$(DefineConstants),_MyType="Empty"</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
