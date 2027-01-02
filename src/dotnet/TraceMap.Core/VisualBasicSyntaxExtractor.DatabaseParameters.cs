@@ -9,10 +9,20 @@ public static partial class VisualBasicSyntaxExtractor
     private static bool AddDatabaseParameterCandidate(ScanManifest manifest, List<CodeFact> facts,
         string filePath, CompilationUnitSyntax root, ObjectCreationExpressionSyntax creation, FactBudget budget)
     {
-        var names = ResolveHttpTypeNames(root, creation.Type.ToString()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (names.Length != 1 || !new[] { "System.Data.SqlClient.SqlParameter", "Microsoft.Data.SqlClient.SqlParameter" }
-            .Contains(names[0], StringComparer.OrdinalIgnoreCase)) return true;
+        var names = ResolveParameterTypes(root, creation.Type.ToString());
+        if (names.Length != 1) return true;
         return AddParameterEvidence(manifest, facts, filePath, root, creation, creation.ArgumentList, names[0], "syntax-constructor-only", budget);
+    }
+
+    private static string[] ResolveParameterTypes(CompilationUnitSyntax root, string type)
+    {
+        var resolved = ResolveHttpTypeNames(root, type);
+        var dot = type.IndexOf('.');
+        if (dot > 0 && !type.StartsWith("Global.", StringComparison.OrdinalIgnoreCase))
+            resolved = resolved.Concat(ResolveHttpTypeNames(root, type[..dot]).Select(prefix => prefix + type[dot..]));
+        return resolved
+            .Where(n => new[] { "System.Data.SqlClient.SqlParameter", "Microsoft.Data.SqlClient.SqlParameter" }.Contains(n, StringComparer.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     private static bool AddDatabaseParameterAddCandidate(ScanManifest manifest, List<CodeFact> facts,
