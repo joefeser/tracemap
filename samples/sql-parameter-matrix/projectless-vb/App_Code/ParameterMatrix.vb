@@ -219,9 +219,14 @@ Public Class ParameterMatrix
         cmd.ExecuteNonQuery()
     End Sub
 
-    Public Sub PM28_NullDbNullDefaultsDynamic(dynamicName As String, dynamicVal As Object)
+    Public Sub PM28_DynamicName(dynamicName As String)
         Dim cmd As New SqlCommand("dbo.PmDynProc")
         cmd.Parameters.Add(dynamicName, SqlDbType.Int)
+        cmd.ExecuteNonQuery()
+    End Sub
+
+    Public Sub PM28_NullDbNullAndDynamicValue(dynamicVal As Object)
+        Dim cmd As New SqlCommand("dbo.PmValProc")
         cmd.Parameters.Add("@PmVal", SqlDbType.NVarChar, 40)
         cmd.Parameters("@PmVal").Value = DBNull.Value
         cmd.Parameters("@PmVal").Value = Nothing

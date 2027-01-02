@@ -2,7 +2,7 @@ name: SQL database public compatibility
 on:
   push:
     branches: [dev, main]
-    paths: ['.gitattributes', 'scripts/sqlserver-*-evidence/**', 'samples/sqlserver-*-evidence/**', 'scripts/dnn-sql-validation/**', 'src/dotnet/**', 'samples/sql-database-matrix/**', 'samples/*migration*/**', 'samples/projectless-sql-parameter-association/**', 'scripts/diagnostics/SqlReferenceMatrix/**', 'scripts/diagnostics/RecoverSqlCommandText/**', 'scripts/validation/*sql*', 'scripts/run_dotnet_sdk_groups.py', 'scripts/test_run_dotnet_sdk_groups.py', 'scripts/sql-wrapper-report.py', 'scripts/validate-adapter-artifacts.py', 'scripts/test_validate_adapter_artifacts.py', 'rules/**', 'prompts/*sql*', 'prompts/accept-integrated-migration-report.md', 'prompts/plan-backend-api-extraction.md', 'docs/validation/SQL_DATABASE_MATRIX.md', 'docs/validation/MIGRATION_REGRESSION_COVERAGE.md', '.github/workflows/sql-database-compatibility.yml']
+    paths: ['.gitattributes', 'scripts/sqlserver-*-evidence/**', 'samples/sqlserver-*-evidence/**', 'scripts/dnn-sql-validation/**', 'src/dotnet/**', 'samples/sql-database-matrix/**', 'samples/sql-parameter-matrix/**', 'samples/*migration*/**', 'samples/projectless-sql-parameter-association/**', 'scripts/diagnostics/SqlReferenceMatrix/**', 'scripts/diagnostics/RecoverSqlCommandText/**', 'scripts/validation/*sql*', 'scripts/run_dotnet_sdk_groups.py', 'scripts/test_run_dotnet_sdk_groups.py', 'scripts/sql-wrapper-report.py', 'scripts/validate-adapter-artifacts.py', 'scripts/test_validate_adapter_artifacts.py', 'rules/**', 'prompts/*sql*', 'prompts/accept-integrated-migration-report.md', 'prompts/plan-backend-api-extraction.md', 'docs/validation/SQL_DATABASE_MATRIX.md', 'docs/validation/SQL_PARAMETER_COVERAGE_MATRIX.md', 'docs/validation/MIGRATION_REGRESSION_COVERAGE.md', '.github/workflows/sql-database-compatibility.yml']
   pull_request:
     paths:
       - '.gitattributes'
@@ -47,6 +47,7 @@ on:
       - 'src/dotnet/tests/TraceMap.Tests/FrameworkSignatureCandidateTests.cs'
       - 'src/dotnet/tests/TraceMap.Tests/MarkdownReportWriterTests.cs'
       - 'samples/sql-database-matrix/**'
+      - 'samples/sql-parameter-matrix/**'
       - 'samples/*migration*/**'
       - 'samples/projectless-sql-parameter-association/**'
       - 'scripts/diagnostics/SqlReferenceMatrix/**'
@@ -62,6 +63,7 @@ on:
       - 'prompts/accept-integrated-migration-report.md'
       - 'prompts/plan-backend-api-extraction.md'
       - 'docs/validation/SQL_DATABASE_MATRIX.md'
+      - 'docs/validation/SQL_PARAMETER_COVERAGE_MATRIX.md'
       - 'docs/validation/MIGRATION_REGRESSION_COVERAGE.md'
       - '.github/workflows/sql-database-compatibility.yml'
   workflow_dispatch:
@@ -105,7 +107,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet build src/dotnet/TraceMap.sln -warnaserror
       - name: Validate each source, IL and report case in isolated SDK hosts
-        run: python scripts/run_dotnet_sdk_groups.py --require-both --filter "FullyQualifiedName~ProjectlessParameterCandidateTests|FullyQualifiedName~SqlDatabaseMatrixTests|FullyQualifiedName~SqlWrapperRouteTests|FullyQualifiedName~ProjectlessSqlReportingTests|FullyQualifiedName~DatabaseCommandStateTests|FullyQualifiedName~GroupedCompiledPathHandoffTests|FullyQualifiedName~BackendExtractionSampleTests|FullyQualifiedName~VisualBasicExternalBoundaryTests|FullyQualifiedName~VisualBasicDataBoundaryTests|FullyQualifiedName~FrameworkSignatureCandidateTests"
+        run: python scripts/run_dotnet_sdk_groups.py --require-both --filter "FullyQualifiedName~ProjectlessParameterCandidateTests|FullyQualifiedName~SqlParameterCoverageMatrixTests|FullyQualifiedName~SqlDatabaseMatrixTests|FullyQualifiedName~SqlWrapperRouteTests|FullyQualifiedName~ProjectlessSqlReportingTests|FullyQualifiedName~DatabaseCommandStateTests|FullyQualifiedName~GroupedCompiledPathHandoffTests|FullyQualifiedName~BackendExtractionSampleTests|FullyQualifiedName~VisualBasicExternalBoundaryTests|FullyQualifiedName~VisualBasicDataBoundaryTests|FullyQualifiedName~FrameworkSignatureCandidateTests"
       - name: Independent named oracle mutation guards
         run: python scripts/validation/test_sql_matrix_expectations.py
       - name: Independent public acceptance per-case guards
