@@ -1,0 +1,21 @@
+# Tasks: Bounded Go Language Adapter (`#665`)
+
+- [x] 1. Author Kiro spec (`requirements.md`, `design.md`, `tasks.md`, `implementation-state.md`).
+- [x] 2. Register all bounded `go.*` rules in `rules/rule-catalog.yml` with evidence tiers and explicit limitations.
+- [x] 3. Implement Go adapter module (`src/go/`):
+  - [x] 3.1 Models, constants, deterministic hashing, and safety/redaction guards.
+  - [x] 3.2 Git authority reader and deterministic inventory + host-aware glob exclusion + framed `sourceSnapshotDigest` + `scanId`.
+  - [x] 3.3 `go.mod` and `go.work` module/workspace parser.
+  - [x] 3.4 Shared SQL text/shape extractor and HTTP path normalizer.
+  - [x] 3.5 Offline `go/parser` + `go/types` multi-package analyzer with `Tier1Semantic` extraction, `Tier3SyntaxOrTextual` fallback, enterprise boundaries (`net/http`, gRPC, `database/sql`, config/env, message clients), and explicit `Tier4Unknown` gaps.
+  - [x] 3.6 Checked-in `.sql`, `.proto`, and config file extractors.
+  - [x] 3.7 Atomic output staging, NDJSON/manifest/report/log writers, and pure-Go `index.sqlite` writer matching the shared TraceMap schema.
+  - [x] 3.8 CLI (`cmd/tracemap-go`) and `src/go/README.md`.
+- [x] 4. Add `"go"` language inference in `TraceMap.Combine` and `TraceMap.Reporting` `InferLanguage` helpers.
+- [x] 5. Create adversarial synthetic Go fixture matrix (`samples/go-modern-sample/`) and comprehensive Go unit/integration/conformance/privacy/determinism tests under `src/go/`.
+- [x] 6. Wire Go into CI & conformance scripts:
+  - [x] 6.1 Update `scripts/select_dotnet_test_lane.py` and `scripts/test_select_dotnet_test_lane.py`.
+  - [x] 6.2 Update `.github/workflows/adapter-validation.yml` (Go adapter job + six-adapter combine).
+  - [x] 6.3 Update `scripts/scan-truth-conformance.py`, `docs/contracts/scan-truth-conformance-result.v1.schema.json`, `docs/LANGUAGE_ADAPTER_CONTRACT.md`, and `docs/VALIDATION.md`.
+- [x] 7. Run full local validation suite (Go `-race` tests, artifact validator, scan-truth conformance harness, live `tracemap combine` + `report`, `.NET` tests with `-warnaserror`, Python script tests, private-path guard, `git diff --check`).
+- [ ] 8. Open non-draft PR targeting `dev`, verify PR body, and drive `agent-control pr-loop` to a clean terminal state.
