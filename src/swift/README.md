@@ -58,9 +58,49 @@ both halves of that: content is preserved, and no row names SQLite unless it is
 an inline literal at an identified API site.
 
 Fact IDs are not. `scanId` includes the scanner and extractor versions and every
-fact ID hashes `scanId`, so the `0.1.0` to `0.2.0` bump changes every fact ID,
-not only those of SQL facts. Align the two versions on fact type, rule ID, file,
+fact ID hashes `scanId`, so the `0.1.0` to `0.2.0` (and `0.3.0`) bump changes every fact ID,
+not only those of SQL facts. Align the versions on fact type, rule ID, file,
 span and target instead of on `factId`.
+
+## Secret-Safe Declarative Database Settings (`FX-14c`, `#1031`)
+
+With `tracemap-swift/0.3.0` (`swift-declarative-db-settings/0.1.0`), the Swift
+adapter implements the shared cross-adapter declarative database settings
+contract (`docs/DECLARATIVE_DATABASE_SETTINGS.md`):
+
+- `DatabaseSettingDeclared` (`swift.database.declarative-settings.v1`): extracts
+  exact allowlisted non-secret Vapor/Fluent dialect factory tokens
+  (`.postgres`, `.mysql`, `.sqlite`, `.mongo`) from unconditional static
+  `databases.use(...)` AST nodes scoped strictly to non-test SwiftPM targets.
+  Configuration constructors (`SQLPostgresConfiguration`,
+  `PostgresConfiguration`, `MySQLConfiguration`, `SQLiteConfiguration`,
+  `MongoConfiguration`, `DatabaseConfigurationFactory`), connection strings,
+  URLs, credentials, hosts, ports, and `Environment.get(...)` values are never
+  inspected, stored, logged, or hashed. Secret-bearing Swift database
+  configuration files redact `sizeBytes` (`sizeBytesRedacted="true"`) and use a
+  secret-safe canonical snapshot projection so rotating secrets never perturbs
+  `sourceSnapshotDigest`, `scanId`, or `factId`.
+- `SqlResourceDeclared` (`swift.database.sql-resource.v1`): emits neutral
+  standalone `.sql` resource attribution facts. Standalone Vapor `.sql` files
+  stay neutral (`ownershipStatus="unowned"`, `resolvedProviderFamily="unknown"`,
+  `Tier4Unknown`) unless explicitly linked via `sql-ownership/v1` manifests
+  (`tracemap-sql-ownership.json`) or per-file sidecars
+  (`*.sql.tracemap-sql-ownership.json`). Target-scoped `Package.swift` driver
+  product hints (`FluentPostgresDriver`, `PostgresNIO`, `FluentMySQLDriver`,
+  `MySQLNIO`, `FluentSQLiteDriver`, `SQLiteNIO`, `FluentMongoDriver`) are
+  restricted to non-test `.target` / `.executableTarget` blocks; `.testTarget`
+  dependencies and package-level `.package(...)` entries never establish a
+  production provider.
+- `AnalysisGap` (`swift.database.declarative-settings.gap.v1`): records
+  conditional (`#if` / runtime branches), dynamic, unsupported, conflicting,
+  ambiguous, unowned, competing, or invalid declarations at `Tier4Unknown` with
+  reduced coverage.
+
+All emitted declarative settings and SQL resource facts carry
+`runtimeUseProven="false"`, `useProven="false"`, and
+`parserSwitchAllowed="false"`. `#1024` inline `sqlite3_prepare_v2` and neutral
+SQL resource rules remain unchanged, and no dedicated SQLite DDL parsing
+(`#1021`) is added.
 
 ## Scan
 

@@ -1,12 +1,12 @@
 import Foundation
 
 public enum TraceMapSwiftVersion {
-    public static let scanner = "tracemap-swift/0.2.0"
+    public static let scanner = "tracemap-swift/0.3.0"
     public static let extractorId = "swift.scaffold"
-    /// 0.2.0: checked-in SQL resources and generic wrapper calls are engine-unknown under
-    /// `swift.storage.sql.v1`; only an independently identified SQLite API site keeps
-    /// `swift.storage.sqlite.sql.v1`. SQL facts and gaps gain `engineEvidence` (#1024).
-    public static let extractorVersion = "0.2.0"
+    /// 0.3.0: adds secret-safe target-scoped Vapor/Fluent declarative database settings and
+    /// neutral standalone SQL resource attribution (`swift-declarative-db-settings/0.1.0`, #1031),
+    /// while preserving #1024 neutral SQL resource engine rules and identified SQLite API sites.
+    public static let extractorVersion = "0.3.0"
     public static let scanIdPrefix = "swift-scan/v1"
     public static let defaultMaxFileByteSize = 1_048_576
 }
@@ -184,17 +184,18 @@ public enum SwiftScanEngine {
             scanRoot: repo,
             maxFileByteSize: options.maxFileByteSize)
         let scanId = stableScanId(git: git, options: options, sourceSnapshotDigest: snapshotDigest)
-        let syntax = SwiftSyntaxEvidenceExtractor.extract(scanRoot: repo, inventory: inventory)
+        let redactedSwiftTexts = buildRedactedSwiftTexts(scanRoot: repo, inventory: inventory)
+        let syntax = SwiftSyntaxEvidenceExtractor.extract(scanRoot: repo, inventory: inventory, textOverrides: redactedSwiftTexts)
         let toolchain = Toolchain.diagnostics(inventory: inventory)
         var gaps = CoverageGap.defaults(inventory: inventory)
         gaps += toolchain.gaps
         gaps += MetadataGapFactory.gaps(scanRoot: repo, inventory: inventory)
-        gaps += UnsupportedSwiftFeatureGapFactory.gaps(scanRoot: repo, inventory: inventory)
+        gaps += UnsupportedSwiftFeatureGapFactory.gaps(scanRoot: repo, inventory: inventory, textOverrides: redactedSwiftTexts)
         gaps += syntax.gaps
         let dependencies = DependencyExtractor.extract(scanRoot: repo, inventory: inventory)
-        let http = SwiftHttpExtractor.extract(scanRoot: repo, inventory: inventory)
-        let ui = SwiftUiExtractor.extract(scanRoot: repo, inventory: inventory)
-        let storage = SwiftStorageExtractor.extract(scanRoot: repo, inventory: inventory, maxFileByteSize: options.maxFileByteSize)
+        let http = SwiftHttpExtractor.extract(scanRoot: repo, inventory: inventory, textOverrides: redactedSwiftTexts)
+        let ui = SwiftUiExtractor.extract(scanRoot: repo, inventory: inventory, textOverrides: redactedSwiftTexts)
+        let storage = SwiftStorageExtractor.extract(scanRoot: repo, inventory: inventory, maxFileByteSize: options.maxFileByteSize, textOverrides: redactedSwiftTexts)
         gaps += dependencies.gaps
         gaps += http.gaps
         gaps += ui.gaps
@@ -207,6 +208,10 @@ public enum SwiftScanEngine {
         }
         gaps.append(CoverageGap(kind: "swift-semantic-extractor-deferred", ruleId: RuleIds.dynamicBoundary, message: "SourceKit, Swift semantic resolution, protocol dispatch, Objective-C bridging, UI, storage, and runtime analysis are out of scope for this syntax slice."))
 
+        let scannedAt = isoNow()
+        let baseExtractorVersions: [String: String] = [
+            TraceMapSwiftVersion.extractorId: TraceMapSwiftVersion.extractorVersion
+        ]
         var manifest = ScanManifest(
             scanId: scanId,
             repoName: git.repoName,
@@ -214,7 +219,7 @@ public enum SwiftScanEngine {
             branch: git.branch,
             commitSha: git.commitSha,
             scannerVersion: TraceMapSwiftVersion.scanner,
-            scannedAt: isoNow(),
+            scannedAt: scannedAt,
             analysisLevel: "Level3SyntaxAnalysis",
             buildStatus: "NotRun",
             solutions: [],
@@ -225,10 +230,43 @@ public enum SwiftScanEngine {
             scanRootPathHash: sha256Hex(repo.path),
             gitRootHash: sha256Hex(git.gitRoot.path),
             sourceSnapshotDigest: snapshotDigest,
-            extractorVersions: [TraceMapSwiftVersion.extractorId: TraceMapSwiftVersion.extractorVersion]
+            extractorVersions: baseExtractorVersions
         )
 
-        let preliminaryFacts = FactFactory.facts(manifest: manifest, inventory: inventory, gaps: gaps, toolchainDiagnostics: toolchain.diagnostics, scanRoot: repo, syntax: syntax, dependencies: dependencies, http: http, ui: ui, storage: storage)
+        let declarativeDb = SwiftDeclarativeDatabaseSettingsExtractor.extract(
+            manifest: manifest,
+            scanRoot: repo,
+            inventory: inventory
+        )
+        var effectiveExtractorVersions = baseExtractorVersions
+        if !declarativeDb.facts.isEmpty {
+            effectiveExtractorVersions[SwiftDeclarativeDatabaseSettingsExtractor.extractorId] = SwiftDeclarativeDatabaseSettingsExtractor.extractorVersion
+        }
+        if !declarativeDb.gaps.isEmpty || effectiveExtractorVersions != baseExtractorVersions {
+            gaps += declarativeDb.gaps
+            manifest = ScanManifest(
+                scanId: scanId,
+                repoName: git.repoName,
+                remoteUrl: git.remoteUrl.map { "sha256:\(sha256Hex($0))" },
+                branch: git.branch,
+                commitSha: git.commitSha,
+                scannerVersion: TraceMapSwiftVersion.scanner,
+                scannedAt: scannedAt,
+                analysisLevel: "Level3SyntaxAnalysis",
+                buildStatus: "NotRun",
+                solutions: [],
+                projects: inventory.projectIdentifiers,
+                targetFrameworks: [],
+                knownGaps: gaps.map(\.message).sorted(),
+                scanRootRelativePath: relativePath(from: git.gitRoot, to: repo),
+                scanRootPathHash: sha256Hex(repo.path),
+                gitRootHash: sha256Hex(git.gitRoot.path),
+                sourceSnapshotDigest: snapshotDigest,
+                extractorVersions: effectiveExtractorVersions
+            )
+        }
+
+        let preliminaryFacts = FactFactory.facts(manifest: manifest, inventory: inventory, gaps: gaps, toolchainDiagnostics: toolchain.diagnostics, scanRoot: repo, syntax: syntax, dependencies: dependencies, http: http, ui: ui, storage: storage, declarativeDb: declarativeDb)
         let collisionGaps = FactFactory.collisionCoverageGaps(facts: preliminaryFacts)
         if !collisionGaps.isEmpty {
             gaps += collisionGaps
@@ -250,11 +288,11 @@ public enum SwiftScanEngine {
                 scanRootPathHash: sha256Hex(repo.path),
                 gitRootHash: sha256Hex(git.gitRoot.path),
                 sourceSnapshotDigest: snapshotDigest,
-                extractorVersions: [TraceMapSwiftVersion.extractorId: TraceMapSwiftVersion.extractorVersion]
+                extractorVersions: effectiveExtractorVersions
             )
         }
 
-        let rawFacts = FactFactory.facts(manifest: manifest, inventory: inventory, gaps: gaps, toolchainDiagnostics: toolchain.diagnostics, scanRoot: repo, syntax: syntax, dependencies: dependencies, http: http, ui: ui, storage: storage)
+        let rawFacts = FactFactory.facts(manifest: manifest, inventory: inventory, gaps: gaps, toolchainDiagnostics: toolchain.diagnostics, scanRoot: repo, syntax: syntax, dependencies: dependencies, http: http, ui: ui, storage: storage, declarativeDb: declarativeDb)
         let facts = FactFactory.normalizeFacts(manifest: manifest, facts: rawFacts)
         try beforeSnapshotVerification()
         let verifiedInventory = try InventoryBuilder.build(scanRoot: repo, gitRoot: git.gitRoot, options: options)
@@ -297,6 +335,19 @@ public enum SwiftScanEngine {
         return "\(sorted.count):" + sorted.map { "\($0.utf8.count):\($0)" }.joined()
     }
 
+    private static func buildRedactedSwiftTexts(scanRoot: URL, inventory: [InventoryItem]) -> [String: String] {
+        var overrides: [String: String] = [:]
+        for item in inventory where item.selected && item.kind == "swift-source" {
+            let url = scanRoot.appendingPathComponent(item.relativePath)
+            guard let text = try? String(contentsOf: url, encoding: .utf8),
+                  SwiftDeclarativeDatabaseSettingsExtractor.isSecretBearingSwiftDatabaseConfigFile(text: text) else {
+                continue
+            }
+            overrides[item.relativePath] = SwiftDeclarativeDatabaseSettingsExtractor.redactSecretBearingSwiftDatabaseConfig(text: text)
+        }
+        return overrides
+    }
+
     private static func sourceSnapshotDigest(
         inventory: [InventoryItem],
         scanRoot: URL,
@@ -327,6 +378,16 @@ public enum SwiftScanEngine {
                 } else {
                     do {
                         let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+                        if item.kind == "swift-source",
+                           let text = String(data: data, encoding: .utf8),
+                           SwiftDeclarativeDatabaseSettingsExtractor.isSecretBearingSwiftDatabaseConfigFile(text: text) {
+                            let projection = SwiftDeclarativeDatabaseSettingsExtractor.secretSafeSnapshotProjection(
+                                relativePath: item.relativePath,
+                                text: text
+                            )
+                            signature += "\(item.relativePath)\0\(item.kind)\0secret-safe-projection\0\(sha256Hex(projection))\0"
+                            continue
+                        }
                         byteLength = data.count
                         contentHash = PortableSHA256.hash(data).map { String(format: "%02x", $0) }.joined()
                     } catch {
@@ -519,6 +580,9 @@ enum InventoryBuilder {
 
     static func isSupportedFile(_ relativePath: String) -> Bool {
         let name = URL(fileURLWithPath: relativePath).lastPathComponent
+        if SwiftDeclarativeDatabaseSettingsExtractor.isOwnershipFile(relativePath) {
+            return true
+        }
         if ["Package.swift", "Package.resolved", "Podfile", "Podfile.lock", "Cartfile", "Cartfile.resolved", "Info.plist", "PrivacyInfo.xcprivacy", "project.pbxproj", "contents.xcworkspacedata"].contains(name) {
             return true
         }
@@ -530,6 +594,8 @@ enum InventoryBuilder {
         if isDirectory && relativePath.hasSuffix(".xcodeproj") { return "xcode-project" }
         if isDirectory && relativePath.hasSuffix(".xcworkspace") { return "xcode-workspace" }
         if isDirectory && relativePath.hasSuffix(".xcdatamodeld") { return "coredata-model-bundle" }
+        if name == "tracemap-sql-ownership.json" { return "sql-ownership-manifest" }
+        if relativePath.hasSuffix(".sql.tracemap-sql-ownership.json") { return "sql-ownership-sidecar" }
         switch name {
         case "Package.swift": return "swiftpm-manifest"
         case "Package.resolved": return "swiftpm-resolved"
@@ -694,13 +760,13 @@ enum MetadataGapFactory {
 }
 
 enum UnsupportedSwiftFeatureGapFactory {
-    static func gaps(scanRoot: URL, inventory: [InventoryItem]) -> [CoverageGap] {
+    static func gaps(scanRoot: URL, inventory: [InventoryItem], textOverrides: [String: String] = [:]) -> [CoverageGap] {
         var gaps: [CoverageGap] = []
         for item in inventory where item.selected {
             let url = scanRoot.appendingPathComponent(item.relativePath)
             switch item.kind {
             case "swift-source":
-                guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+                guard let text = textOverrides[item.relativePath] ?? (try? String(contentsOf: url, encoding: .utf8)) else { continue }
                 gaps += swiftSourceGaps(text: text, item: item)
                 if isGeneratedPath(item.relativePath) {
                     gaps.append(gap("swift-generated-code-reduced", item, item.startLine, item.endLine, "Generated Swift source is static evidence only; generated-code semantics are reduced coverage."))
@@ -799,6 +865,9 @@ enum RuleIds {
     static let swiftStorageSQLiteTable = "swift.storage.sqlite.table.v1"
     static let swiftStorageRealmModel = "swift.storage.realm.model.v1"
     static let swiftStorageAnalysisGap = "swift.storage.analysis-gap.v1"
+    static let swiftDeclarativeDbSettings = "swift.database.declarative-settings.v1"
+    static let swiftDatabaseSqlResource = "swift.database.sql-resource.v1"
+    static let swiftDeclarativeDbSettingsGap = "swift.database.declarative-settings.gap.v1"
     static let toolchainDiagnostic = "swift.toolchain.diagnostic.v1"
     static let reducedCoverageGap = "swift.reduced-coverage.gap.v1"
     static let analysisGap = "swift.analysis-gap.v1"
@@ -905,12 +974,12 @@ struct SwiftHttpRecord {
 }
 
 enum SwiftHttpExtractor {
-    static func extract(scanRoot: URL, inventory: [InventoryItem]) -> SwiftHttpExtraction {
+    static func extract(scanRoot: URL, inventory: [InventoryItem], textOverrides: [String: String] = [:]) -> SwiftHttpExtraction {
         var records: [SwiftHttpRecord] = []
         var gaps: [CoverageGap] = []
         for item in inventory where item.selected && item.relativePath.hasSuffix(".swift") {
             let url = scanRoot.appendingPathComponent(item.relativePath)
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            guard let text = textOverrides[item.relativePath] ?? (try? String(contentsOf: url, encoding: .utf8)) else { continue }
             let extracted = swiftFile(text: text, item: item)
             records += extracted.records
             gaps += extracted.gaps
@@ -1133,14 +1202,14 @@ struct SwiftUiRecord {
 }
 
 enum SwiftUiExtractor {
-    static func extract(scanRoot: URL, inventory: [InventoryItem]) -> SwiftUiExtraction {
+    static func extract(scanRoot: URL, inventory: [InventoryItem], textOverrides: [String: String] = [:]) -> SwiftUiExtraction {
         var records: [SwiftUiRecord] = []
         var gaps: [CoverageGap] = []
         var swiftTexts: [String: String] = [:]
         var viewNameCounts: [String: Int] = [:]
         for item in inventory where item.selected && item.kind == "swift-source" {
             let url = scanRoot.appendingPathComponent(item.relativePath)
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            guard let text = textOverrides[item.relativePath] ?? (try? String(contentsOf: url, encoding: .utf8)) else { continue }
             swiftTexts[item.relativePath] = text
             let searchable = maskSwiftCommentsAndStringLiterals(text)
             for declaration in swiftUIViewDeclarations(searchable: searchable) {
@@ -1659,7 +1728,7 @@ struct SwiftStorageRecord {
 }
 
 enum SwiftStorageExtractor {
-    static func extract(scanRoot: URL, inventory: [InventoryItem], maxFileByteSize: Int = TraceMapSwiftVersion.defaultMaxFileByteSize) -> SwiftStorageExtraction {
+    static func extract(scanRoot: URL, inventory: [InventoryItem], maxFileByteSize: Int = TraceMapSwiftVersion.defaultMaxFileByteSize, textOverrides: [String: String] = [:]) -> SwiftStorageExtraction {
         var records: [SwiftStorageRecord] = []
         var gaps: [CoverageGap] = []
         for item in inventory where item.selected {
@@ -1696,7 +1765,7 @@ enum SwiftStorageExtractor {
                 records += extracted.records
                 gaps += extracted.gaps
             case "swift-source":
-                guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+                guard let text = textOverrides[item.relativePath] ?? (try? String(contentsOf: url, encoding: .utf8)) else { continue }
                 let extracted = swiftSource(text: text, item: item)
                 records += extracted.records
                 gaps += extracted.gaps
@@ -3019,7 +3088,8 @@ enum FactFactory {
         dependencies: DependencyExtraction? = nil,
         http: SwiftHttpExtraction? = nil,
         ui: SwiftUiExtraction? = nil,
-        storage: SwiftStorageExtraction? = nil
+        storage: SwiftStorageExtraction? = nil,
+        declarativeDb: SwiftDeclarativeDatabaseExtraction? = nil
     ) -> [CodeFact] {
         var facts: [CodeFact] = []
         facts.append(makeFact(
@@ -3041,7 +3111,19 @@ enum FactFactory {
             ]
         ))
         facts += toolchainFacts(manifest: manifest, diagnostics: toolchainDiagnostics)
+        let secretBearingConfigPaths = declarativeDb?.secretBearingConfigPaths ?? []
         for item in inventory where item.selected {
+            var inventoryProperties: [String: String] = [
+                "language": "swift",
+                "inventoryKind": item.kind,
+                "relativePathHash": sha256Hex(item.relativePath),
+                "staticEvidenceOnly": "true"
+            ]
+            if secretBearingConfigPaths.contains(item.relativePath) {
+                inventoryProperties["sizeBytesRedacted"] = "true"
+            } else {
+                inventoryProperties["sizeBytes"] = String(item.sizeBytes)
+            }
             facts.append(makeFact(
                 manifest: manifest,
                 factType: "FileInventoried",
@@ -3052,13 +3134,7 @@ enum FactFactory {
                 endLine: item.endLine,
                 targetSymbol: item.relativePath,
                 contractElement: item.relativePath,
-                properties: [
-                    "language": "swift",
-                    "inventoryKind": item.kind,
-                    "relativePathHash": sha256Hex(item.relativePath),
-                    "sizeBytes": String(item.sizeBytes),
-                    "staticEvidenceOnly": "true"
-                ]
+                properties: inventoryProperties
             ))
         }
         facts += sourceRootFacts(manifest: manifest, inventory: inventory)
@@ -3155,8 +3231,11 @@ enum FactFactory {
                 properties: storageGapProperties(gap, ordinal: gapOrdinal)
             ))
         }
+        if let declarativeDb {
+            facts += declarativeDb.facts
+        }
         facts += syntaxFacts(manifest: manifest, syntax: syntax)
-        for gap in gaps where !isSpecializedExtractorGap(gap.kind) {
+        for gap in gaps where !isSpecializedExtractorGap(gap) {
             facts.append(makeFact(
                 manifest: manifest,
                 factType: "AnalysisGap",
@@ -3178,12 +3257,14 @@ enum FactFactory {
         return facts
     }
 
-    private static func isSpecializedExtractorGap(_ kind: String) -> Bool {
-        kind.hasPrefix("swift-dependency-")
+    private static func isSpecializedExtractorGap(_ gap: CoverageGap) -> Bool {
+        let kind = gap.kind
+        return kind.hasPrefix("swift-dependency-")
             || kind.hasPrefix("swift-http-")
             || kind.hasPrefix("swift-ui-")
             || kind.hasPrefix("swift-storage-")
             || kind == "swift-fact-id-collision"
+            || gap.ruleId == RuleIds.swiftDeclarativeDbSettingsGap
     }
 
     private static func toolchainFacts(manifest: ScanManifest, diagnostics: [ToolchainDiagnostic]) -> [CodeFact] {
@@ -3682,6 +3763,7 @@ enum FactFactory {
                 || gap.kind.hasPrefix("swift-http-")
                 || gap.kind.hasPrefix("swift-ui-")
                 || gap.kind.hasPrefix("swift-storage-")
+                || gap.ruleId == RuleIds.swiftDeclarativeDbSettingsGap
         }) {
             return "SwiftInventoryReduced"
         }
@@ -4699,6 +4781,27 @@ enum OutputWriter {
                 lines += markdownTable(count(storageGaps.compactMap { $0.properties["gapKind"] }))
             }
         }
+        let dbSettingFacts = facts.filter { $0.factType == "DatabaseSettingDeclared" && $0.ruleId == RuleIds.swiftDeclarativeDbSettings }
+        let sqlResourceFacts = facts.filter { $0.factType == "SqlResourceDeclared" && $0.ruleId == RuleIds.swiftDatabaseSqlResource }
+        let dbSettingGaps = facts.filter { $0.factType == "AnalysisGap" && $0.ruleId == RuleIds.swiftDeclarativeDbSettingsGap }
+        if !dbSettingFacts.isEmpty || !sqlResourceFacts.isEmpty || !dbSettingGaps.isEmpty {
+            lines += ["", "## Declarative Database Settings", ""]
+            lines += ["Secret-safe static declarative database settings and neutral standalone SQL resource attribution only (`runtimeUseProven=false`, `useProven=false`, `parserSwitchAllowed=false`). Never proves runtime provider selection or SQL execution.", ""]
+            if !dbSettingFacts.isEmpty {
+                lines += ["### Declared Provider Families", ""]
+                lines += markdownTable(count(dbSettingFacts.compactMap { $0.properties["providerFamily"] }))
+            }
+            if !sqlResourceFacts.isEmpty {
+                lines += ["", "### SQL Resource Ownership Status", ""]
+                lines += markdownTable(count(sqlResourceFacts.compactMap { $0.properties["ownershipStatus"] }))
+                lines += ["", "### SQL Resource Resolved Provider Families", ""]
+                lines += markdownTable(count(sqlResourceFacts.compactMap { $0.properties["resolvedProviderFamily"] }))
+            }
+            if !dbSettingGaps.isEmpty {
+                lines += ["", "### Declarative Database Settings Gap Kinds", ""]
+                lines += markdownTable(count(dbSettingGaps.compactMap { $0.properties["gapKind"] }))
+            }
+        }
         let diagnosticFacts = facts.filter { $0.factType == "SwiftToolchainDiagnostic" || ($0.factType == "AnalysisGap" && ($0.ruleId == RuleIds.reducedCoverageGap || $0.ruleId == RuleIds.toolchainDiagnostic)) }
         if !diagnosticFacts.isEmpty {
             lines += ["", "## Swift Diagnostics And Coverage", ""]
@@ -4789,7 +4892,7 @@ enum SQLiteWriter {
         let propsJson = try jsonString(fact.properties, pretty: false)
         return """
         insert into facts (fact_id, scan_id, repo, commit_sha, project_path, fact_type, rule_id, evidence_tier, source_symbol, target_symbol, contract_element, file_path, start_line, end_line, snippet_hash, extractor_id, extractor_version, properties_json)
-        values (\(q(fact.factId)), \(q(fact.scanId)), \(q(fact.repo)), \(q(fact.commitSha)), null, \(q(fact.factType)), \(q(fact.ruleId)), \(q(fact.evidenceTier.rawValue)), \(q(fact.sourceSymbol)), \(q(fact.targetSymbol)), \(q(fact.contractElement)), \(q(fact.evidence.filePath)), \(fact.evidence.startLine), \(fact.evidence.endLine), \(q(fact.evidence.snippetHash)), \(q(fact.evidence.extractorId)), \(q(fact.evidence.extractorVersion)), \(q(propsJson)));
+        values (\(q(fact.factId)), \(q(fact.scanId)), \(q(fact.repo)), \(q(fact.commitSha)), \(q(fact.projectPath)), \(q(fact.factType)), \(q(fact.ruleId)), \(q(fact.evidenceTier.rawValue)), \(q(fact.sourceSymbol)), \(q(fact.targetSymbol)), \(q(fact.contractElement)), \(q(fact.evidence.filePath)), \(fact.evidence.startLine), \(fact.evidence.endLine), \(q(fact.evidence.snippetHash)), \(q(fact.evidence.extractorId)), \(q(fact.evidence.extractorVersion)), \(q(propsJson)));
 
         """
     }
