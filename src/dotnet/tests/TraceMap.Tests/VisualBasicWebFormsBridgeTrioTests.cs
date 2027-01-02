@@ -1158,6 +1158,186 @@ public sealed class VisualBasicWebFormsBridgeTrioTests
         Assert.All(packet.Surfaces, surface => Assert.Contains(surface.SurfaceId, associatedSurfaces));
     }
 
+    [Fact]
+    public void Issue762_Lambda_local_and_parameter_receivers_resolve_in_syntax_fallback_without_leaking_past_lambda_or_falling_back_to_shadowed_fields()
+    {
+        using var temp = new TempDirectory();
+        var repo = Path.Combine(temp.Path, "issue762-lambda-scope");
+        Directory.CreateDirectory(repo);
+        File.WriteAllText(Path.Combine(repo, "LambdaScope.vb"), """
+            Imports System
+            Imports System.Data.SqlClient
+
+            Namespace Acme.App
+                Public Class Widget
+                End Class
+
+                Public Class FieldGateway
+                End Class
+
+                Public Class LambdaService
+                End Class
+
+                Public Class LambdaHost
+                    Private cmd As FieldGateway
+                    Private svc As FieldGateway
+
+                    Public Sub ExecuteWork()
+                        Dim runDb = Sub()
+                            Dim cmd As SqlCommand = GetCommand()
+                            cmd.ExecuteNonQuery()
+                        End Sub
+
+                        Dim runTypedParam = Sub(item As Widget, svc As LambdaService)
+                            svc.Process(item)
+                        End Sub
+
+                        Dim runShadowedUntyped = Sub(svc)
+                            svc.ProcessUntyped()
+                        End Sub
+
+                        cmd.AfterLambdaCall()
+                    End Sub
+
+                    Private Function GetCommand() As SqlCommand
+                        Return Nothing
+                    End Function
+                End Class
+            End Namespace
+            """);
+
+        var manifest = Manifest("scan-lambda-762", "lambda-repo", "5555555555555555555555555555555555555555");
+        var facts = VisualBasicSyntaxExtractor.Extract(repo, manifest, FileInventory.Collect(repo), null);
+
+        // 1. Multiline lambda-local `Dim cmd As SqlCommand = GetCommand()` followed by `cmd.ExecuteNonQuery()`:
+        //    must retain `receiverType = SqlCommand` and emit `DatabaseOperationCandidate` (not reject the lambda local or fall back to `FieldGateway`)!
+        var executeNonQueryCall = Assert.Single(facts, fact =>
+            fact.FactType == FactTypes.CallEdge
+            && fact.RuleId == RuleIds.VisualBasicSyntaxCallGraph
+            && fact.Properties.GetValueOrDefault("calleeName") == "ExecuteNonQuery");
+        Assert.Equal("SqlCommand", executeNonQueryCall.Properties.GetValueOrDefault("receiverType"));
+        Assert.Contains(facts, fact =>
+            fact.FactType == FactTypes.DatabaseOperationCandidate
+            && fact.RuleId == RuleIds.VisualBasicSyntaxDatabaseOperation
+            && fact.Properties.GetValueOrDefault("methodName") == "ExecuteNonQuery"
+            && fact.Properties.GetValueOrDefault("operationKind") == "execute-candidate");
+
+        // 2. Lambda parameters `Sub(item As Widget, svc As LambdaService)` resolve both receiverType and argumentTypes:
+        var typedParamCall = Assert.Single(facts, fact =>
+            fact.FactType == FactTypes.CallEdge
+            && fact.RuleId == RuleIds.VisualBasicSyntaxCallGraph
+            && fact.Properties.GetValueOrDefault("calleeName") == "Process");
+        Assert.Equal("LambdaService", typedParamCall.Properties.GetValueOrDefault("receiverType"));
+        Assert.Equal("Widget", typedParamCall.Properties.GetValueOrDefault("argumentTypes"));
+
+        // 3. Untyped lambda parameter `Sub(svc)` shadows `Private svc As FieldGateway` and must fail closed (no `receiverType`):
+        var shadowedUntypedCall = Assert.Single(facts, fact =>
+            fact.FactType == FactTypes.CallEdge
+            && fact.RuleId == RuleIds.VisualBasicSyntaxCallGraph
+            && fact.Properties.GetValueOrDefault("calleeName") == "ProcessUntyped");
+        Assert.False(shadowedUntypedCall.Properties.ContainsKey("receiverType"));
+
+        // 4. After the lambda ends, `cmd.AfterLambdaCall()` must NOT see the lambda-local `SqlCommand`; it resolves the class field `FieldGateway`:
+        var afterLambdaCall = Assert.Single(facts, fact =>
+            fact.FactType == FactTypes.CallEdge
+            && fact.RuleId == RuleIds.VisualBasicSyntaxCallGraph
+            && fact.Properties.GetValueOrDefault("calleeName") == "AfterLambdaCall");
+        Assert.Equal("FieldGateway", afterLambdaCall.Properties.GetValueOrDefault("receiverType"));
+    }
+
+    [Fact]
+    public async Task Issue762_Receiver_bridge_audit_reports_partial_coverage_and_unclassified_gaps_when_surface_reachability_truncates()
+    {
+        using var temp = new TempDirectory();
+        var repo = Path.Combine(temp.Path, "issue762-audit-truncation");
+        Directory.CreateDirectory(Path.Combine(repo, "Pages"));
+        Directory.CreateDirectory(Path.Combine(repo, "App_Code"));
+        File.WriteAllText(Path.Combine(repo, "Pages", "DeepPage.aspx"), """
+            <%@ Page Language="VB" AutoEventWireup="false" CodeFile="DeepPage.aspx.vb" Inherits="Acme.Web.DeepPage" %>
+            <asp:Button ID="GoButton" runat="server" OnClick="GoButton_Click" />
+            """);
+        File.WriteAllText(Path.Combine(repo, "Pages", "DeepPage.aspx.vb"), """
+            Imports System
+            Imports Acme.App
+
+            Namespace Acme.Web
+                Public Partial Class DeepPage
+                    Inherits System.Web.UI.Page
+
+                    Protected Sub GoButton_Click(sender As Object, e As EventArgs)
+                        Dim hop1 As New Hop1Service()
+                        hop1.Step1()
+                    End Sub
+                End Class
+            End Namespace
+            """);
+        File.WriteAllText(Path.Combine(repo, "App_Code", "DeepChain.vb"), """
+            Namespace Acme.App
+                Public Class Hop1Service
+                    Public Sub Step1()
+                        Dim hop2 As New Hop2Service()
+                        hop2.Step2()
+                    End Sub
+                End Class
+
+                Public Class Hop2Service
+                    Public Sub Step2()
+                        Dim hop3 As New Hop3Service()
+                        hop3.Step3()
+                    End Sub
+                End Class
+
+                Public Class Hop3Service
+                    Public Sub Step3()
+                        unresolvedDownstreamReceiver.Execute()
+                    End Sub
+                End Class
+            End Namespace
+            """);
+        Commit(repo);
+
+        var (_, singleIndex) = ScanAndWriteIndex(temp, repo, "issue762-audit-trunc");
+        var combinedIndex = Path.Combine(temp.Path, "issue762-audit-trunc-combined.sqlite");
+        await CombinedIndexBuilder.CombineAsync(new CombineOptions([singleIndex], combinedIndex, ["web"]));
+
+        var written = await WebFormsModernizationPacketReporter.WriteAsync(
+            new(combinedIndex, Path.Combine(temp.Path, "issue762-audit-trunc-packet"), MaxDepth: 12));
+        var surfaceId = Assert.Single(written.Packet.Surfaces).SurfaceId;
+
+        // Unbounded (default 32 hops / 20,000 nodes) reaches `Hop3Service.Step3()` completely:
+        var completeAudit = WebFormsVisualBasicReceiverBridgeAudit.Run(combinedIndex, written.JsonPath, surfaceId);
+        Assert.Contains("receiverBridgeAudit=valid", completeAudit);
+        Assert.Contains("receiverBridgeSurfaceReachability=complete", completeAudit);
+        Assert.Contains("receiverBridgeSurfaceReachabilityTruncated=false", completeAudit);
+        Assert.Contains("receiverBridgeRelevantGraphGap.ProjectlessVisualBasicReceiverCreationUnavailable=1", completeAudit);
+
+        // Depth-truncated (`maxSurfaceTraversalDepth: 1`) must NOT claim `receiverBridgeAudit=valid` or silently drop the unvisited downstream gap:
+        var depthTruncatedAudit = WebFormsVisualBasicReceiverBridgeAudit.Run(
+            combinedIndex,
+            written.JsonPath,
+            surfaceId,
+            maxSurfaceTraversalDepth: 1);
+        Assert.Contains("receiverBridgeAudit=partial", depthTruncatedAudit);
+        Assert.DoesNotContain("receiverBridgeAudit=valid", depthTruncatedAudit);
+        Assert.Contains("receiverBridgeSurfaceReachability=partial", depthTruncatedAudit);
+        Assert.Contains("receiverBridgeSurfaceReachabilityTruncated=true", depthTruncatedAudit);
+        Assert.Contains("receiverBridgeSurfaceReachabilityLimitReasons=depth", depthTruncatedAudit);
+        Assert.Contains("receiverBridgeUnclassifiedTruncatedGraphGap.ProjectlessVisualBasicReceiverCreationUnavailable=1", depthTruncatedAudit);
+
+        // Node-limit-truncated (`maxSurfaceTraversalVisitedNodes: 2`) must likewise report partial reachability and `visited-nodes`:
+        var nodeTruncatedAudit = WebFormsVisualBasicReceiverBridgeAudit.Run(
+            combinedIndex,
+            written.JsonPath,
+            surfaceId,
+            maxSurfaceTraversalVisitedNodes: 2);
+        Assert.Contains("receiverBridgeAudit=partial", nodeTruncatedAudit);
+        Assert.DoesNotContain("receiverBridgeAudit=valid", nodeTruncatedAudit);
+        Assert.Contains("receiverBridgeSurfaceReachability=partial", nodeTruncatedAudit);
+        Assert.Contains("receiverBridgeSurfaceReachabilityTruncated=true", nodeTruncatedAudit);
+        Assert.Contains("receiverBridgeSurfaceReachabilityLimitReasons=visited-nodes", nodeTruncatedAudit);
+        Assert.Contains("receiverBridgeUnclassifiedTruncatedGraphGap.ProjectlessVisualBasicReceiverCreationUnavailable=1", nodeTruncatedAudit);
+    }
+
     private static (ScanResult Scan, string IndexPath) ScanAndWriteIndex(TempDirectory temp, string repoPath, string name)
     {
         var outDir = Path.Combine(temp.Path, name + "-scan");

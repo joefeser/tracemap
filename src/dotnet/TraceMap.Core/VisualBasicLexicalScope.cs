@@ -8,18 +8,20 @@ internal static class VisualBasicLexicalScope
 {
     public static bool IsInDeclarationScope(
         SyntaxNode declaration,
-        int targetPosition,
-        SyntaxNode? expectedContainer = null)
+        SyntaxNode targetNode)
     {
         var container = FindEnclosingExecutableContainer(declaration);
-        if (container is null || (expectedContainer is not null && !ReferenceEquals(container, expectedContainer)))
+        if (container is null || !IsEnclosingContainer(container, targetNode))
         {
             return false;
         }
 
         var span = GetDeclarationScopeSpan(declaration, container);
-        return span.Contains(targetPosition);
+        return span.Contains(targetNode.SpanStart);
     }
+
+    public static SyntaxNode? FindEnclosingExecutableContainer(SyntaxNode node) =>
+        node.Ancestors().FirstOrDefault(ancestor => ancestor is LambdaExpressionSyntax or MethodBlockBaseSyntax);
 
     public static void AddObjectCreationLexicalScopeProperties(
         SortedDictionary<string, string> properties,
@@ -62,54 +64,76 @@ internal static class VisualBasicLexicalScope
         if (creation.Parent is AssignmentStatementSyntax && !string.IsNullOrWhiteSpace(assignedVariableName))
         {
             var trimmed = assignedVariableName.Trim();
+            var outerMethod = creation.Ancestors().OfType<MethodBlockBaseSyntax>().FirstOrDefault() ?? container;
             if (trimmed.Contains('.', StringComparison.Ordinal))
             {
-                return container.Span;
+                return outerMethod.Span;
             }
 
-            var nearestLocal = container.DescendantNodes().OfType<VariableDeclaratorSyntax>()
-                .Where(declarator => declarator.SpanStart < creation.SpanStart
-                    && ReferenceEquals(FindEnclosingExecutableContainer(declarator), container)
-                    && declarator.Names.Any(name => name.Identifier.ValueText.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
-                    && GetDeclarationScopeSpan(declarator, container).Contains(creation.SpanStart))
-                .OrderByDescending(declarator => declarator.SpanStart)
-                .FirstOrDefault();
-            if (nearestLocal is not null)
+            SyntaxNode boundaryStart = creation.Parent;
+            foreach (var candidateContainer in creation.Ancestors().Where(ancestor => ancestor is LambdaExpressionSyntax or MethodBlockBaseSyntax))
             {
-                return GetDeclarationScopeSpan(nearestLocal, container);
+                var nearestLocal = candidateContainer.DescendantNodes().OfType<VariableDeclaratorSyntax>()
+                    .Where(declarator => declarator.SpanStart < creation.SpanStart
+                        && ReferenceEquals(FindEnclosingExecutableContainer(declarator), candidateContainer)
+                        && declarator.Names.Any(name => name.Identifier.ValueText.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
+                        && GetDeclarationScopeSpan(declarator, candidateContainer).Contains(creation.SpanStart))
+                    .OrderByDescending(declarator => declarator.SpanStart)
+                    .FirstOrDefault();
+                if (nearestLocal is not null)
+                {
+                    return GetDeclarationScopeSpan(nearestLocal, candidateContainer);
+                }
+
+                for (SyntaxNode? current = boundaryStart; current is not null && !ReferenceEquals(current, candidateContainer); current = current.Parent)
+                {
+                    if (current is CatchBlockSyntax { CatchStatement.IdentifierName: { } catchIdentifier }
+                        && catchIdentifier.Identifier.ValueText.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return current.Span;
+                    }
+
+                    if (current is ForBlockSyntax { ForStatement.ControlVariable: VariableDeclaratorSyntax forDeclarator }
+                        && forDeclarator.Names.Any(name => name.Identifier.ValueText.Equals(trimmed, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return current.Span;
+                    }
+
+                    if (current is ForEachBlockSyntax { ForEachStatement.ControlVariable: VariableDeclaratorSyntax forEachDeclarator }
+                        && forEachDeclarator.Names.Any(name => name.Identifier.ValueText.Equals(trimmed, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return current.Span;
+                    }
+                }
+
+                if (DeclaresParameter(candidateContainer, trimmed))
+                {
+                    return candidateContainer.Span;
+                }
+
+                boundaryStart = candidateContainer;
             }
 
-            for (SyntaxNode? current = creation.Parent; current is not null && !ReferenceEquals(current, container); current = current.Parent)
-            {
-                if (current is CatchBlockSyntax { CatchStatement.IdentifierName: { } catchIdentifier }
-                    && catchIdentifier.Identifier.ValueText.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
-                {
-                    return current.Span;
-                }
-
-                if (current is ForBlockSyntax { ForStatement.ControlVariable: VariableDeclaratorSyntax forDeclarator }
-                    && forDeclarator.Names.Any(name => name.Identifier.ValueText.Equals(trimmed, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return current.Span;
-                }
-
-                if (current is ForEachBlockSyntax { ForEachStatement.ControlVariable: VariableDeclaratorSyntax forEachDeclarator }
-                    && forEachDeclarator.Names.Any(name => name.Identifier.ValueText.Equals(trimmed, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return current.Span;
-                }
-            }
-
-            // Outer parameters, containing-type fields, and Option Explicit Off
-            // method-scoped implicit locals remain in scope for the container.
-            return container.Span;
+            // Containing-type fields and Option Explicit Off method-scoped
+            // implicit locals remain in scope across the enclosing method.
+            return outerMethod.Span;
         }
 
         return GetDeclarationScopeSpan(creation, container);
     }
 
-    private static SyntaxNode? FindEnclosingExecutableContainer(SyntaxNode node) =>
-        node.Ancestors().FirstOrDefault(ancestor => ancestor is LambdaExpressionSyntax or MethodBlockBaseSyntax);
+    private static bool IsEnclosingContainer(SyntaxNode container, SyntaxNode targetNode) =>
+        targetNode.Ancestors().Any(ancestor => ReferenceEquals(ancestor, container));
+
+    private static bool DeclaresParameter(SyntaxNode container, string parameterName) =>
+        container switch
+        {
+            LambdaExpressionSyntax lambda => (lambda.SubOrFunctionHeader.ParameterList?.Parameters ?? default)
+                .Any(parameter => parameter.Identifier.Identifier.ValueText.Equals(parameterName, StringComparison.OrdinalIgnoreCase)),
+            MethodBlockBaseSyntax { BlockStatement: MethodBaseSyntax method } => (method.ParameterList?.Parameters ?? default)
+                .Any(parameter => parameter.Identifier.Identifier.ValueText.Equals(parameterName, StringComparison.OrdinalIgnoreCase)),
+            _ => false
+        };
 
     private static TextSpan GetDeclarationScopeSpan(SyntaxNode declaration, SyntaxNode container)
     {

@@ -10,10 +10,20 @@ public static class WebFormsVisualBasicReceiverBridgeAudit
         string? SourceSymbol, string FilePath, int Line, string RuleId, string Tier,
         IReadOnlyDictionary<string, string> Properties);
 
+    private sealed record SurfaceReachabilityResult(
+        HashSet<string> ReachableNodeIds,
+        bool Truncated,
+        IReadOnlyList<string> LimitReasons);
+
     public static IReadOnlyList<string> Run(string indexPath, string packetPath, string surfaceId,
         bool includePrivateIdentities = false, string? focusHandlerName = null, string? focusCreatedTypeName = null,
-        bool includeWholeIndexDiagnostics = false)
+        bool includeWholeIndexDiagnostics = false,
+        int maxSurfaceTraversalDepth = 32, int maxSurfaceTraversalVisitedNodes = 20_000)
     {
+        if (maxSurfaceTraversalDepth <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxSurfaceTraversalDepth));
+        if (maxSurfaceTraversalVisitedNodes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxSurfaceTraversalVisitedNodes));
         if (new FileInfo(packetPath).Length is <= 0 or > 512 * 1024 * 1024)
             throw new InvalidDataException("ReceiverBridgeAuditInputLimit");
         using var packet = JsonDocument.Parse(File.ReadAllText(packetPath));
@@ -242,11 +252,14 @@ public static class WebFormsVisualBasicReceiverBridgeAudit
             .Distinct(StringComparer.Ordinal)
             .ToHashSet(StringComparer.Ordinal);
         var selectedCallFactIds = calls.Select(selected => selected.Id).ToHashSet(StringComparer.Ordinal);
-        var reachableSurfaceNodeIds = CollectReachableSurfaceNodeIds(
+        var surfaceReachability = CollectReachableSurfaceNodeIds(
             graphInventory,
             selectedHandlerFactIds,
             selectedHandlerSymbols,
-            selectedCallFactIds);
+            selectedCallFactIds,
+            maxSurfaceTraversalDepth,
+            maxSurfaceTraversalVisitedNodes);
+        var reachableSurfaceNodeIds = surfaceReachability.ReachableNodeIds;
         var relevantGraphReceiverGaps = graphReceiverGaps
             .Where(gap => gap.CombinedFactId is not null
                 && graphGapCalls.TryGetValue(gap.CombinedFactId, out var call)
@@ -255,10 +268,22 @@ public static class WebFormsVisualBasicReceiverBridgeAudit
                     || (!string.IsNullOrWhiteSpace(call.SourceSymbol)
                         && selectedHandlerSymbols.Any(handler => SameQualifiedMember(handler, call.SourceSymbol)))))
             .ToArray();
-        var output = new List<string> { "receiverBridgeAudit=valid", $"supportingCallFacts={facts.Count}",
-            $"syntaxReceiverInvocations={calls.Length}", $"receiverCreations={creations.Length}",
-            $"semanticMethodCandidates={semanticDeclarations}", $"syntaxMethodCandidates={syntaxDeclarations}",
-            $"receiverBodySymbols={bodySymbols.Select(body => $"{body.SourceId}\0{body.Symbol}").Distinct(StringComparer.OrdinalIgnoreCase).Count()}" };
+        var output = new List<string>
+        {
+            surfaceReachability.Truncated ? "receiverBridgeAudit=partial" : "receiverBridgeAudit=valid",
+            $"receiverBridgeSurfaceReachability={(surfaceReachability.Truncated ? "partial" : "complete")}",
+            $"receiverBridgeSurfaceReachabilityTruncated={(surfaceReachability.Truncated ? "true" : "false")}",
+            $"supportingCallFacts={facts.Count}",
+            $"syntaxReceiverInvocations={calls.Length}",
+            $"receiverCreations={creations.Length}",
+            $"semanticMethodCandidates={semanticDeclarations}",
+            $"syntaxMethodCandidates={syntaxDeclarations}",
+            $"receiverBodySymbols={bodySymbols.Select(body => $"{body.SourceId}\0{body.Symbol}").Distinct(StringComparer.OrdinalIgnoreCase).Count()}"
+        };
+        if (surfaceReachability.Truncated)
+        {
+            output.Add($"receiverBridgeSurfaceReachabilityLimitReasons={string.Join(',', surfaceReachability.LimitReasons)}");
+        }
         output.AddRange(results.OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => $"receiverBridgeStatus.{pair.Key}={pair.Value}"));
         if (includeWholeIndexDiagnostics)
@@ -276,6 +301,15 @@ public static class WebFormsVisualBasicReceiverBridgeAudit
             .GroupBy(gap => gap.Reason ?? "unavailable", StringComparer.Ordinal)
             .OrderBy(group => group.Key, StringComparer.Ordinal)
             .Select(group => $"receiverBridgeRelevantGraphGapReason.{group.Key}={group.Count()}"));
+        if (surfaceReachability.Truncated)
+        {
+            var matchedGapIds = relevantGraphReceiverGaps.Select(gap => gap.GapId).ToHashSet(StringComparer.Ordinal);
+            output.AddRange(graphReceiverGaps
+                .Where(gap => !matchedGapIds.Contains(gap.GapId))
+                .GroupBy(gap => gap.GapKind, StringComparer.Ordinal)
+                .OrderBy(group => group.Key, StringComparer.Ordinal)
+                .Select(group => $"receiverBridgeUnclassifiedTruncatedGraphGap.{group.Key}={group.Count()}"));
+        }
         if (focusHandlerName is not null)
             AddFocusedConstructorAudit(output, db, transaction, graphInventory, selectedHandlerSymbols,
                 focusHandlerName, focusCreatedTypeName);
@@ -609,17 +643,21 @@ public static class WebFormsVisualBasicReceiverBridgeAudit
         string.Equals(receiverName?.Trim(), "Me", StringComparison.OrdinalIgnoreCase)
         || string.Equals(receiverName?.Trim(), "MyClass", StringComparison.OrdinalIgnoreCase);
 
-    private static HashSet<string> CollectReachableSurfaceNodeIds(
+    private static SurfaceReachabilityResult CollectReachableSurfaceNodeIds(
         CombinedPathGraphInventory inventory,
         IReadOnlySet<string> selectedHandlerFactIds,
         IReadOnlyList<string> selectedHandlerSymbols,
-        IReadOnlySet<string> selectedCallFactIds)
+        IReadOnlySet<string> selectedCallFactIds,
+        int maxDepth,
+        int maxVisited)
     {
         var outgoing = inventory.Edges
             .GroupBy(edge => edge.FromNodeId, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.Ordinal);
         var visited = new HashSet<string>(StringComparer.Ordinal);
         var queue = new Queue<(string NodeId, int Depth)>();
+        var truncatedByDepth = false;
+        var truncatedByVisitedNodes = false;
         foreach (var node in inventory.Nodes)
         {
             var isSeed = (node.CombinedFactId is not null
@@ -631,36 +669,55 @@ public static class WebFormsVisualBasicReceiverBridgeAudit
                     && selectedHandlerSymbols.Any(handler => SameQualifiedMember(handler, node.SymbolId)))
                 || (!string.IsNullOrWhiteSpace(node.DisplayName)
                     && selectedHandlerSymbols.Any(handler => SameQualifiedMember(handler, node.DisplayName)));
-            if (isSeed && visited.Add(node.NodeId))
+            if (!isSeed || visited.Contains(node.NodeId))
             {
-                queue.Enqueue((node.NodeId, 0));
+                continue;
             }
+            if (visited.Count >= maxVisited)
+            {
+                truncatedByVisitedNodes = true;
+                continue;
+            }
+            visited.Add(node.NodeId);
+            queue.Enqueue((node.NodeId, 0));
         }
 
-        const int maxDepth = 32;
-        const int maxVisited = 20_000;
-        while (queue.Count > 0 && visited.Count < maxVisited)
+        while (queue.Count > 0)
         {
             var (nodeId, depth) = queue.Dequeue();
-            if (depth >= maxDepth || !outgoing.TryGetValue(nodeId, out var edges))
+            if (!outgoing.TryGetValue(nodeId, out var edges) || edges.Length == 0)
             {
+                continue;
+            }
+            if (depth >= maxDepth)
+            {
+                if (edges.Any(edge => !visited.Contains(edge.ToNodeId)))
+                {
+                    truncatedByDepth = true;
+                }
                 continue;
             }
 
             foreach (var edge in edges)
             {
+                if (visited.Contains(edge.ToNodeId))
+                {
+                    continue;
+                }
                 if (visited.Count >= maxVisited)
                 {
+                    truncatedByVisitedNodes = true;
                     break;
                 }
-                if (visited.Add(edge.ToNodeId))
-                {
-                    queue.Enqueue((edge.ToNodeId, depth + 1));
-                }
+                visited.Add(edge.ToNodeId);
+                queue.Enqueue((edge.ToNodeId, depth + 1));
             }
         }
 
-        return visited;
+        var reasons = new List<string>(2);
+        if (truncatedByDepth) reasons.Add("depth");
+        if (truncatedByVisitedNodes) reasons.Add("visited-nodes");
+        return new SurfaceReachabilityResult(visited, reasons.Count > 0, reasons);
     }
 
     private static void AddPrivateExecProcDownstreamLeaves(

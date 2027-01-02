@@ -718,35 +718,38 @@ public static partial class VisualBasicSyntaxExtractor
         var containingType = invocation.Ancestors().OfType<TypeBlockSyntax>().FirstOrDefault();
         if (containingMethod is not null && unqualifiedReceiver)
         {
-            var matchingParameters = MethodParameters(containingMethod.BlockStatement)
-                .Where(parameter => parameter.Identifier.Identifier.ValueText.Equals(simpleReceiver, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            if (matchingParameters.Length > 0)
+            foreach (var container in invocation.Ancestors().Where(ancestor => ancestor is LambdaExpressionSyntax or MethodBlockBaseSyntax))
             {
-                var parameterTypes = matchingParameters
-                    .Select(ExplicitParameterType)
-                    .Where(type => type is not null && supportedType(type))
-                    .Select(type => type!)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-                if (parameterTypes.Length != 1) return false;
-                receiverType = parameterTypes[0];
-                return true;
-            }
+                var nearestLocal = container.DescendantNodes().OfType<VariableDeclaratorSyntax>()
+                    .Where(declaration => declaration.SpanStart < invocation.SpanStart)
+                    .Where(declaration => ReferenceEquals(VisualBasicLexicalScope.FindEnclosingExecutableContainer(declaration), container))
+                    .Where(declaration => IsVisualBasicLocalInScope(declaration, invocation))
+                    .Where(declaration => declaration.Names.Any(name => name.Identifier.ValueText.Equals(simpleReceiver, StringComparison.OrdinalIgnoreCase)))
+                    .OrderByDescending(declaration => declaration.SpanStart)
+                    .FirstOrDefault();
+                if (nearestLocal is not null)
+                {
+                    var localType = ExplicitVariableType(nearestLocal);
+                    if (localType is null || !supportedType(localType)) return false;
+                    receiverType = localType;
+                    return true;
+                }
 
-            var nearestLocal = containingMethod.DescendantNodes().OfType<VariableDeclaratorSyntax>()
-                .Where(declaration => declaration.SpanStart < invocation.SpanStart)
-                .Where(declaration => declaration.Ancestors().OfType<MethodBlockBaseSyntax>().FirstOrDefault() == containingMethod)
-                .Where(declaration => IsVisualBasicLocalInScope(declaration, invocation, containingMethod))
-                .Where(declaration => declaration.Names.Any(name => name.Identifier.ValueText.Equals(simpleReceiver, StringComparison.OrdinalIgnoreCase)))
-                .OrderByDescending(declaration => declaration.SpanStart)
-                .FirstOrDefault();
-            if (nearestLocal is not null)
-            {
-                var localType = ExplicitVariableType(nearestLocal);
-                if (localType is null || !supportedType(localType)) return false;
-                receiverType = localType;
-                return true;
+                var matchingParameters = ExecutableContainerParameters(container)
+                    .Where(parameter => parameter.Identifier.Identifier.ValueText.Equals(simpleReceiver, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                if (matchingParameters.Length > 0)
+                {
+                    var parameterTypes = matchingParameters
+                        .Select(ExplicitParameterType)
+                        .Where(type => type is not null && supportedType(type))
+                        .Select(type => type!)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    if (parameterTypes.Length != 1) return false;
+                    receiverType = parameterTypes[0];
+                    return true;
+                }
             }
         }
 
@@ -782,9 +785,16 @@ public static partial class VisualBasicSyntaxExtractor
 
     private static bool IsVisualBasicLocalInScope(
         VariableDeclaratorSyntax declaration,
-        InvocationExpressionSyntax invocation,
-        MethodBlockBaseSyntax containingMethod) =>
-        VisualBasicLexicalScope.IsInDeclarationScope(declaration, invocation.SpanStart, containingMethod);
+        InvocationExpressionSyntax invocation) =>
+        VisualBasicLexicalScope.IsInDeclarationScope(declaration, invocation);
+
+    private static IEnumerable<ParameterSyntax> ExecutableContainerParameters(SyntaxNode container) =>
+        container switch
+        {
+            LambdaExpressionSyntax lambda => lambda.SubOrFunctionHeader.ParameterList?.Parameters ?? Enumerable.Empty<ParameterSyntax>(),
+            MethodBlockBaseSyntax method => MethodParameters(method.BlockStatement),
+            _ => Enumerable.Empty<ParameterSyntax>()
+        };
 
     private static TypeBlockSyntax? ResolveUniqueVisualBasicBaseType(CompilationUnitSyntax root, TypeBlockSyntax currentType)
     {
@@ -1343,29 +1353,34 @@ public static partial class VisualBasicSyntaxExtractor
         var containingMethod = invocation.Ancestors().OfType<MethodBlockBaseSyntax>().FirstOrDefault();
         if (containingMethod is not null)
         {
-            var parameterTypes = MethodParameters(containingMethod.BlockStatement)
-                .Where(parameter => parameter.Identifier.Identifier.ValueText.Equals(name, StringComparison.OrdinalIgnoreCase))
-                .Select(ExplicitParameterType)
-                .Where(type => !string.IsNullOrWhiteSpace(type))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            if (parameterTypes.Length == 1)
+            foreach (var container in invocation.Ancestors().Where(ancestor => ancestor is LambdaExpressionSyntax or MethodBlockBaseSyntax))
             {
-                return parameterTypes[0];
-            }
+                var matchingLocals = container.DescendantNodes().OfType<VariableDeclaratorSyntax>()
+                    .Where(declaration => declaration.SpanStart < invocation.SpanStart)
+                    .Where(declaration => ReferenceEquals(VisualBasicLexicalScope.FindEnclosingExecutableContainer(declaration), container))
+                    .Where(declaration => IsVisualBasicLocalInScope(declaration, invocation))
+                    .Where(declaration => declaration.Names.Any(candidate =>
+                        candidate.Identifier.ValueText.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                    .OrderByDescending(declaration => declaration.SpanStart)
+                    .ToArray();
+                if (matchingLocals.Length > 0)
+                {
+                    var localType = ExplicitVariableType(matchingLocals[0]);
+                    return string.IsNullOrWhiteSpace(localType) ? null : localType;
+                }
 
-            var localTypes = containingMethod.DescendantNodes().OfType<VariableDeclaratorSyntax>()
-                .Where(declaration => declaration.SpanStart < invocation.SpanStart)
-                .Where(declaration => declaration.Ancestors().OfType<MethodBlockBaseSyntax>().FirstOrDefault() == containingMethod)
-                .Where(declaration => declaration.Names.Any(candidate =>
-                    candidate.Identifier.ValueText.Equals(name, StringComparison.OrdinalIgnoreCase)))
-                .Select(ExplicitVariableType)
-                .Where(type => !string.IsNullOrWhiteSpace(type))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            if (localTypes.Length == 1)
-            {
-                return localTypes[0];
+                var matchingParameters = ExecutableContainerParameters(container)
+                    .Where(parameter => parameter.Identifier.Identifier.ValueText.Equals(name, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                if (matchingParameters.Length > 0)
+                {
+                    var parameterTypes = matchingParameters
+                        .Select(ExplicitParameterType)
+                        .Where(type => !string.IsNullOrWhiteSpace(type))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    return parameterTypes.Length == 1 ? parameterTypes[0] : null;
+                }
             }
         }
 
