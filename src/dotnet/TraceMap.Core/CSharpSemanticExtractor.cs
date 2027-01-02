@@ -1938,7 +1938,8 @@ public static class CSharpSemanticExtractor
                 facts.Add(CreateDelegateCreationBoundaryFact(projectPath, filePath, creation, model, delegateType));
             }
 
-            if (creation.ArgumentList is not null)
+            if (creation.ArgumentList is not null
+                && model.GetSymbolInfo(creation).Symbol is not null)
             {
                 AddDelegateArgumentBoundaryFacts(projectPath, filePath, creation.ArgumentList.Arguments, model, facts);
             }
@@ -1946,7 +1947,10 @@ public static class CSharpSemanticExtractor
 
         foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
-            AddDelegateArgumentBoundaryFacts(projectPath, filePath, invocation.ArgumentList.Arguments, model, facts);
+            if (model.GetSymbolInfo(invocation).Symbol is not null)
+            {
+                AddDelegateArgumentBoundaryFacts(projectPath, filePath, invocation.ArgumentList.Arguments, model, facts);
+            }
         }
     }
 
@@ -2203,6 +2207,11 @@ public static class CSharpSemanticExtractor
         out CallbackConversionInfo conversion)
     {
         conversion = null!;
+        if (!HasResolvedCallbackCallSite(callback, model))
+        {
+            return false;
+        }
+
         if (model.GetTypeInfo(callback).ConvertedType is not INamedTypeSymbol convertedType)
         {
             return false;
@@ -2210,17 +2219,86 @@ public static class CSharpSemanticExtractor
 
         if (convertedType.TypeKind == TypeKind.Delegate)
         {
+            if (!MatchesCallbackParameterCount(callback, convertedType))
+            {
+                return false;
+            }
+
             conversion = new CallbackConversionInfo("CallbackBoundary", convertedType, null, convertedType);
             return true;
         }
 
-        if (TryGetExpressionTreeDelegateType(convertedType, out var delegateType))
+        if (TryGetExpressionTreeDelegateType(convertedType, out var delegateType)
+            && MatchesCallbackParameterCount(callback, delegateType))
         {
             conversion = new CallbackConversionInfo("ExpressionTreeBoundary", delegateType, convertedType, convertedType);
             return true;
         }
 
         return false;
+    }
+
+    // When a lambda or anonymous method is target-typed by an argument to an unresolved
+    // call site (overload resolution failure), Roslyn's ConvertedType can pick an arbitrary
+    // failed-overload candidate across runs (e.g., Func<T, bool> vs Func<T, int, bool>).
+    // Require a resolved call site before emitting Tier1Semantic callback boundaries.
+    private static bool HasResolvedCallbackCallSite(
+        AnonymousFunctionExpressionSyntax callback,
+        SemanticModel model)
+    {
+        SyntaxNode? current = callback;
+        while (current.Parent is not null)
+        {
+            if (current.Parent is ParenthesizedExpressionSyntax)
+            {
+                current = current.Parent;
+                continue;
+            }
+
+            if (current.Parent is ConditionalExpressionSyntax conditional
+                && (ReferenceEquals(conditional.WhenTrue, current) || ReferenceEquals(conditional.WhenFalse, current)))
+            {
+                current = conditional;
+                continue;
+            }
+
+            if (current.Parent is SwitchExpressionArmSyntax arm
+                && ReferenceEquals(arm.Expression, current)
+                && arm.Parent is SwitchExpressionSyntax switchExpression)
+            {
+                current = switchExpression;
+                continue;
+            }
+
+            break;
+        }
+
+        if (current.Parent is not ArgumentSyntax argument)
+        {
+            return true;
+        }
+
+        return argument.Parent?.Parent switch
+        {
+            InvocationExpressionSyntax invocation => model.GetSymbolInfo(invocation).Symbol is not null,
+            BaseObjectCreationExpressionSyntax creation => model.GetSymbolInfo(creation).Symbol is not null,
+            ElementAccessExpressionSyntax elementAccess => model.GetSymbolInfo(elementAccess).Symbol is not null,
+            ConstructorInitializerSyntax initializer => model.GetSymbolInfo(initializer).Symbol is not null,
+            _ => true
+        };
+    }
+
+    private static bool MatchesCallbackParameterCount(
+        AnonymousFunctionExpressionSyntax callback,
+        INamedTypeSymbol delegateType)
+    {
+        if (callback is AnonymousMethodExpressionSyntax { ParameterList: null })
+        {
+            return true;
+        }
+
+        return delegateType.DelegateInvokeMethod is { } invoke
+            && invoke.Parameters.Length == GetCallbackParameterCount(callback);
     }
 
     private static void AddCallbackConversionProperties(
