@@ -6,8 +6,6 @@ namespace TraceMap.Reporting;
 
 internal static class DeclarativeDatabaseSettingsContract
 {
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
-
     private sealed record AdapterProvenanceSpec(
         string Adapter,
         string SettingRuleId,
@@ -171,18 +169,18 @@ internal static class DeclarativeDatabaseSettingsContract
 
     private static readonly Regex SafeProviderTokenRegex = new(
         @"^[A-Za-z0-9._-]{1,128}$",
-        RegexOptions.CultureInvariant,
-        RegexTimeout);
+        EvidenceDocsExporter.SafetyPatternOptions,
+        EvidenceDocsExporter.RegexTimeout);
 
     private static readonly Regex SafeClosedValueRegex = new(
         @"^[A-Za-z0-9._:@/+,\-\[\]]{1,160}$",
-        RegexOptions.CultureInvariant,
-        RegexTimeout);
+        EvidenceDocsExporter.SafetyPatternOptions,
+        EvidenceDocsExporter.RegexTimeout);
 
     private static readonly Regex SecretPatternRegex = new(
-        @"(://|(?<![A-Za-z0-9_])(password|pwd|passwd|secret|token|apikey|api_key|access_key|private_key|user\s*id|uid|data\s*source|connection\s*string)\s*=|(?<![A-Za-z0-9_])(jdbc|postgres|postgresql|mysql|mariadb|mongodb|mssql|sqlserver|oracle|sqlite):)",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        RegexTimeout);
+        @"(://|(?:^|[^A-Za-z0-9_])(?:password|pwd|passwd|secret|token|apikey|api_key|access_key|private_key|user\s*id|uid|data\s*source|connection\s*string)\s*=|(?:^|[^A-Za-z0-9_])(?:jdbc|postgres|postgresql|mysql|mariadb|mongodb|mssql|sqlserver|oracle|sqlite):)",
+        EvidenceDocsExporter.SafetyPatternOptions | RegexOptions.IgnoreCase,
+        EvidenceDocsExporter.RegexTimeout);
 
     public static bool IsDeclarativeDbRule(string? ruleId) =>
         !string.IsNullOrWhiteSpace(ruleId) && SpecByRuleId.ContainsKey(ruleId);
