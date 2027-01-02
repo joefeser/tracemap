@@ -33,6 +33,8 @@ class FactTypes:
     QUERY_PATTERN_DETECTED = "QueryPatternDetected"
     CONFIG_KEY_DECLARED = "ConfigKeyDeclared"
     INFRASTRUCTURE_BOILERPLATE = "InfrastructureBoilerplate"
+    DATABASE_SETTING_DECLARED = "DatabaseSettingDeclared"
+    SQL_RESOURCE_DECLARED = "SqlResourceDeclared"
 
 
 class RuleIds:
@@ -57,15 +59,19 @@ class RuleIds:
     CONFIG = "python.integration.config.v1"
     HTTP_CLIENT = "python.integration.httpclient.v1"
     BOILERPLATE = "python.boilerplate.v1"
+    PY_DECLARATIVE_DB_SETTINGS = "python.database.declarative-settings.v1"
+    PY_DATABASE_SQL_RESOURCE = "python.database.sql-resource.v1"
+    PY_DECLARATIVE_DB_SETTINGS_GAP = "python.database.declarative-settings.gap.v1"
 
 
 class ScannerVersions:
-    TRACE_MAP_PY = "python-adapter/0.5.0"
+    TRACE_MAP_PY = "python-adapter/0.6.0"
     REPO = "python-repo/0.1.0"
-    INVENTORY = "python-inventory/0.2.0"
+    INVENTORY = "python-inventory/0.3.0"
     METADATA = "python-metadata/0.2.0"
     LOCKFILE = "python-lockfile/0.1.0"
     CONFIG = "python-config/0.1.0"
     AST = "python-ast/0.6.0"
     INTEGRATION = "python-integration/0.3.0"
     SQL = "python-sql/0.2.0"
+    DECLARATIVE_DB = "python-declarative-db-settings/0.1.0"

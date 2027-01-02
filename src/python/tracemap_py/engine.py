@@ -10,6 +10,7 @@ from typing import Callable
 from .ast_extractor import extract_python_files
 from .config_extractor import extract_config_files
 from .constants import EvidenceTiers, FactTypes, RuleIds, ScannerVersions
+from .declarative_db_extractor import extract_declarative_database_settings_facts
 from .fact_factory import create_fact, evidence
 from .git_metadata import read_git_metadata
 from .hashes import sha256_hex
@@ -105,13 +106,18 @@ def scan(
     facts.extend(extract_config_files(repo, base_manifest, config_files, gaps))
     facts.extend(extract_sql_files(repo, base_manifest, sql_files, gaps))
     facts.extend(extract_python_files(repo, base_manifest, py_files, roots, deps, gaps))
+    db_facts, db_known_gaps = extract_declarative_database_settings_facts(repo, base_manifest, inventory, facts)
+    facts.extend(db_facts)
     facts.extend(_gap_facts(base_manifest, gaps))
+    # Rule-backed declarative DB gaps already emit python.database.declarative-settings.gap.v1 facts.
+    gaps.extend(db_known_gaps)
     # Import gaps already have source-local facts. Summarize once in the manifest.
     if any(f.rule_id == RuleIds.PY_IMPORT_RESOLUTION for f in facts):
         gaps.append("PythonImportResolutionNotAttempted")
     facts = _dedupe_facts(facts)
-    analysis_level = "Level3SyntaxAnalysis" if not py_files else "Level1SemanticAnalysisReduced"
-    build_status = "NotRun" if not py_files else "FailedOrPartial"
+    has_python_code = bool(py_files) or any(item.kind == "DjangoSettings" for item in inventory)
+    analysis_level = "Level3SyntaxAnalysis" if not has_python_code else "Level1SemanticAnalysisReduced"
+    build_status = "NotRun" if not has_python_code else "FailedOrPartial"
     manifest = base_manifest.__class__(
         base_manifest.scan_id,
         base_manifest.repo_name,
@@ -207,6 +213,15 @@ def _repo_facts(manifest: ScanManifest) -> list[CodeFact]:
 def _inventory_facts(manifest: ScanManifest, inventory: list[FileInventoryItem], gaps: list[str]) -> list[CodeFact]:
     facts: list[CodeFact] = []
     for item in inventory:
+        props: dict[str, object] = {
+            "path": item.relative_path,
+            "kind": item.kind,
+            "skipped": str(item.skipped).lower(),
+        }
+        if item.kind == "DjangoSettings":
+            props["sizeBytesRedacted"] = "true"
+        else:
+            props["sizeBytes"] = item.size_bytes
         facts.append(
             create_fact(
                 manifest,
@@ -216,7 +231,7 @@ def _inventory_facts(manifest: ScanManifest, inventory: list[FileInventoryItem],
                 evidence(item.relative_path, 1, 1, "PythonInventoryExtractor", ScannerVersions.INVENTORY),
                 target_symbol=item.relative_path,
                 contract_element=item.relative_path,
-                properties={"path": item.relative_path, "kind": item.kind, "sizeBytes": item.size_bytes, "skipped": str(item.skipped).lower()},
+                properties=props,
             )
         )
         if item.skipped:

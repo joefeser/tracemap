@@ -7085,6 +7085,42 @@ rules:
     limitations:
       - Boilerplate classification is a review-routing heuristic and not proof of business intent.
 
+  - id: python.database.declarative-settings.v1
+    name: Python secret-safe declarative database settings
+    description: Extracts exact allowlisted non-secret Django DATABASES['<alias>']['ENGINE'] tokens from non-executed static Python ASTs scoped to the owning module/package.
+    evidenceTier: Tier2Structural or Tier3SyntaxOrTextual
+    emits:
+      - DatabaseSettingDeclared
+    limitations:
+      - Only exact allowlisted non-secret Django ENGINE tokens are admitted (django.db.backends.postgresql, django.db.backends.postgresql_psycopg2, django.contrib.gis.db.backends.postgis, django.db.backends.mysql, django.contrib.gis.db.backends.mysql, django.db.backends.sqlite3, django.contrib.gis.db.backends.spatialite, django.db.backends.oracle, django.contrib.gis.db.backends.oracle, mssql, sql_server.pyodbc).
+      - Connection strings, NAME, USER, PASSWORD, HOST, PORT, OPTIONS, DATABASE_URL, SQLAlchemy/psycopg/dj-database-url URLs or prefixes, .env files, environment variable values, and secret-derived digests are never inspected, stored, logged, or hashed.
+      - Python settings modules are parsed strictly via bounded static AST and are never imported or executed.
+      - Declarative database settings carry runtimeUseProven=false, useProven=false, and parserSwitchAllowed=false; they never prove runtime provider selection, deployment configuration, or database connectivity.
+      - Dynamic expressions, variable references, f-strings, function calls, dict unpacking, mutated dicts, conditional branches, trailing wildcard imports, unsupported tokens, parse diagnostics, and conflicting aliases emit python.database.declarative-settings.gap.v1 at Tier4Unknown and never silently pick a winner.
+
+  - id: python.database.sql-resource.v1
+    name: Python neutral standalone SQL resource attribution
+    description: Emits neutral standalone .sql resource attribution facts scoped strictly to explicitly linked Python modules (sql-ownership/v1 manifests or per-file sidecars), combining layered explicit intent, module-local Django declarative settings, and module-local direct runtime Python driver hints without cross-module or dev/test bleed.
+    evidenceTier: Tier2Structural, Tier3SyntaxOrTextual, or Tier4Unknown
+    emits:
+      - SqlResourceDeclared
+    limitations:
+      - Unmapped standalone .sql files (including files inside a Python project directory without an explicit sql-ownership/v1 manifest or sidecar link) remain neutral and unowned at Tier4Unknown with no configured provider candidate.
+      - Dev, test, lint, docs, optional, constraint, ambiguous, and lockfile dependencies (such as requirements-dev.txt, requirements-test.txt, optional extras, and uv.lock/poetry.lock) and sibling modules never bleed across modules or establish production provider hints.
+      - Multi-engine ORMs (django, sqlalchemy, alembic, sqlmodel, peewee) and generic DB-API bridges (pyodbc) never establish a single-family provider hint.
+      - Invalid explicit sql-ownership/v1 declarations fail closed to Tier4Unknown and never fall through to weaker layers; conflicting aliases, setting-vs-dependency conflicts, and competing ownership fail closed to Tier4Unknown.
+      - Neutral standalone SQL resource attribution does not read raw SQL comments or bodies into facts, does not add dedicated SQLite/MySQL/Oracle/T-SQL DDL parsing (#1021), and never proves runtime selection or SQL execution.
+
+  - id: python.database.declarative-settings.gap.v1
+    name: Python declarative database settings and SQL resource gap
+    description: Records dynamic expressions, mutated dicts, conditional branches, unsupported tokens, missing or duplicate ENGINE keys, conflicting aliases, setting-vs-dependency or multi-driver conflicts, parse/size failures, invalid ownership mappings, competing ownership, and unowned standalone SQL resources.
+    evidenceTier: Tier4Unknown
+    emits:
+      - AnalysisGap
+    limitations:
+      - Gap rows record categorical classifications, configuration keys, module/package scope, and bounded spans only; rejected tokens, raw expressions, connection strings, URLs, credentials, environment values, and secret-derived digests are never emitted or hashed.
+      - Extraction failures and unresolved conflicts reduce manifest coverage and keep unresolved settings unknown rather than guessing or falling through.
+
   - id: release.review.rollup.v1
     name: Release review rollup
     description: Emits deterministic release-review summary classifications from underlying TraceMap findings and gaps.

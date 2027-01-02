@@ -707,7 +707,7 @@ def test_namespace_root_outputs_are_deterministic_and_conformant(tmp_path: Path)
     m1, f1 = scan(make_options(str(repo), str(out1)))
     m2, f2 = scan(make_options(str(repo), str(out2)))
 
-    assert m1.scanner_version == ScannerVersions.TRACE_MAP_PY == "python-adapter/0.5.0"
+    assert m1.scanner_version == ScannerVersions.TRACE_MAP_PY == "python-adapter/0.6.0"
     assert m1.scan_id == m2.scan_id
     assert m1.source_snapshot_digest == m2.source_snapshot_digest
     assert [f.to_json() for f in f1] == [f.to_json() for f in f2]
