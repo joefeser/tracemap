@@ -1838,3 +1838,64 @@ def test_fx14b_nested_class_legb_class_global_databases_and_eager_class_globals_
     for sql_path in ("apps/nested_cls_clear/sql/001.sql", "apps/cls_global_assign/sql/001.sql"):
         assert resources[sql_path].evidence_tier == EvidenceTiers.TIER4
         assert resources[sql_path].properties["resolvedProviderFamily"] == "unknown"
+
+
+def test_fx14b_broken_split_settings_import_stays_secret_safe_and_digest_invariant(tmp_path: Path) -> None:
+    """PR #1076 Codex P1: syntactically broken split-settings files importing DATABASES must stay DjangoSettings and keep sourceSnapshotDigest invariant when secrets rotate."""
+    repo = _init_repo(
+        tmp_path,
+        "fx14b-broken-split-settings",
+        {
+            "pyproject.toml": '[project]\nname = "split-broken"\nversion = "1.0.0"\n',
+            "prod.py": (
+                "from .base import DATABASES\n"
+                'SECRET_KEY = "ALPHA_SECRET_VALUE_0001"\n'
+                "def broken(:\n"
+                "    pass\n"
+            ),
+            "hash_in_str.py": (
+                'TAG = "prefix#not_a_comment"; from .base import DATABASES\n'
+                'PASSWORD = "HASH_SECRET_VALUE_0001"\n'
+                "def broken(:\n"
+                "    pass\n"
+            ),
+            "comment_only.py": (
+                "# TODO: check DATABASES later\n"
+                "def broken(:\n"
+                "    pass\n"
+            ),
+        },
+    )
+
+    manifest_a, facts_a = scan(make_options(str(repo), str(tmp_path / "out-a")))
+    inv_a = {
+        f.evidence.file_path: f
+        for f in facts_a
+        if f.fact_type == FactTypes.FILE_INVENTORIED
+    }
+    assert inv_a["prod.py"].properties["kind"] == "DjangoSettings"
+    assert inv_a["hash_in_str.py"].properties["kind"] == "DjangoSettings"
+    assert inv_a["comment_only.py"].properties["kind"] == "PythonSource"
+
+    # Rotate equal-length secrets in both broken split-settings files on the exact same commit.
+    (repo / "prod.py").write_text(
+        "from .base import DATABASES\n"
+        'SECRET_KEY = "BRAVO_SECRET_VALUE_9999"\n'
+        "def broken(:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (repo / "hash_in_str.py").write_text(
+        'TAG = "prefix#not_a_comment"; from .base import DATABASES\n'
+        'PASSWORD = "OTHER_SECRET_VALUE_9999"\n'
+        "def broken(:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+
+    manifest_b, facts_b = scan(make_options(str(repo), str(tmp_path / "out-b")))
+    assert manifest_a.source_snapshot_digest == manifest_b.source_snapshot_digest
+    assert manifest_a.scan_id == manifest_b.scan_id
+    out_b_text = (tmp_path / "out-b" / "facts.ndjson").read_text(encoding="utf-8")
+    assert "BRAVO_SECRET_VALUE_9999" not in out_b_text
+    assert "OTHER_SECRET_VALUE_9999" not in out_b_text

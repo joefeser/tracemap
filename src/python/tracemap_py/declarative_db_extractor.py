@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
+import io
 import json
 from pathlib import Path, PurePosixPath
 import re
+import tokenize
 
 from .constants import EvidenceTiers, FactTypes, RuleIds, ScannerVersions
 from .fact_factory import create_fact, evidence
@@ -110,7 +112,6 @@ _SAFE_ALIAS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
 _SAFE_MIGRATION_SET_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _SAFE_PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _DATABASES_WORD_RE = re.compile(r"\bDATABASES\b")
-_DATABASES_CODE_FALLBACK_RE = re.compile(r"\bDATABASES\b\s*(?:\[|\.|[|]?=|:)")
 _TYPE_ALIAS_NODE = getattr(ast, "TypeAlias", None)
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
@@ -239,6 +240,27 @@ def is_django_settings_filename(relative_path: str) -> bool:
     return any(part.lower() == "settings" for part in posix.parts[:-1])
 
 
+def _broken_python_has_databases_identifier(text: str) -> bool:
+    """Detect real DATABASES code identifiers in syntactically broken Python while ignoring comments."""
+    last_line = 0
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            last_line = max(last_line, tok.end[0])
+            if tok.type == tokenize.NAME and tok.string == "DATABASES":
+                return True
+        return False
+    except (tokenize.TokenError, IndentationError):
+        # Continue scanning from the line where tokenization stopped (e.g. unclosed string),
+        # stripping trailing comments so imports and references still fail closed.
+        lines = text.splitlines()
+        start_idx = max(0, last_line - 1)
+        for raw_line in lines[start_idx:]:
+            code_part = raw_line.split("#", 1)[0]
+            if _DATABASES_WORD_RE.search(code_part):
+                return True
+        return False
+
+
 def is_django_database_settings_text(relative_path: str, text: str) -> bool:
     """Return True if a Python source file statically declares or mutates Django DATABASES."""
     is_settings_file = is_django_settings_filename(relative_path)
@@ -247,12 +269,7 @@ def is_django_database_settings_text(relative_path: str, text: str) -> bool:
     except SyntaxError:
         if is_settings_file:
             return True
-        # Avoid classifying broken non-settings files that merely mention DATABASES in a comment.
-        for raw_line in text.splitlines():
-            code_part = raw_line.split("#", 1)[0]
-            if _DATABASES_CODE_FALLBACK_RE.search(code_part):
-                return True
-        return False
+        return _broken_python_has_databases_identifier(text)
     return _ast_touches_databases(tree, is_settings_file=is_settings_file)
 
 
