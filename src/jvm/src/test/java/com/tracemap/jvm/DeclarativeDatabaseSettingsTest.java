@@ -1215,6 +1215,112 @@ final class DeclarativeDatabaseSettingsTest {
             .orElseThrow(() -> new AssertionError("Missing SqlResourceDeclared for " + path));
     }
 
+    @Test
+    void failsClosedOnYamlMergeKeysAndAliasesAndPreservesRedactedConfigKeys() throws Exception {
+        Path repo = createGitRepo(Map.ofEntries(
+            // 1. YAML merge key under spring.datasource alongside spring.jpa.database must fail closed
+            Map.entry("mod-merge-key/pom.xml", pom("mod-merge-key")),
+            Map.entry("mod-merge-key/src/main/resources/application.yml", """
+                mysql_ds: &mysql_ds
+                  driver-class-name: com.mysql.cj.jdbc.Driver
+
+                spring:
+                  jpa:
+                    database: POSTGRESQL
+                  datasource:
+                    <<: *mysql_ds
+                """),
+            // 2. YAML alias assigned to spring.datasource prefix must fail closed
+            Map.entry("mod-prefix-alias/pom.xml", pom("mod-prefix-alias")),
+            Map.entry("mod-prefix-alias/src/main/resources/application.yml", """
+                mysql_ds: &mysql_ds
+                  driver-class-name: com.mysql.cj.jdbc.Driver
+
+                spring:
+                  jpa:
+                    database: POSTGRESQL
+                  datasource: *mysql_ds
+                """),
+            // 3. Leaf YAML alias whose anchor name happens to look like an allowlisted token must fail closed
+            Map.entry("mod-leaf-alias/pom.xml", pom("mod-leaf-alias")),
+            Map.entry("mod-leaf-alias/src/main/resources/application.yml", """
+                anchors:
+                  kind: &postgresql mysql
+
+                quarkus:
+                  datasource:
+                    db-kind: *postgresql
+                """),
+            // 4. Near-miss control: merge key under unrelated logging subtree + non-secret config keys preserved
+            Map.entry("mod-control/pom.xml", pom("mod-control")),
+            Map.entry("mod-control/src/main/resources/application.yml", """
+                log_defaults: &log_defaults
+                  level: INFO
+                logging:
+                  <<: *log_defaults
+                orders:
+                  retry:
+                    count: 3
+                spring:
+                  jpa:
+                    database: POSTGRESQL
+                """),
+            Map.entry("mod-control/src/main/resources/application.properties", """
+                orders.retry.count=3
+                spring.datasource.password=CONTROL_SECRET_1068\\
+                  continued_with_equals=SHOULD_NOT_BE_KEY
+                """)
+        ));
+
+        Path out = temp.resolve("yaml-alias-and-redacted-keys-out");
+        ScanResult result = scan(repo, out);
+        List<CodeFact> settings = result.facts().stream()
+            .filter(f -> FactTypes.DATABASE_SETTING_DECLARED.equals(f.factType()))
+            .toList();
+        List<CodeFact> gaps = dbGaps(result);
+
+        // Only mod-control may emit DatabaseSettingDeclared!
+        assertEquals(1, settings.size(), "Only unrelated logging merge control should emit DatabaseSettingDeclared");
+        assertEquals("mod-control", settings.get(0).properties().get("module"));
+        assertEquals("postgresql", settings.get(0).properties().get("providerFamily"));
+
+        for (String mod : List.of("mod-merge-key", "mod-prefix-alias", "mod-leaf-alias")) {
+            assertTrue(gaps.stream().anyMatch(g ->
+                mod.equals(g.properties().get("module"))
+                    && "dynamic-database-setting".equals(g.properties().get("gapKind"))),
+                "Expected dynamic-database-setting gap for " + mod);
+        }
+
+        // Opus P2-2: Non-secret ConfigKeyDeclared keys survive in application.properties and application.yml,
+        // with valueRedacted=true and without valueHash/valueKind or secret/continuation leakage.
+        List<CodeFact> controlConfigKeys = result.facts().stream()
+            .filter(f -> FactTypes.CONFIG_KEY_DECLARED.equals(f.factType())
+                && f.evidence().filePath().startsWith("mod-control/"))
+            .toList();
+        CodeFact propKey = controlConfigKeys.stream()
+            .filter(f -> "mod-control/src/main/resources/application.properties".equals(f.evidence().filePath())
+                && "orders.retry.count".equals(f.properties().get("keyPath")))
+            .findFirst()
+            .orElseThrow();
+        assertEquals("true", propKey.properties().get("valueRedacted"));
+        assertNull(propKey.properties().get("valueHash"));
+        assertNull(propKey.properties().get("valueKind"));
+
+        CodeFact yamlKey = controlConfigKeys.stream()
+            .filter(f -> "mod-control/src/main/resources/application.yml".equals(f.evidence().filePath())
+                && "orders.retry.count".equals(f.properties().get("keyPath")))
+            .findFirst()
+            .orElseThrow();
+        assertEquals("true", yamlKey.properties().get("valueRedacted"));
+        assertNull(yamlKey.properties().get("valueHash"));
+        assertNull(yamlKey.properties().get("valueKind"));
+
+        String allFactsText = Files.readString(out.resolve("facts.ndjson"));
+        assertFalse(allFactsText.contains("CONTROL_SECRET_1068"));
+        assertFalse(allFactsText.contains("SHOULD_NOT_BE_KEY"));
+        assertFalse(allFactsText.contains("continued_with_equals"));
+    }
+
     private static String pom(String artifactId) {
         return """
             <project xmlns="http://maven.apache.org/POM/4.0.0">

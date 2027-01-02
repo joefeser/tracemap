@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.fasterxml.jackson.dataformat.yaml.YAMLParser;
 import com.tracemap.jvm.facts.FactFactory;
 import com.tracemap.jvm.model.CodeFact;
 import com.tracemap.jvm.model.EvidenceTiers;
@@ -1044,12 +1045,13 @@ public final class DeclarativeDatabaseSettingsExtractor {
         int multiDocConflictLine = 1;
         int docsWithDbKeys = 0;
 
-        try (JsonParser parser = YAML_FACTORY.createParser(text)) {
+        try (YAMLParser parser = YAML_FACTORY.createParser(text)) {
             JsonToken rootToken = parser.nextToken();
             while (rootToken != null) {
                 int docLine = Math.max(1, parser.currentTokenLocation().getLineNr());
                 List<ParsedEntry> docEntries = new ArrayList<>();
                 boolean[] docHasProfileGuard = new boolean[] { false };
+                boolean[] docHasDynamicAliasOrMerge = new boolean[] { false };
                 Set<String> seenKeysInDoc = new HashSet<>();
                 Set<String> duplicateKeysInDoc = new HashSet<>();
                 Set<String> seenExplicitPrefixesInDoc = new HashSet<>();
@@ -1064,7 +1066,8 @@ public final class DeclarativeDatabaseSettingsExtractor {
                         duplicateKeysInDoc,
                         seenExplicitPrefixesInDoc,
                         duplicateOrNonObjectPrefixes,
-                        docHasProfileGuard);
+                        docHasProfileGuard,
+                        docHasDynamicAliasOrMerge);
                 } else {
                     parser.skipChildren();
                 }
@@ -1091,7 +1094,8 @@ public final class DeclarativeDatabaseSettingsExtractor {
                             }
                         }
                     }
-                    appendFinalizedDocumentEntries(entries, docEntries, duplicateKeysInDoc, docHasProfileGuard[0]);
+                    appendFinalizedDocumentEntries(
+                        entries, docEntries, duplicateKeysInDoc, docHasProfileGuard[0], docHasDynamicAliasOrMerge[0]);
                 }
                 rootToken = parser.nextToken();
             }
@@ -1119,6 +1123,15 @@ public final class DeclarativeDatabaseSettingsExtractor {
         List<ParsedEntry> docEntries,
         Set<String> duplicateKeysInDoc,
         boolean docHasProfileGuard) {
+        appendFinalizedDocumentEntries(target, docEntries, duplicateKeysInDoc, docHasProfileGuard, false);
+    }
+
+    private static void appendFinalizedDocumentEntries(
+        List<ParsedEntry> target,
+        List<ParsedEntry> docEntries,
+        Set<String> duplicateKeysInDoc,
+        boolean docHasProfileGuard,
+        boolean docHasDynamicAliasOrMerge) {
         Set<String> emittedDuplicates = new HashSet<>();
         for (ParsedEntry e : docEntries) {
             if ("duplicate".equals(e.outcome())) {
@@ -1130,6 +1143,11 @@ public final class DeclarativeDatabaseSettingsExtractor {
             }
             // Suppress shadowed/duplicated literal entries so they never emit Tier2Structural.
             if (duplicateKeysInDoc.contains(e.configurationKey())) {
+                continue;
+            }
+            if (docHasDynamicAliasOrMerge && "literal".equals(e.outcome())) {
+                // Fail closed: an unexpanded YAML merge key or alias inside a DB subtree may override
+                // or conflict with literal keys in the same document.
                 continue;
             }
             if (docHasProfileGuard) {
@@ -1158,14 +1176,15 @@ public final class DeclarativeDatabaseSettingsExtractor {
     }
 
     private static void walkYamlObject(
-        JsonParser parser,
+        YAMLParser parser,
         String prefix,
         List<ParsedEntry> docEntries,
         Set<String> seenKeysInDoc,
         Set<String> duplicateKeysInDoc,
         Set<String> seenExplicitPrefixesInDoc,
         Map<String, Integer> duplicateOrNonObjectPrefixes,
-        boolean[] docHasProfileGuard) throws IOException {
+        boolean[] docHasProfileGuard,
+        boolean[] docHasDynamicAliasOrMerge) throws IOException {
         Set<String> seenFieldsInObject = new HashSet<>();
         while (true) {
             JsonToken token = parser.nextToken();
@@ -1184,6 +1203,15 @@ public final class DeclarativeDatabaseSettingsExtractor {
                 return;
             }
             int line = Math.max(1, parser.currentTokenLocation().getLineNr());
+
+            // YAML merge keys (`<<: *alias` or `<<: [*a, *b]`) under a relevant DB prefix are not
+            // expanded by streaming YAMLParser and can inject overriding/conflicting datasource settings.
+            if ("<<".equals(fieldName) && !prefix.isEmpty() && isRelevantYamlPrefix(prefix)) {
+                docHasDynamicAliasOrMerge[0] = true;
+                parser.skipChildren();
+                docEntries.add(new ParsedEntry(prefix, line, line, "dynamic", null, null, null));
+                continue;
+            }
 
             // Check profile/cloud activation guard presence ONLY (never store values).
             if ("spring.config.activate.on-profile".equals(fullPath)
@@ -1209,7 +1237,13 @@ public final class DeclarativeDatabaseSettingsExtractor {
                         matched.canonicalKey(), line, line, "duplicate", null, null, matched.datasourceName()));
                     continue;
                 }
-                if (valueToken == JsonToken.VALUE_STRING) {
+                if (parser.isCurrentAlias()) {
+                    // NEVER treat a YAML anchor name (*postgresql) as a literal provider value!
+                    docHasDynamicAliasOrMerge[0] = true;
+                    parser.skipChildren();
+                    docEntries.add(new ParsedEntry(
+                        matched.canonicalKey(), line, line, "dynamic", null, null, matched.datasourceName()));
+                } else if (valueToken == JsonToken.VALUE_STRING) {
                     String value = parser.getText();
                     docEntries.add(classifyAllowlistedValue(matched, value == null ? "" : value.trim(), line, line));
                 } else {
@@ -1221,9 +1255,15 @@ public final class DeclarativeDatabaseSettingsExtractor {
             }
 
             // Track relevant YAML parent prefixes independently of the value token type!
-            // A repeated relevant parent (whether object, null, scalar, or array) or a non-object
-            // replacement (e.g. `spring: null` or `spring.datasource: []`) must fail closed.
+            // A repeated relevant parent (whether object, null, scalar, or array), a YAML alias
+            // (`datasource: *mysql_ds`), or a non-object replacement must fail closed.
             if (isRelevantYamlPrefix(fullPath)) {
+                if (parser.isCurrentAlias()) {
+                    docHasDynamicAliasOrMerge[0] = true;
+                    parser.skipChildren();
+                    docEntries.add(new ParsedEntry(fullPath, line, line, "dynamic", null, null, null));
+                    continue;
+                }
                 boolean duplicateExplicitPrefix = duplicateInMapping || !seenExplicitPrefixesInDoc.add(fullPath);
                 if (duplicateExplicitPrefix || valueToken != JsonToken.START_OBJECT) {
                     duplicateOrNonObjectPrefixes.putIfAbsent(fullPath, line);
@@ -1237,7 +1277,8 @@ public final class DeclarativeDatabaseSettingsExtractor {
                         duplicateKeysInDoc,
                         seenExplicitPrefixesInDoc,
                         duplicateOrNonObjectPrefixes,
-                        docHasProfileGuard);
+                        docHasProfileGuard,
+                        docHasDynamicAliasOrMerge);
                 } else {
                     parser.skipChildren();
                 }

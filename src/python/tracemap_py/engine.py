@@ -106,6 +106,7 @@ def scan(
     facts.extend(extract_config_files(repo, base_manifest, config_files, gaps))
     facts.extend(extract_sql_files(repo, base_manifest, sql_files, gaps))
     facts.extend(extract_python_files(repo, base_manifest, py_files, roots, deps, gaps))
+    facts.extend(_django_settings_ast_withheld_gaps(base_manifest, inventory))
     db_facts, db_known_gaps = extract_declarative_database_settings_facts(repo, base_manifest, inventory, facts)
     facts.extend(db_facts)
     facts.extend(_gap_facts(base_manifest, gaps))
@@ -236,6 +237,33 @@ def _inventory_facts(manifest: ScanManifest, inventory: list[FileInventoryItem],
         )
         if item.skipped:
             gaps.append(f"FileSkippedMaxSize: {item.relative_path}")
+    return facts
+
+
+def _django_settings_ast_withheld_gaps(
+    manifest: ScanManifest,
+    inventory: list[FileInventoryItem],
+) -> list[CodeFact]:
+    """Record explicit Tier4Unknown coverage gaps for Django settings files withheld from generic Python AST."""
+    facts: list[CodeFact] = []
+    for item in inventory:
+        if item.kind != "DjangoSettings" or item.skipped:
+            continue
+        facts.append(
+            create_fact(
+                manifest,
+                FactTypes.ANALYSIS_GAP,
+                RuleIds.PY_BOUNDARY,
+                EvidenceTiers.TIER4,
+                evidence(item.relative_path, 1, 1, "PythonAstExtractor", ScannerVersions.AST),
+                target_symbol=item.relative_path,
+                contract_element="django-settings-ast-withheld",
+                properties={
+                    "gapKind": "django-settings-ast-withheld",
+                    "reason": "Secret-bearing Django settings module excluded from generic Python AST extraction to preserve secret-safety.",
+                },
+            )
+        )
     return facts
 
 

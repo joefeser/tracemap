@@ -89,25 +89,45 @@ public static class CombinedReportHelpers
             return "n/a";
         }
 
+        var trimmed = filePath.Trim();
         var fullyQualified = false;
         try
         {
-            fullyQualified = Path.IsPathFullyQualified(filePath);
+            fullyQualified = Path.IsPathFullyQualified(trimmed);
         }
         catch (ArgumentException)
         {
             fullyQualified = false;
         }
 
+        var isHomeRelative = trimmed == "~"
+            || trimmed.StartsWith("~/", StringComparison.Ordinal)
+            || trimmed.StartsWith("~\\", StringComparison.Ordinal);
+
         return fullyQualified
-            || filePath.StartsWith("/", StringComparison.Ordinal)
-            || filePath.StartsWith("\\", StringComparison.Ordinal)
-            || LooksLikeWindowsDrivePath(filePath)
-            || filePath.Contains("://", StringComparison.Ordinal)
-            || filePath.Contains(":/", StringComparison.Ordinal)
-            || filePath.Contains(":\\", StringComparison.Ordinal)
-            ? $"absolute-path-hash:{Hash(filePath, 16)}"
-            : filePath.Replace('\\', '/');
+            || isHomeRelative
+            || trimmed.StartsWith("/", StringComparison.Ordinal)
+            || trimmed.StartsWith("\\", StringComparison.Ordinal)
+            || LooksLikeWindowsDrivePath(trimmed)
+            || trimmed.Contains("://", StringComparison.Ordinal)
+            || trimmed.Contains(":/", StringComparison.Ordinal)
+            || trimmed.Contains(":\\", StringComparison.Ordinal)
+            || HasParentTraversalSegment(trimmed)
+            ? $"absolute-path-hash:{Hash(trimmed, 16)}"
+            : trimmed.Replace('\\', '/');
+    }
+
+    private static bool HasParentTraversalSegment(string value)
+    {
+        foreach (var segment in value.Split(['/', '\\']))
+        {
+            if (segment == "..")
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool LooksLikeWindowsDrivePath(string value)

@@ -94,6 +94,24 @@ public static class Program
         }
     }
 
+    internal static string ComputeVersionsGeneratorSha256()
+    {
+        // Delegate to GeneratorBinaryIdentity so a generic dotnet host never substitutes for
+        // TraceMap binaries, and bind both TraceMap.Cli (command logic) and TraceMap.Core
+        // (ScannerVersions constants reflected by RunVersions).
+        var cliBytes = GeneratorBinaryIdentity.ReadBytes(typeof(Program).Assembly);
+        var coreBytes = GeneratorBinaryIdentity.ReadBytes(typeof(ScannerVersions).Assembly);
+        var cliSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(cliBytes)).ToLowerInvariant();
+        if (cliBytes.AsSpan().SequenceEqual(coreBytes))
+        {
+            return cliSha;
+        }
+
+        var coreSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(coreBytes)).ToLowerInvariant();
+        var combined = $"tracemap-versions-generator/v1\nTraceMap.Cli={cliSha}\nTraceMap.Core={coreSha}\n";
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(combined))).ToLowerInvariant();
+    }
+
     internal static int RunVersions(TextWriter output)
     {
         // Stable extractor-version manifest (ordinal-sorted JSON). Consumers key scan caches on
@@ -108,7 +126,7 @@ public static class Program
         var setJson = "{\n" + string.Join(",\n", fields.Select(f => $"  \"{f.Name}\": \"{f.Value}\"")) + "\n}";
         var generator = "tracemap-versions-manifest/1";
         var setSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(setJson))).ToLowerInvariant();
-        var generatorSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(generator))).ToLowerInvariant();
+        var generatorSha256 = ComputeVersionsGeneratorSha256();
         var sb = new StringBuilder().AppendLine("{");
         for (var i = 0; i < fields.Count; i++)
             sb.Append("  \"").Append(fields[i].Name).Append("\": \"").Append(fields[i].Value).AppendLine("\",");

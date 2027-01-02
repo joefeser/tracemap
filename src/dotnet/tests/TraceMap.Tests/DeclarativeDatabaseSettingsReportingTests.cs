@@ -1662,6 +1662,92 @@ public sealed class DeclarativeDatabaseSettingsReportingTests
             props);
     }
 
+    [Fact]
+    public void SafePath_and_declarative_db_provenance_reject_traversal_home_and_leading_whitespace_workstation_paths()
+    {
+        // CombinedReportHelpers.SafePath must trim before rooted/UNC/drive/home/traversal checks.
+        Assert.StartsWith("absolute-path-hash:", CombinedReportHelpers.SafePath(" /opt/private-host/settings.py"), StringComparison.Ordinal);
+        Assert.StartsWith("absolute-path-hash:", CombinedReportHelpers.SafePath(" \\\\corp-fs\\share\\settings.py"), StringComparison.Ordinal);
+        Assert.StartsWith("absolute-path-hash:", CombinedReportHelpers.SafePath("../../opt/private-host/settings.py"), StringComparison.Ordinal);
+        Assert.StartsWith("absolute-path-hash:", CombinedReportHelpers.SafePath("~/private/settings.py"), StringComparison.Ordinal);
+        Assert.StartsWith("absolute-path-hash:", CombinedReportHelpers.SafePath("~"), StringComparison.Ordinal);
+        Assert.Equal("services/billing/settings.py", CombinedReportHelpers.SafePath("services/billing/settings.py"));
+
+        var commit = new string('e', 40);
+        var pyManifest = Manifest("scan-py-path-guard", "py-app", commit, "python-adapter/0.6.0");
+
+        var validSetting = SettingFact(
+            "valid-py-path",
+            pyManifest,
+            "python",
+            RuleIds.PythonDeclarativeDbSettings,
+            "python-declarative-db-settings",
+            "python-declarative-db-settings/0.1.0",
+            "services/billing/settings.py",
+            1,
+            3,
+            "services/billing",
+            "services/billing/pyproject.toml",
+            "module",
+            "django.databases.engine",
+            "django-settings",
+            "django.db.backends.postgresql",
+            "postgresql");
+
+        var paddedUnixPath = validSetting with
+        {
+            FactId = "bad-padded-unix",
+            Evidence = validSetting.Evidence with { FilePath = " /opt/private-host/secret-repo/settings.py" }
+        };
+        var paddedUncPath = validSetting with
+        {
+            FactId = "bad-padded-unc",
+            Evidence = validSetting.Evidence with { FilePath = " \\\\corp-fs\\share\\settings.py" }
+        };
+        var traversalPath = validSetting with
+        {
+            FactId = "bad-traversal-path",
+            Evidence = validSetting.Evidence with { FilePath = "../../opt/private-host/secret-repo/settings.py" }
+        };
+        var homePath = validSetting with
+        {
+            FactId = "bad-home-path",
+            Evidence = validSetting.Evidence with { FilePath = "~/secret-repo/settings.py" }
+        };
+        var badProjectPath = validSetting with
+        {
+            FactId = "bad-project-path",
+            ProjectPath = "../../outside/pyproject.toml"
+        };
+        var rejectedBadExtractorWithTraversal = traversalPath with
+        {
+            FactId = "bad-extractor-with-traversal",
+            Evidence = traversalPath.Evidence with { ExtractorVersion = "python-declarative-db-settings/0.0.0" }
+        };
+
+        Assert.True(DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(pyManifest, validSetting, commit));
+        Assert.False(DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(pyManifest, paddedUnixPath, commit));
+        Assert.False(DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(pyManifest, paddedUncPath, commit));
+        Assert.False(DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(pyManifest, traversalPath, commit));
+        Assert.False(DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(pyManifest, homePath, commit));
+        Assert.False(DeclarativeDatabaseSettingsContract.HasCompatibleProvenance(pyManifest, badProjectPath, commit));
+
+        var runbook = SqlRunbookPacketBuilder.Build(new ScanResult(
+            pyManifest,
+            [validSetting, paddedUnixPath, paddedUncPath, traversalPath, homePath, badProjectPath, rejectedBadExtractorWithTraversal],
+            []));
+
+        var runbookJson = System.Text.Json.JsonSerializer.Serialize(runbook);
+        Assert.Contains("services/billing/settings.py", runbookJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("/opt/private-host", runbookJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("corp-fs", runbookJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("../../", runbookJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("~/secret-repo", runbookJson, StringComparison.Ordinal);
+
+        var sanitizedRejected = DeclarativeDatabaseSettingsContract.CreateSanitizedRejectedEvidence(rejectedBadExtractorWithTraversal, commit);
+        Assert.Equal(string.Empty, sanitizedRejected.FilePath);
+    }
+
     private static string MetadataValue(IReadOnlyList<KeyValuePair<string, string>> metadata, string key) =>
         metadata.FirstOrDefault(pair => string.Equals(pair.Key, key, StringComparison.Ordinal)).Value ?? string.Empty;
 
