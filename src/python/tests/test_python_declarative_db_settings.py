@@ -1609,3 +1609,109 @@ def test_fx14b_function_parameter_and_signature_annotations_fail_closed(tmp_path
     assert r2.evidence_tier == EvidenceTiers.TIER4
     assert r2.properties["configuredSettingStatus"] == "ambiguous"
     assert r2.properties["resolvedProviderFamily"] == "unknown"
+
+
+def test_fx14b_class_body_comprehensions_lambdas_and_pep695_type_alias_fail_closed(tmp_path: Path) -> None:
+    """PR #1068 Carbon P1-2: class-body comprehension/lambda mutations skip class scope (LEGB) and PEP 695 type alias rebinds DATABASES."""
+    import sys
+
+    files: dict[str, str] = {
+        # 1. Class-body comprehension body mutates module-global DATABASES despite class-local DATABASES = {}
+        "apps/cls_comp/pyproject.toml": '[project]\nname = "cls-comp"\nversion = "1.0.0"\n',
+        "apps/cls_comp/settings.py": (
+            'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+            "class ProdPatch:\n"
+            "    DATABASES = {}\n"
+            '    _ = [DATABASES.update({"default": {"ENGINE": "django.db.backends.mysql"}}) for _ in [1]]\n'
+        ),
+        # 2. Class-body lambda body mutates module-global DATABASES despite class-local DATABASES = {}
+        "apps/cls_lambda/pyproject.toml": '[project]\nname = "cls-lambda"\nversion = "1.0.0"\n',
+        "apps/cls_lambda/settings.py": (
+            'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+            "class ProdLambda:\n"
+            "    DATABASES = {}\n"
+            '    HOOK = lambda: DATABASES.update({"default": {"ENGINE": "django.db.backends.mysql"}})\n'
+        ),
+        # 3. Near-miss control: outermost comprehension iterable evaluates in class scope -> LocalConfig.DATABASES
+        "apps/cls_control/pyproject.toml": '[project]\nname = "cls-control"\nversion = "1.0.0"\n',
+        "apps/cls_control/settings.py": (
+            'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+            "class LocalConfig:\n"
+            '    DATABASES = {"scratch": 1}\n'
+            "    COPY = DATABASES.copy()\n"
+            "    KEYS = [k for k in DATABASES]\n"
+        ),
+    }
+    if sys.version_info >= (3, 12):
+        files["apps/pep695_alias/pyproject.toml"] = '[project]\nname = "pep695-alias"\nversion = "1.0.0"\n'
+        files["apps/pep695_alias/settings.py"] = (
+            'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+            "type DATABASES = dict[str, object]\n"
+        )
+
+    repo = _init_repo(tmp_path, "fx14b-cls-legb-and-pep695", files)
+    _, facts = scan(make_options(str(repo), str(tmp_path / "out")))
+    settings = _db_settings(facts)
+    gaps = _db_gaps(facts)
+
+    assert [s.properties["module"] for s in settings] == ["apps/cls_control"]
+    assert settings[0].properties["providerFamily"] == "postgresql"
+
+    expected_dynamic = ["apps/cls_comp", "apps/cls_lambda"]
+    if sys.version_info >= (3, 12):
+        expected_dynamic.append("apps/pep695_alias")
+    for mod in expected_dynamic:
+        assert any(
+            g.properties.get("module") == mod and g.properties.get("gapKind") == "dynamic-database-setting"
+            for g in gaps
+        ), f"expected dynamic-database-setting gap for {mod}"
+
+
+def test_fx14b_django_settings_withheld_gap_coverage_and_syntax_error_comment_control(tmp_path: Path) -> None:
+    """PR #1068 Opus P2-1: withheld DjangoSettings files emit an explicit coverage gap & stay in coverage denominator; comments with DATABASES in broken files stay PythonSource."""
+    repo = _init_repo(
+        tmp_path,
+        "fx14b-coverage-and-comment-syntax",
+        {
+            "pyproject.toml": '[project]\nname = "mixed-app"\nversion = "1.0.0"\n',
+            "app/main.py": (
+                'DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql"}}\n'
+                "def handler():\n"
+                "    return 1\n"
+            ),
+            "app/broken_comment.py": (
+                "# TODO: check DATABASES later\n"
+                "def broken(:\n"
+                "    pass\n"
+            ),
+        },
+    )
+
+    out = tmp_path / "out"
+    _, facts = scan(make_options(str(repo), str(out)))
+    report = (out / "report.md").read_text(encoding="utf-8")
+
+    inv_main = next(f for f in facts if f.fact_type == FactTypes.FILE_INVENTORIED and f.evidence.file_path == "app/main.py")
+    assert inv_main.properties["kind"] == "DjangoSettings"
+    assert any(
+        f.fact_type == FactTypes.ANALYSIS_GAP
+        and f.rule_id == RuleIds.PY_BOUNDARY
+        and f.evidence.file_path == "app/main.py"
+        and f.properties.get("gapKind") == "django-settings-ast-withheld"
+        for f in facts
+    )
+
+    # Broken non-settings file mentioning DATABASES only in a comment stays PythonSource with parse-error gap!
+    inv_broken = next(f for f in facts if f.fact_type == FactTypes.FILE_INVENTORIED and f.evidence.file_path == "app/broken_comment.py")
+    assert inv_broken.properties["kind"] == "PythonSource"
+    assert any(
+        f.fact_type == FactTypes.ANALYSIS_GAP
+        and f.rule_id == RuleIds.PY_BOUNDARY
+        and f.evidence.file_path == "app/broken_comment.py"
+        and f.properties.get("gapKind") == "parse-error"
+        for f in facts
+    )
+
+    # Both .py files remain visible in the coverage denominator.
+    assert "Parsed Python sources: 0/2 inventoried .py files" in report
+    assert "1 Django settings module(s) withheld from generic AST" in report

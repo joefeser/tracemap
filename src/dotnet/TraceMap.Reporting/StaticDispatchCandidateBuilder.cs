@@ -1319,8 +1319,7 @@ internal static class StaticDispatchCandidateBuilder
 
         for (var i = 0; i < openImplArgs.Count; i++)
         {
-            var substituted = SubstituteDisplayArg(openImplArgs[i], bindings);
-            if (!TryMatchSubstitutedDisplayArg(substituted, concreteImplArgs[i]))
+            if (!TryMatchOpenDisplayArg(openImplArgs[i], concreteImplArgs[i], bindings))
             {
                 return false;
             }
@@ -1332,20 +1331,51 @@ internal static class StaticDispatchCandidateBuilder
     private static bool TryExtractDisplayGenericArgs(string typeDisplay, out List<string> args)
     {
         args = [];
-        var open = typeDisplay.IndexOf('<');
-        var close = typeDisplay.LastIndexOf('>');
-        if (open < 0 || close <= open + 1)
+        var segments = SplitTopLevelSegments(typeDisplay, '.');
+        if (segments is null || segments.Count == 0)
         {
             return false;
         }
 
-        var split = SplitTopLevelSegments(typeDisplay[(open + 1)..close], ',');
-        if (split is null || split.Count == 0)
+        var collected = new List<string>();
+        foreach (var rawSegment in segments)
+        {
+            var segment = rawSegment.Trim();
+            var open = segment.IndexOf('<');
+            if (open < 0)
+            {
+                continue;
+            }
+
+            if (!segment.EndsWith('>') || open == 0)
+            {
+                return false;
+            }
+
+            var split = SplitTopLevelSegments(segment[(open + 1)..^1], ',');
+            if (split is null || split.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var item in split)
+            {
+                var trimmed = item.Trim();
+                if (trimmed.Length == 0)
+                {
+                    return false;
+                }
+
+                collected.Add(trimmed);
+            }
+        }
+
+        if (collected.Count == 0)
         {
             return false;
         }
 
-        args = split.Select(item => item.Trim()).ToList();
+        args = collected;
         return true;
     }
 
@@ -1418,79 +1448,56 @@ internal static class StaticDispatchCandidateBuilder
         return string.Equals(pattern, concrete, StringComparison.Ordinal);
     }
 
-    private static string SubstituteDisplayArg(string arg, IReadOnlyDictionary<string, string> bindings)
+    private static bool TryMatchOpenDisplayArg(
+        string openPattern,
+        string concreteActual,
+        IReadOnlyDictionary<string, string> bindings)
     {
-        arg = arg.Trim();
-        if (arg.EndsWith('*'))
+        openPattern = openPattern.Trim();
+        concreteActual = concreteActual.Trim();
+
+        if (openPattern.EndsWith('*') && concreteActual.EndsWith('*'))
         {
-            return SubstituteDisplayArg(arg[..^1], bindings) + "*";
+            return TryMatchOpenDisplayArg(openPattern[..^1], concreteActual[..^1], bindings);
         }
 
-        if (arg.EndsWith(']'))
+        if (openPattern.EndsWith(']') && concreteActual.EndsWith(']'))
         {
-            var open = arg.LastIndexOf('[');
-            if (open > 0)
+            var pOpen = openPattern.LastIndexOf('[');
+            var aOpen = concreteActual.LastIndexOf('[');
+            if (pOpen > 0 && aOpen > 0 && string.Equals(openPattern[pOpen..], concreteActual[aOpen..], StringComparison.Ordinal))
             {
-                return SubstituteDisplayArg(arg[..open], bindings) + arg[open..];
+                return TryMatchOpenDisplayArg(openPattern[..pOpen], concreteActual[..aOpen], bindings);
             }
+
+            return false;
         }
 
-        if (IsDisplayTypeParameterToken(arg) && bindings.TryGetValue(arg, out var bound))
+        if (IsDisplayTypeParameterToken(openPattern))
         {
-            return bound;
-        }
+            // If bound from the service interface, require exact match to the bound concrete type
+            // (never re-classify a bound global-namespace concrete type like "Order" as a wildcard).
+            if (bindings.TryGetValue(openPattern, out var bound))
+            {
+                return string.Equals(bound, concreteActual, StringComparison.Ordinal);
+            }
 
-        if (TryExtractDisplayGenericArgs(arg, out var innerArgs))
-        {
-            var head = arg[..arg.IndexOf('<')];
-            return $"{head}<{string.Join(", ", innerArgs.Select(a => SubstituteDisplayArg(a, bindings)))}>";
-        }
-
-        return arg;
-    }
-
-    private static bool TryMatchSubstitutedDisplayArg(string expected, string actual)
-    {
-        expected = expected.Trim();
-        actual = actual.Trim();
-        if (string.Equals(expected, actual, StringComparison.Ordinal))
-        {
+            // An extra unbound implementation type parameter (e.g. U in GenericHandler<T, U>)
+            // may be closed to any concrete type in the registration.
             return true;
         }
 
-        // An extra unbound implementation type parameter (e.g. U in GenericHandler<T, U>)
-        // may be closed to any concrete type in the registration.
-        if (IsDisplayTypeParameterToken(expected))
+        if (TryExtractDisplayGenericArgs(openPattern, out var pArgs) && TryExtractDisplayGenericArgs(concreteActual, out var aArgs))
         {
-            return true;
-        }
-
-        if (expected.EndsWith('*') && actual.EndsWith('*'))
-        {
-            return TryMatchSubstitutedDisplayArg(expected[..^1], actual[..^1]);
-        }
-
-        if (expected.EndsWith(']') && actual.EndsWith(']'))
-        {
-            var eOpen = expected.LastIndexOf('[');
-            var aOpen = actual.LastIndexOf('[');
-            if (eOpen > 0 && aOpen > 0 && string.Equals(expected[eOpen..], actual[aOpen..], StringComparison.Ordinal))
-            {
-                return TryMatchSubstitutedDisplayArg(expected[..eOpen], actual[..aOpen]);
-            }
-        }
-
-        if (TryExtractDisplayGenericArgs(expected, out var eArgs) && TryExtractDisplayGenericArgs(actual, out var aArgs))
-        {
-            if (eArgs.Count != aArgs.Count
-                || !string.Equals(RemoveGenericArguments(expected), RemoveGenericArguments(actual), StringComparison.Ordinal))
+            if (pArgs.Count != aArgs.Count
+                || !string.Equals(RemoveGenericArguments(openPattern), RemoveGenericArguments(concreteActual), StringComparison.Ordinal))
             {
                 return false;
             }
 
-            for (var i = 0; i < eArgs.Count; i++)
+            for (var i = 0; i < pArgs.Count; i++)
             {
-                if (!TryMatchSubstitutedDisplayArg(eArgs[i], aArgs[i]))
+                if (!TryMatchOpenDisplayArg(pArgs[i], aArgs[i], bindings))
                 {
                     return false;
                 }
@@ -1499,7 +1506,7 @@ internal static class StaticDispatchCandidateBuilder
             return true;
         }
 
-        return false;
+        return string.Equals(openPattern, concreteActual, StringComparison.Ordinal);
     }
 
     private static string? ContainingTypeDisplay(string memberDisplayName)
@@ -1565,15 +1572,12 @@ internal static class StaticDispatchCandidateBuilder
 
     private static bool LooksClosedGenericTypeDisplay(string typeDisplay)
     {
-        var open = typeDisplay.IndexOf('<', StringComparison.Ordinal);
-        var close = typeDisplay.LastIndexOf('>');
-        if (open < 0 || close <= open + 1)
+        if (!TryExtractDisplayGenericArgs(typeDisplay, out var args))
         {
             return false;
         }
 
-        var inner = typeDisplay[(open + 1)..close];
-        foreach (var rawArg in SplitTopLevelGenericArgs(inner))
+        foreach (var rawArg in args)
         {
             var arg = rawArg.Trim();
             if (arg.Length == 0)
@@ -2070,6 +2074,7 @@ internal static class StaticDispatchCandidateBuilder
         }
 
         var substitutedSegments = new List<string>(segments.Count);
+        var cumulativeOrdinal = 0;
         foreach (var segment in segments)
         {
             var open = segment.IndexOf('<');
@@ -2093,10 +2098,10 @@ internal static class StaticDispatchCandidateBuilder
             }
 
             var substitutedArgs = new List<string>(rawParams.Count);
-            for (var ordinal = 0; ordinal < rawParams.Count; ordinal++)
+            for (var i = 0; i < rawParams.Count; i++)
             {
-                var paramName = rawParams[ordinal].Trim();
-                if (!TryResolveTypeParameterBinding(bindings, ordinal, paramName, out var boundNode) || boundNode is null)
+                var paramName = rawParams[i].Trim();
+                if (!TryResolveTypeParameterBinding(bindings, cumulativeOrdinal++, paramName, out var boundNode) || boundNode is null)
                 {
                     return false;
                 }

@@ -17,15 +17,23 @@ def render_report(manifest: ScanManifest, facts: list[CodeFact]) -> str:
     by_rule = Counter(f.rule_id for f in facts)
     sources: set[str] = set()
     skipped: set[str] = set()
+    withheld: set[str] = set()
     failed: set[str] = set()
     for fact in facts:
-        if fact.fact_type == FactTypes.FILE_INVENTORIED and fact.properties.get("kind") == "PythonSource":
+        if fact.fact_type == FactTypes.FILE_INVENTORIED and fact.properties.get("kind") in {"PythonSource", "DjangoSettings"}:
             sources.add(fact.evidence.file_path)
             if fact.properties.get("skipped") == "true":
                 skipped.add(fact.evidence.file_path)
+            elif fact.properties.get("kind") == "DjangoSettings":
+                withheld.add(fact.evidence.file_path)
         elif fact.rule_id == RuleIds.PY_BOUNDARY and fact.properties.get("gapKind") in {"parse-error", "read-error"}:
             failed.add(fact.evidence.file_path)
     imports = by_rule[RuleIds.PY_IMPORT_RESOLUTION]
+    withheld_suffix = (
+        f", {len(withheld)} Django settings module(s) withheld from generic AST"
+        if withheld
+        else ""
+    )
     lines = [
         "# TraceMap Python Scan Report",
         "",
@@ -39,8 +47,8 @@ def render_report(manifest: ScanManifest, facts: list[CodeFact]) -> str:
         "",
         "## Python coverage",
         "",
-        f"- Parsed Python sources: {len(sources - skipped - failed)}/{len(sources)} inventoried .py files "
-        f"({len(skipped)} skipped by size, {len(sources & failed)} read or parse failures). Stubs are excluded.",
+        f"- Parsed Python sources: {len(sources - skipped - withheld - failed)}/{len(sources)} inventoried .py files "
+        f"({len(skipped)} skipped by size, {len(sources & failed)} read or parse failures{withheld_suffix}). Stubs are excluded.",
         "- Compile-set membership is outside adapter scope even when project metadata is present.",
         f"- Import resolution not attempted for {imports} static import statements in parsed sources. "
         "The adapter records syntax only. Dependency availability remains unknown.",

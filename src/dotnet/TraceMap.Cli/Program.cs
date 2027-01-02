@@ -96,13 +96,20 @@ public static class Program
 
     internal static string ComputeVersionsGeneratorSha256()
     {
-        var generatorPath = typeof(Program).Assembly.Location;
-        if (string.IsNullOrWhiteSpace(generatorPath))
-            generatorPath = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(generatorPath) || !File.Exists(generatorPath))
-            throw new InvalidOperationException("Unable to locate TraceMap.Cli binary to compute versions manifest generatorSha256.");
-        using var stream = File.OpenRead(generatorPath);
-        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)).ToLowerInvariant();
+        // Delegate to GeneratorBinaryIdentity so a generic dotnet host never substitutes for
+        // TraceMap binaries, and bind both TraceMap.Cli (command logic) and TraceMap.Core
+        // (ScannerVersions constants reflected by RunVersions).
+        var cliBytes = GeneratorBinaryIdentity.ReadBytes(typeof(Program).Assembly);
+        var coreBytes = GeneratorBinaryIdentity.ReadBytes(typeof(ScannerVersions).Assembly);
+        var cliSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(cliBytes)).ToLowerInvariant();
+        if (cliBytes.AsSpan().SequenceEqual(coreBytes))
+        {
+            return cliSha;
+        }
+
+        var coreSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(coreBytes)).ToLowerInvariant();
+        var combined = $"tracemap-versions-generator/v1\nTraceMap.Cli={cliSha}\nTraceMap.Core={coreSha}\n";
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(combined))).ToLowerInvariant();
     }
 
     internal static int RunVersions(TextWriter output)

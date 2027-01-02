@@ -65,10 +65,21 @@ public class VersionsVerbTests
         var generator = doc.RootElement.GetProperty("generator").GetString();
         Assert.Equal("tracemap-versions-manifest/1", generator);
 
-        var generatorPath = typeof(Program).Assembly.Location;
-        Assert.False(string.IsNullOrWhiteSpace(generatorPath));
-        Assert.True(File.Exists(generatorPath));
-        var expectedBinaryHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(generatorPath))).ToLowerInvariant();
+        var cliPath = typeof(Program).Assembly.Location;
+        var corePath = typeof(ScannerVersions).Assembly.Location;
+        Assert.False(string.IsNullOrWhiteSpace(cliPath));
+        Assert.False(string.IsNullOrWhiteSpace(corePath));
+        Assert.True(File.Exists(cliPath));
+        Assert.True(File.Exists(corePath));
+
+        var cliBytes = File.ReadAllBytes(cliPath);
+        var coreBytes = File.ReadAllBytes(corePath);
+        var cliSha = Convert.ToHexString(SHA256.HashData(cliBytes)).ToLowerInvariant();
+        var coreSha = Convert.ToHexString(SHA256.HashData(coreBytes)).ToLowerInvariant();
+        var expectedBinaryHash = cliBytes.AsSpan().SequenceEqual(coreBytes)
+            ? cliSha
+            : Convert.ToHexString(SHA256.HashData(
+                Encoding.UTF8.GetBytes($"tracemap-versions-generator/v1\nTraceMap.Cli={cliSha}\nTraceMap.Core={coreSha}\n"))).ToLowerInvariant();
         var literalLabelHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(generator!))).ToLowerInvariant();
 
         var actualGeneratorSha256 = doc.RootElement.GetProperty("generatorSha256").GetString();
@@ -76,8 +87,12 @@ public class VersionsVerbTests
 
         Assert.Equal(expectedBinaryHash, actualGeneratorSha256);
         Assert.Equal(Program.ComputeVersionsGeneratorSha256(), actualGeneratorSha256);
+        Assert.NotEqual(cliSha, actualGeneratorSha256); // binds both TraceMap.Cli and TraceMap.Core in multi-DLL layouts
         Assert.NotEqual(literalLabelHash, actualGeneratorSha256);
         Assert.NotEqual(actualSetSha256, actualGeneratorSha256);
+
+        // Generic dotnet muxer host must never substitute for unavailable assembly bytes.
+        Assert.Throws<InvalidOperationException>(() => GeneratorBinaryIdentity.ReadBytes("", "", "/usr/share/dotnet/dotnet"));
     }
 
     [Fact] // review: a misspelled option must FAIL, never silently print the manifest (automation cannot detect typos)
